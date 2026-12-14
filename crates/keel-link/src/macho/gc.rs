@@ -402,11 +402,6 @@ impl<'a, 'data> Graph<'a, 'data> {
         self.demanded[oi][si] = true;
         Ok(node)
     }
-    fn symbol_place(&mut self, oi: usize, si: usize) -> Result<Option<Place<'a>>> {
-        let place = self.place(oi, si)?;
-        self.demanded[oi][si] = true;
-        Ok(place)
-    }
     /// Where symbol `si` of object `oi` is defined, without demanding it.
     fn place(&self, oi: usize, si: usize) -> Result<Option<Place<'a>>> {
         let linker = self.linker;
@@ -441,15 +436,16 @@ impl<'a, 'data> Graph<'a, 'data> {
             (s.value - section.address) as usize,
         ))
     }
+    /// Where a relocation lands, without demanding its symbol.
     fn target(
-        &mut self,
+        &self,
         oi: usize,
         r: &Reloc,
         data: &[u8],
         pointer: bool,
     ) -> Result<Option<Place<'a>>> {
         if r.external {
-            return self.symbol_place(oi, r.symbol as usize);
+            return self.place(oi, r.symbol as usize);
         }
         self.local_target(oi, r, data, pointer)
     }
@@ -498,7 +494,7 @@ impl<'a, 'data> Graph<'a, 'data> {
     /// own object's copy of a definition, also when that copy is a losing
     /// weak one (see Linker::unwind_target).
     fn edge(
-        &mut self,
+        &self,
         oi: usize,
         si: usize,
         r: &Reloc,
@@ -718,10 +714,43 @@ impl<'a, 'data> Graph<'a, 'data> {
         }
         Ok((live, commons))
     }
+    /// The owner of each unwind record of object `oi`, in record order: the
+    /// code section and byte range of its function, then the record's node.
+    /// Ownership demands no symbol: a dead record's references must not
+    /// become import or common demand.
+    #[allow(clippy::type_complexity)]
+    fn record_owners(&self, oi: usize) -> Result<Vec<(usize, usize, usize, usize, Node<'a>)>> {
+        let object = &self.linker.objects[oi];
+        let mut owned = Vec::new();
+        for (si, section) in object.sections.iter().enumerate() {
+            if !self.records(oi, si) {
+                continue;
+            }
+            let compact = section.name == "__compact_unwind";
+            let units = &self.parts[oi][si].units;
+            for (ri, r) in units.iter().enumerate() {
+                if !compact && r.cie.is_none() {
+                    continue;
+                }
+                let (o, sec, start, end) = self
+                    .owner(oi, si, ri, r.start + if compact { 0 } else { 8 }, !compact)
+                    .map_err(|e| located(e, &object.name, None))?;
+                owned.push((o, sec, start, end, Node::Unit(oi, si, ri)));
+                if let Some(cie) = r.cie {
+                    let c = self.parts[oi][si]
+                        .starting_at(cie)
+                        .filter(|&c| units[c].cie.is_none())
+                        .ok_or("invalid FDE CIE pointer")?;
+                    super::unwind::validate_cie(&section.data, units[c].start)?;
+                }
+            }
+        }
+        Ok(owned)
+    }
     /// The function range that record `ri` describes: its code section and
     /// the byte range in it.
     fn owner(
-        &mut self,
+        &self,
         oi: usize,
         si: usize,
         ri: usize,
@@ -982,42 +1011,27 @@ impl Linker<'_> {
                 .collect(),
         };
         // Each record's function range. A range joins every atom it covers,
-        // so a record and its function stay together.
+        // so a record and its function stay together. Each object's records
+        // resolve independently; merging them in input order keeps the order
+        // of the ranges and of the first error.
+        let found = crate::parallel::map(
+            (0..self.objects.len()).collect(),
+            |&oi| object_cost(&self.objects[oi]),
+            32768,
+            |oi| g.record_owners(oi),
+        );
         let mut owned = Vec::new();
         let mut joined: Vec<Vec<Vec<(usize, usize)>>> = self
             .objects
             .iter()
             .map(|o| vec![Vec::new(); o.sections.len()])
             .collect();
-        for oi in 0..self.objects.len() {
-            for si in 0..self.objects[oi].sections.len() {
-                if !g.records(oi, si) {
-                    continue;
+        for records in found {
+            for (o, sec, start, end, record) in records? {
+                if g.parts[o][sec].split {
+                    joined[o][sec].push((start, end));
                 }
-                let compact = self.objects[oi].sections[si].name == "__compact_unwind";
-                let units = g.parts[oi][si].units.clone();
-                for (ri, r) in units.iter().enumerate() {
-                    if !compact && r.cie.is_none() {
-                        continue;
-                    }
-                    let (o, sec, start, end) = g
-                        .owner(oi, si, ri, r.start + if compact { 0 } else { 8 }, !compact)
-                        .map_err(|e| located(e, &self.objects[oi].name, None))?;
-                    if g.parts[o][sec].split {
-                        joined[o][sec].push((start, end));
-                    }
-                    owned.push((o, sec, start, Node::Unit(oi, si, ri)));
-                    if let Some(cie) = r.cie {
-                        let c = g.parts[oi][si]
-                            .starting_at(cie)
-                            .filter(|&c| units[c].cie.is_none())
-                            .ok_or("invalid FDE CIE pointer")?;
-                        super::unwind::validate_cie(
-                            &self.objects[oi].sections[si].data,
-                            units[c].start,
-                        )?;
-                    }
-                }
+                owned.push((o, sec, start, record));
             }
         }
         for (oi, o) in self.objects.iter().enumerate() {
@@ -1045,11 +1059,6 @@ impl Linker<'_> {
                 }
                 owned.push((oi, si, start as usize, Node::Unwind(oi, ui)));
             }
-        }
-        // Ownership discovery must not turn metadata's dead references into
-        // import/common demand. Edges are demanded only when visited below.
-        for demanded in &mut g.demanded {
-            demanded.fill(false);
         }
         let prepared = std::mem::take(&mut g.parts)
             .into_iter()
@@ -1335,97 +1344,108 @@ impl Linker<'_> {
         }
         // Rebuild metadata before sizing, preserving original contribution IDs.
         // Remap local metadata symbols and FDE backward CIE pointers; section
-        // relocations into these moving records were rejected above.
-        for (oi, sections) in parts.iter().enumerate() {
-            for (si, m) in sections.iter().enumerate() {
-                if !m.records {
-                    continue;
-                }
-                let records = &m.units;
-                let object = &mut self.objects[oi];
-                let section = &mut object.sections[si];
-                let mut mapping = vec![None; records.len()];
-                let mut data = Vec::new();
-                for (ri, r) in records.iter().enumerate() {
-                    if live[first[oi][si] + ri] {
-                        mapping[ri] = Some(data.len());
-                        data.extend_from_slice(&section.data[r.start..r.end]);
-                    }
-                }
-                for (ri, r) in records.iter().enumerate() {
-                    if let (Some(at), Some(cie)) = (mapping[ri], r.cie) {
-                        let cie = m
-                            .starting_at(cie)
-                            .and_then(|c| mapping[c])
-                            .ok_or("dead_strip: live FDE lost its CIE")?;
-                        let delta =
-                            u32::try_from(at + 4 - cie).map_err(|_| "FDE CIE offset overflow")?;
-                        data[at + 4..at + 8].copy_from_slice(&delta.to_le_bytes());
-                    }
-                }
-                // Adjust differences before moving the anchors. Reading original
-                // symbol values here avoids copying the entire symbol table.
-                let remap = |offset: usize| {
-                    let ri = m.find(offset)?;
-                    mapping[ri].map(|at| at + (offset - records[ri].start))
-                };
-                let end = data.len();
-                let anchor =
-                    |value: u64| remap((value - section.address) as usize).unwrap_or(end) as u64;
-                for rel in section.relocs.iter().filter(|r| r.kind == read::SUBTRACTOR) {
-                    let Some(at) = remap(rel.offset as usize) else {
+        // relocations into these moving records were rejected above. Each
+        // object rebuilds its own records; the first error in input order wins.
+        let live = &live;
+        let rebuilt = crate::parallel::map(
+            self.objects.iter_mut().zip(&parts).zip(&first).collect(),
+            |((object, _), _)| object_cost(object),
+            32768,
+            |((object, sections), first)| -> Result<()> {
+                for (si, m) in sections.iter().enumerate() {
+                    if !m.records {
                         continue;
-                    };
-                    let old = object
-                        .symbols
-                        .get(rel.symbol as usize)
-                        .ok_or("invalid subtractor symbol")?;
-                    if old.kind & 0xe != 0xe || old.kind & 1 != 0 || old.section != si + 1 {
-                        return fail(
-                            "dead_strip: unwind difference requires a local anchor in its own section",
-                        );
                     }
-                    let raw = if rel.width == 8 {
-                        Reader(&data).u64(at)?
-                    } else {
-                        Reader(&data).u32(at)? as u64
-                    };
-                    let value = raw
-                        .wrapping_add(u64::from(rel.offset))
-                        .wrapping_sub(at as u64)
-                        .wrapping_add(section.address + anchor(old.value))
-                        .wrapping_sub(old.value);
-                    data[at..at + rel.width as usize]
-                        .copy_from_slice(&value.to_le_bytes()[..rel.width as usize]);
-                }
-                section.relocs.retain_mut(|rel| {
-                    let Some(at) = remap(rel.offset as usize) else {
-                        return false;
-                    };
-                    if rel.operation == Operation::Difference {
-                        let old = object.symbols[rel.aux as usize].value;
-                        rel.addend = rel
-                            .addend
-                            .wrapping_add(i64::from(rel.offset))
-                            .wrapping_sub(at as i64)
-                            .wrapping_add(anchor(old) as i64)
-                            .wrapping_sub((old - section.address) as i64);
-                    }
-                    rel.offset = at as u32;
-                    true
-                });
-                for i in 0..object.symbols.len() {
-                    let sym = &object.symbols[i];
-                    if sym.section == si + 1 {
-                        let value = section.address + anchor(sym.value);
-                        if value != sym.value {
-                            object.symbols.to_mut()[i].value = value;
+                    let records = &m.units;
+                    let section = &mut object.sections[si];
+                    let mut mapping = vec![None; records.len()];
+                    let mut data = Vec::new();
+                    for (ri, r) in records.iter().enumerate() {
+                        if live[first[si] + ri] {
+                            mapping[ri] = Some(data.len());
+                            data.extend_from_slice(&section.data[r.start..r.end]);
                         }
                     }
+                    for (ri, r) in records.iter().enumerate() {
+                        if let (Some(at), Some(cie)) = (mapping[ri], r.cie) {
+                            let cie = m
+                                .starting_at(cie)
+                                .and_then(|c| mapping[c])
+                                .ok_or("dead_strip: live FDE lost its CIE")?;
+                            let delta = u32::try_from(at + 4 - cie)
+                                .map_err(|_| "FDE CIE offset overflow")?;
+                            data[at + 4..at + 8].copy_from_slice(&delta.to_le_bytes());
+                        }
+                    }
+                    // Adjust differences before moving the anchors. Reading original
+                    // symbol values here avoids copying the entire symbol table.
+                    let remap = |offset: usize| {
+                        let ri = m.find(offset)?;
+                        mapping[ri].map(|at| at + (offset - records[ri].start))
+                    };
+                    let end = data.len();
+                    let anchor = |value: u64| {
+                        remap((value - section.address) as usize).unwrap_or(end) as u64
+                    };
+                    for rel in section.relocs.iter().filter(|r| r.kind == read::SUBTRACTOR) {
+                        let Some(at) = remap(rel.offset as usize) else {
+                            continue;
+                        };
+                        let old = object
+                            .symbols
+                            .get(rel.symbol as usize)
+                            .ok_or("invalid subtractor symbol")?;
+                        if old.kind & 0xe != 0xe || old.kind & 1 != 0 || old.section != si + 1 {
+                            return fail(
+                                "dead_strip: unwind difference requires a local anchor in its own section",
+                            );
+                        }
+                        let raw = if rel.width == 8 {
+                            Reader(&data).u64(at)?
+                        } else {
+                            Reader(&data).u32(at)? as u64
+                        };
+                        let value = raw
+                            .wrapping_add(u64::from(rel.offset))
+                            .wrapping_sub(at as u64)
+                            .wrapping_add(section.address + anchor(old.value))
+                            .wrapping_sub(old.value);
+                        data[at..at + rel.width as usize]
+                            .copy_from_slice(&value.to_le_bytes()[..rel.width as usize]);
+                    }
+                    section.relocs.retain_mut(|rel| {
+                        let Some(at) = remap(rel.offset as usize) else {
+                            return false;
+                        };
+                        if rel.operation == Operation::Difference {
+                            let old = object.symbols[rel.aux as usize].value;
+                            rel.addend = rel
+                                .addend
+                                .wrapping_add(i64::from(rel.offset))
+                                .wrapping_sub(at as i64)
+                                .wrapping_add(anchor(old) as i64)
+                                .wrapping_sub((old - section.address) as i64);
+                        }
+                        rel.offset = at as u32;
+                        true
+                    });
+                    for i in 0..object.symbols.len() {
+                        let sym = &object.symbols[i];
+                        if sym.section == si + 1 {
+                            let value = section.address + anchor(sym.value);
+                            if value != sym.value {
+                                object.symbols.to_mut()[i].value = value;
+                            }
+                        }
+                    }
+                    section.size = data.len();
+                    section.data = data.into();
                 }
-                section.size = data.len();
-                section.data = data.into();
-            }
+                Ok(())
+            },
+        );
+        for result in rebuilt {
+            result?;
         }
         let folded = |id: usize| keepers.get(id).is_some_and(|&k| k != icf::UNFOLDED);
         for (oi, o) in self.objects.iter_mut().enumerate() {
@@ -1641,6 +1661,146 @@ mod tests {
             assert_eq!(parts.buckets.relocation(0, 0), Some(0));
             assert_eq!(parts.buckets.relocation(0, 1), None);
             assert_eq!(parts.buckets.relocation(1, 0), None);
+        }
+    }
+
+    /// Objects whose link uses every worker path of dead stripping: unwind
+    /// records with owners in each object, identical functions to fold, a
+    /// common, and with `dead` code whose imports must stay undemanded.
+    fn worker_objects(dead: bool) -> Vec<Vec<u8>> {
+        use std::fmt::Write as _;
+        const OBJECTS: usize = 5;
+        const FUNCTIONS: usize = 60;
+        let mut main = String::from(
+            ".subsections_via_symbols\n.globl _main\n_main:\n.cfi_startproc\nadrp x1, _cell@PAGE\n",
+        );
+        for o in 0..OBJECTS {
+            for f in 0..FUNCTIONS {
+                writeln!(main, "bl _live_{o}_{f}").unwrap();
+            }
+        }
+        main.push_str("mov w0,#0\nret\n.cfi_endproc\n.data\n_cell:\n.quad _shared\n");
+        main.push_str(".comm _shared,16,3\n.comm _unused,16,3\n");
+        let mut objects = vec![keel_asm::assemble_object(&main).unwrap()];
+        for o in 0..OBJECTS {
+            let mut source = String::from(".subsections_via_symbols\n");
+            for f in 0..FUNCTIONS {
+                // Frames of three sizes, so that only some records are equal.
+                let frame = 16 + 16 * (f % 3);
+                let next = (o + 1) % OBJECTS;
+                writeln!(
+                    source,
+                    ".globl _live_{o}_{f}\n_live_{o}_{f}:\n.cfi_startproc\n.cfi_def_cfa sp,{frame}\n\
+                     adrp x0, _table_{o}_{f}@PAGE\nbl _deep_{next}_{f}\nbl _puts\nret\n.cfi_endproc\n\
+                     .globl _deep_{o}_{f}\n_deep_{o}_{f}:\n.cfi_startproc\nret\n.cfi_endproc"
+                )
+                .unwrap();
+                if dead {
+                    writeln!(
+                        source,
+                        ".globl _dead_{o}_{f}\n_dead_{o}_{f}:\n.cfi_startproc\nbl _missing_{o}_{f}\nret\n.cfi_endproc"
+                    )
+                    .unwrap();
+                }
+            }
+            source.push_str(".data\n");
+            for f in 0..FUNCTIONS {
+                writeln!(
+                    source,
+                    "_table_{o}_{f}:\n.quad _deep_{o}_{}",
+                    (f + 1) % FUNCTIONS
+                )
+                .unwrap();
+            }
+            objects.push(keel_asm::assemble_object(&source).unwrap());
+        }
+        objects
+    }
+
+    fn link_on_workers(
+        objects: &[Vec<u8>],
+        workers: usize,
+        options: impl Fn(&mut crate::Options),
+    ) -> Result<Vec<u8>> {
+        let names: Vec<_> = (0..objects.len()).map(|i| format!("{i}.o")).collect();
+        let inputs: Vec<_> = objects
+            .iter()
+            .zip(&names)
+            .map(|(bytes, name)| crate::Input { name, bytes })
+            .collect();
+        let mut link_options = crate::Options {
+            dylibs: vec![crate::Dylib {
+                install_name: "/usr/lib/libSystem.B.dylib".into(),
+                exports: ["_puts"].into_iter().collect(),
+                weak_exports: Default::default(),
+            }],
+            ..Default::default()
+        };
+        options(&mut link_options);
+        crate::parallel::FORCED_WORKERS.with(|limit| {
+            let saved = limit.replace(Some(workers));
+            let linked = crate::link(&inputs, link_options);
+            limit.set(saved);
+            linked.map(|executable| executable.bytes)
+        })
+    }
+
+    #[test]
+    fn the_image_is_the_same_for_every_worker_count() {
+        let contains = |image: &[u8], name: &str| {
+            image
+                .windows(name.len())
+                .any(|bytes| bytes == name.as_bytes())
+        };
+        for (dead_strip, icf, debug_map) in [
+            (true, false, false),
+            (true, true, false),
+            (false, true, false),
+            (false, false, false),
+            (true, false, true),
+        ] {
+            let objects = worker_objects(dead_strip);
+            let options = |options: &mut crate::Options| {
+                options.dead_strip = dead_strip;
+                options.icf = icf;
+                options.debug_directory =
+                    debug_map.then(|| std::env::temp_dir().join("keel-gc-workers-debug"));
+            };
+            let serial = link_on_workers(&objects, 1, options).unwrap();
+            assert!(contains(&serial, "_live_4_59\0"));
+            assert!(!contains(&serial, "_dead_0_0\0") && !contains(&serial, "_missing_0_0\0"));
+            assert_eq!(contains(&serial, "_unused\0"), !dead_strip);
+            for workers in [2, 3, 8] {
+                assert!(
+                    link_on_workers(&objects, workers, options).unwrap() == serial,
+                    "{workers} workers, dead_strip {dead_strip}, icf {icf}, debug map {debug_map}"
+                );
+            }
+        }
+    }
+
+    /// Each object's unwind owners are found on a worker. The error of the
+    /// first input wins, as when one thread reads the inputs in order.
+    #[test]
+    fn the_first_input_with_a_bad_unwind_record_is_the_one_reported() {
+        // A compact unwind record whose function pointer has no relocation.
+        let bad = |name: &str| {
+            keel_asm::assemble_object(&format!(
+                ".globl {name}\n{name}:\nret\n.section __LD,__compact_unwind\n\
+                 .quad 0\n.long 4\n.long 0x02000000\n.quad 0\n.quad 0\n"
+            ))
+            .unwrap()
+        };
+        let mut objects = worker_objects(true);
+        let first = objects.len();
+        objects.extend([bad("_bad_first"), bad("_bad_second")]);
+        let options = |options: &mut crate::Options| options.dead_strip = true;
+        for workers in [1, 2, 8] {
+            let error = link_on_workers(&objects, workers, options).unwrap_err();
+            assert!(
+                error.contains(&format!("{first}.o")) && error.contains("compact unwind ownership"),
+                "{workers} workers: {error}"
+            );
         }
     }
 }

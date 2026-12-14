@@ -85,7 +85,9 @@ hashes from emission, so signing reads back only the header page. Archive
 selection, global symbol selection, the GC reachability walk and final layout
 remain ordered and serial.
 
-GC walks validated native fixup ranges directly. After atom boundaries are
+GC walks validated native fixup ranges directly. Each object's unwind records
+find the functions that own them independently, and the records that stay are
+rebuilt per object; results merge in input order. After atom boundaries are
 final, ordinary local definitions map to cached graph nodes independently per
 object; large symbol tables use workers. This mapping demands no imports.
 Globals and moving metadata retain lazy resolution. Foreign records use the
