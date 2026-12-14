@@ -576,10 +576,11 @@ before.
 Islands stand in groups between the contributions of code sections in
 `__TEXT`: after one input section's bytes and before the next one's. A group
 may follow the first contribution and each later one that ends 32 MiB or more
-past the previous group. A branch uses the group nearest to it, and the
-branches that use a group share one island per destination. ld64 spaces its
-island regions further apart and chains `b` instructions through them; the
-single jump through x16 is LLD's form.
+past the previous group. A first contribution of 32 MiB or more has a group
+before it too. A branch uses the group nearest to it, and the branches that
+use a group share one island per destination. ld64 spaces its island regions
+further apart and chains `b` instructions through them; the single jump
+through x16 is LLD's form.
 
 A group moves the code after it, which can put more branches out of reach.
 The linker plans again until no group needs more room, and in each round

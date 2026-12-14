@@ -10,8 +10,9 @@
 //! Islands stand in groups between the contributions of code sections, as
 //! ld64 puts its island regions between atoms. A group may follow the first
 //! contribution, and each later one that ends a quarter of the reach or
-//! more past the previous group. A branch uses the group nearest to it, and
-//! the branches that share a group share one island per destination. ld64
+//! more past the previous group. A first contribution that long has a
+//! group before it too. A branch uses the group nearest to it, and the
+//! branches that share a group share one island per destination. ld64
 //! instead spaces its regions almost a full reach apart and chains `b`
 //! instructions through them.
 //!
@@ -48,8 +49,9 @@ pub(super) struct Islands {
 
 struct Group {
     output: usize,
-    /// The contribution that the group follows, as (object, section).
-    after: (usize, usize),
+    /// The contribution that the group follows, as (object, section), or
+    /// `None` for a group before every contribution.
+    after: Option<(usize, usize)>,
     /// Where that contribution ends in the output section.
     end: usize,
     /// How far the group has moved what follows it.
@@ -263,6 +265,21 @@ impl<'data> Linker<'data> {
         }
         ends.sort_unstable();
         let mut groups: Vec<Group> = Vec::new();
+        // A long first contribution leaves its first branches far from the
+        // group after it, so one more stands where its output section starts.
+        if let Some(&(address, output, _, _)) = ends.first() {
+            let start = self.outputs[output].address;
+            if address - start >= self.reach / STEP {
+                groups.push(Group {
+                    output,
+                    after: None,
+                    end: 0,
+                    room: 0,
+                    count: 0,
+                    address: start,
+                });
+            }
+        }
         for (address, output, after, end) in ends {
             if groups
                 .last()
@@ -270,7 +287,7 @@ impl<'data> Linker<'data> {
             {
                 groups.push(Group {
                     output,
-                    after,
+                    after: Some(after),
                     end,
                     room: 0,
                     count: 0,
@@ -347,9 +364,10 @@ impl<'data> Linker<'data> {
                     .checked_add(by)
                     .filter(|&size| size <= 512 * 1024 * 1024)
                     .ok_or("merged section exceeds 512 MiB")?;
-                for (oi, o) in self.objects.iter_mut().enumerate().skip(after.0) {
+                let first = after.map_or(0, |(oi, _)| oi);
+                for (oi, o) in self.objects.iter_mut().enumerate().skip(first) {
                     for (si, s) in o.sections.iter_mut().enumerate() {
-                        if (oi, si) > after && s.output == Some(output) {
+                        if after.is_none_or(|after| (oi, si) > after) && s.output == Some(output) {
                             s.offset += by;
                             for a in s.atoms.iter_mut().filter(|a| a.live) {
                                 a.offset += by;
@@ -571,6 +589,24 @@ mod tests {
             image.symbol("_gap") - main,
             4 * CALLS + 4 + ISLAND as u64 * CALLS
         );
+    }
+
+    /// A first contribution longer than the reach starts with a branch past
+    /// its end. The only group near that branch is the one before the
+    /// contribution.
+    #[test]
+    fn an_island_group_can_precede_the_first_contribution() {
+        let sources = [
+            format!(".globl _main\n_main:\nb _far\n.space {REACH}\n"),
+            ".globl _far\n_far:\nret\n".into(),
+        ];
+        let image = link(&sources, Options::default()).unwrap();
+        let image = Image(object::File::parse(&*image).unwrap());
+        let [main, far] = ["_main", "_far"].map(|n| image.symbol(n));
+        let text = image.0.section_by_name("__text").unwrap().address();
+        assert_eq!(image.branch(main), (text, far));
+        assert_eq!(main, text + ISLAND as u64);
+        assert_eq!(far, main + 4 + REACH);
     }
 
     #[test]
