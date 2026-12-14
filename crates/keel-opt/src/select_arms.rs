@@ -9,13 +9,15 @@ use crate::if_convert::{selects, speculatable};
 use crate::ir_match::word_or_pointer;
 use crate::scratch::Scratch;
 use keel_ir::{
-    Block, BlockCall, EntityRef, Function, InsertPoint, Inst, InstData, Type, Value, ValueDef,
+    Block, BlockCall, ConvertOp, EntityRef, Function, InsertPoint, Inst, InstData, Type, Value,
+    ValueDef,
 };
 
 /// Join arguments that may differ between the arms.
 const SELECTS: usize = 2;
 /// Instructions of both arms together that now always run. Constants cost
-/// little, and a compare becomes the flags of the select that reads it.
+/// little, and a compare becomes the flags of the select that reads it. A
+/// narrowing and the extension of its result are one mask.
 const WORK: usize = 1;
 /// Instructions of an arm besides its jump.
 const BODY: usize = SELECTS + 2 * WORK;
@@ -185,14 +187,17 @@ fn find(f: &Function, head: Block, edges: &[u32], target: VectorTarget) -> Optio
         _ if yes.block == no.block => [direct(yes), direct(no)],
         _ => return None,
     };
-    let work = arms.iter().flat_map(|arm| &arm.body).filter(|&&i| {
-        !matches!(
-            f.inst_data(i),
-            InstData::Iconst { .. }
-                | InstData::Fconst { .. }
-                | InstData::Icmp { .. }
-                | InstData::Fcmp { .. }
-        )
+    let work = arms.iter().flat_map(|arm| {
+        arm.body.iter().filter(|&&i| {
+            !matches!(
+                f.inst_data(i),
+                InstData::Iconst { .. }
+                    | InstData::Fconst { .. }
+                    | InstData::Icmp { .. }
+                    | InstData::Fcmp { .. }
+            ) && !extended_again(f, i, &arm.body)
+                && !extends_narrowed(f, i, &arm.body)
+        })
     });
     let [a, b] = [&arms[0].join, &arms[1].join];
     let differing = a
@@ -209,6 +214,39 @@ fn find(f: &Function, head: Block, edges: &[u32], target: VectorTarget) -> Optio
             f.resolve(v) == v && (word_or_pointer(ty) || float_select(f, *cond, ty, target))
         }))
     .then_some(arms)
+}
+
+/// Whether `i` narrows a value that another instruction of `body` extends.
+fn extended_again(f: &Function, i: Inst, body: &[Inst]) -> bool {
+    let narrowing = |i| {
+        matches!(
+            f.inst_data(i),
+            InstData::Convert {
+                op: ConvertOp::Trunc,
+                ..
+            }
+        )
+    };
+    narrowing(i)
+        && body.iter().any(|&other| {
+            matches!(
+                *f.inst_data(other),
+                InstData::Convert { op: ConvertOp::Uext | ConvertOp::Sext, arg, .. }
+                    if f.resolve(arg) == f.first_result(i)
+            )
+        })
+}
+
+/// Whether `i` extends a value that another instruction of `body` narrowed.
+fn extends_narrowed(f: &Function, i: Inst, body: &[Inst]) -> bool {
+    matches!(
+        *f.inst_data(i),
+        InstData::Convert { op: ConvertOp::Uext | ConvertOp::Sext, arg, .. }
+            if body.iter().any(|&other| {
+                f.first_result(other) == f.resolve(arg)
+                    && matches!(f.inst_data(other), InstData::Convert { op: ConvertOp::Trunc, .. })
+            })
+    )
 }
 
 /// A float instruction that cannot raise an exception other than for a
@@ -549,6 +587,28 @@ mod tests {
                 "v6 = iadd v0, v2\n v4 = imul v6, v0",
                 false,
             ),
+            // A narrowing and the extension of its result are one mask, which
+            // does not count; either half alone does.
+            (
+                "v4 = iconst.i32 5",
+                "v6 = iadd v0, v2\n v7 = trunc.i8 v6\n v4 = uext.i32 v7",
+                true,
+            ),
+            (
+                "v4 = iconst.i32 5",
+                "v6 = iadd v0, v2\n v7 = trunc.i8 v6\n v4 = sext.i32 v7",
+                true,
+            ),
+            (
+                "v4 = iconst.i32 5",
+                "v6 = trunc.i8 v0\n v7 = iadd v6, v6\n v4 = uext.i32 v7",
+                false,
+            ),
+            (
+                "v4 = iconst.i32 5",
+                "v6 = iadd v0, v2\n v7 = trunc.i8 v6\n v4 = uext.i32 v7\n v8 = imul v4, v0",
+                false,
+            ),
             ("v4 = iconst.i32 5", "v4 = load.i32 v1", false),
             ("v4 = iconst.i32 5", "v4 = sdiv v2, v0", false),
             (
@@ -562,6 +622,23 @@ mod tests {
                 run(&mut module.functions[0], VectorTarget::Portable),
                 converts,
                 "{to}"
+            );
+            keel_ir::verify_module(&module).unwrap();
+        }
+        // An extension is free only beside the narrowing of its operand in
+        // the same arm. After a narrowing before the branch it is work, and
+        // the sum makes two.
+        let narrowed_before = source.replace("v3 = icmp", "v6 = trunc.i8 v0\n v3 = icmp");
+        for (arm, converts) in [
+            ("v4 = uext.i32 v6", true),
+            ("v7 = uext.i32 v6\n v4 = iadd v7, v2", false),
+        ] {
+            let source = narrowed_before.replace("v4 = iconst.i32 5", arm);
+            let mut module = keel_ir::parse(&source).unwrap();
+            assert_eq!(
+                run(&mut module.functions[0], VectorTarget::Portable),
+                converts,
+                "{arm}"
             );
             keel_ir::verify_module(&module).unwrap();
         }
