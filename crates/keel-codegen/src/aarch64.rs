@@ -656,29 +656,37 @@ fn invert_cond(cond: &str) -> &'static str {
     }
 }
 
-/// The offset of the stack slot whose address `addr` is, if an access of
-/// type `ty` can address it directly: `ldr`/`str`'s immediate is 12 bits
-/// unsigned, scaled by the access size.
+/// The stack address that an access of type `ty` at `addr` needs no
+/// register for, and the offset of the access from the frame base. `addr`
+/// is the address of a slot, or a constant offset from one that selection
+/// recorded in `addresses`. The access must be able to encode the offset:
+/// `ldr`/`str`'s immediate is 12 bits unsigned, scaled by the access size.
 fn folded_offset(
     func: &Function,
     offsets: &crate::stack_frame::SlotOffsets,
+    addresses: &HashMap<Value, (Value, i64)>,
     addr: Value,
     ty: Type,
-) -> Option<usize> {
-    let ValueDef::Result(inst, _) = func.value_def(func.resolve(addr)) else {
+) -> Option<(Value, usize)> {
+    let addr = func.resolve(addr);
+    let (base, field) = match addresses.get(&addr) {
+        Some(&(base, offset)) => (func.resolve(base), offset),
+        None => (addr, 0),
+    };
+    let ValueDef::Result(inst, _) = func.value_def(base) else {
         return None;
     };
     let InstData::StackAddr { slot } = *func.inst_data(inst) else {
         return None;
     };
-    let offset = offsets[slot.index()];
+    let offset = usize::try_from((offsets[slot.index()] as i64).checked_add(field)?).ok()?;
     let size = if ty == Type::Ptr {
         8
     } else {
         ty.bytes()? as usize
     };
     ((size <= 8 || ty.is_vector()) && offset.is_multiple_of(size) && offset / size < 4096)
-        .then_some(offset)
+        .then_some((base, offset))
 }
 
 /// The 8-bit `fmov` immediate encoding `value`, if there is one: a sign,
@@ -918,6 +926,7 @@ fn folded_constants(func: &Function, data: &InstData, linux: bool) -> impl Itera
 fn folds(
     func: &Function,
     offsets: &crate::stack_frame::SlotOffsets,
+    addresses: &HashMap<Value, (Value, i64)>,
     data: &InstData,
     out: &mut Vec<Value>,
     size_comparisons: bool,
@@ -928,8 +937,8 @@ fn folds(
         InstData::Store { value, addr, .. } => Some((addr, func.value_type(func.resolve(value)))),
         _ => None,
     }
-    .filter(|&(addr, ty)| folded_offset(func, offsets, addr, ty).is_some())
-    .map(|(addr, _)| addr);
+    .and_then(|(addr, ty)| folded_offset(func, offsets, addresses, addr, ty))
+    .map(|(slot, _)| slot);
     out.extend(addr);
     out.extend(folded_imm(func, data, size_comparisons).map(|(v, _)| v));
     out.extend(folded_constants(func, data, linux));
@@ -1447,7 +1456,16 @@ impl<'a> FunctionCompiler<'a> {
             {
                 backend_scope!(FoldValues);
                 fold::folded_values(func, &selection, facts.fold_candidates, |data, out| {
-                    folds(func, &stack_slot_offsets, data, out, size_optimized, linux);
+                    let addresses = &selection.addresses;
+                    folds(
+                        func,
+                        &stack_slot_offsets,
+                        addresses,
+                        data,
+                        out,
+                        size_optimized,
+                        linux,
+                    );
                     if inline_copies {
                         out.extend(intrinsic::inline_copy(func, data).map(|(length, _)| length));
                     }
@@ -4896,7 +4914,10 @@ impl<'a> FunctionCompiler<'a> {
     /// slot itself if `addr` is one's address and the offset is encodable,
     /// else the address in a register.
     fn mem(&mut self, addr: Value, scratch: u8, ty: Type) -> Address {
-        if let Some(offset) = folded_offset(self.func, &self.stack_slot_offsets, addr, ty) {
+        let addresses = &self.selection.addresses;
+        if let Some((_, offset)) =
+            folded_offset(self.func, &self.stack_slot_offsets, addresses, addr, ty)
+        {
             return Address::offset(self.base, offset);
         }
         if let Some(&(base, offset)) = self.selection.addresses.get(&self.func.resolve(addr)) {

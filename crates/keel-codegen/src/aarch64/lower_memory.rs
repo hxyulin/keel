@@ -66,12 +66,16 @@ impl FunctionCompiler<'_> {
         }
         let address = |v| {
             let v = f.resolve(v);
-            if self.memory_pairs
-                && let Some(offset) = folded_offset(f, &self.stack_slot_offsets, v, ty)
+            let addresses = &self.selection.addresses;
+            let field = addresses.get(&v).copied();
+            // A field of a slot has no base register to pair through.
+            if (self.memory_pairs || field.is_some())
+                && let Some((_, offset)) =
+                    folded_offset(f, &self.stack_slot_offsets, addresses, v, ty)
             {
                 return Some((None, offset as i64));
             }
-            if let Some(&(base, offset)) = self.selection.addresses.get(&v) {
+            if let Some((base, offset)) = field {
                 Some((Some(base), offset))
             } else if self.selection.indexed_addresses.contains_key(&v) {
                 None

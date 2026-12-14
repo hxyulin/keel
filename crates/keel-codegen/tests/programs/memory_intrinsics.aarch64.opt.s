@@ -57,11 +57,11 @@ Lmain_block0:
 	; v68 = iconst.i64 12
 	; v69 = ptradd v1, v68
 	; v70 = load.i16 notrap trap_ub v69
-	ldrh	w14, [x9, #12]
+	ldrh	w14, [sp, #12]
 	; v71 = iconst.i64 14
 	; v72 = ptradd v1, v71
 	; v73 = load.i8 notrap trap_ub v72
-	ldrb	w15, [x9, #14]
+	ldrb	w15, [sp, #14]
 	; store notrap trap_ub v23, v26
 	str	x11, [x12]
 	; v75 = ptradd v26, v3

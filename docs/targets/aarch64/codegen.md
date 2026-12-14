@@ -475,6 +475,13 @@ every use is a load or a store in its block that can encode the offset. Each
 access then addresses from the base, and the sum takes no register. An address
 that is also a value, such as a call argument, stays in a register.
 
+When the base of a folded offset is the address of a stack slot, the access
+names the field from the frame base, as `[sp, #48]`, if it can encode the
+slot's offset plus the field's. A slot whose every use is such an access, or
+an access of the slot itself, has no address computed. Where accesses pair, a
+field also pairs with a neighbouring slot, since both are named from the
+frame base.
+
 Scalar loads and stores can consume a single-use, same-block `ptradd` with an
 i64 register offset. A single-use i64 shift is absorbed when its masked count
 is zero or log2 of the access size, giving a register-offset address in the

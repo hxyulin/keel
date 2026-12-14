@@ -168,8 +168,124 @@ block0(v0: ptr, v1: f64):
     let slot = update(16, "")
         .replace("ptradd v0, v2", "ptradd v9, v2")
         .replace(" v2 = iconst", " v9 = stack_addr ss0\n v2 = iconst");
+    // Each access names the field from the stack pointer, so the slot's
+    // address is not computed either.
     let (folded, text) = adds(&slot);
-    assert_eq!(folded, 1, "{text}");
+    assert_eq!(folded, 2, "{text}");
+    assert_eq!(text.matches("[sp, #16]").count(), 2, "{text}");
+}
+
+#[test]
+fn aarch64_addresses_the_fields_of_a_slot_from_the_stack_pointer() {
+    // Four fields of one slot, the last two read back. With `escape`, a
+    // call also takes the slot's address.
+    let fields = |last: i64, escape: &str| {
+        format!(
+            "decl @sink(ptr)
+func @f(i64, f64) -> i64 {{
+ ss0 = stack_slot 40000, align 8
+block0(v0: i64, v1: f64):
+ v2 = stack_addr ss0
+ store v0, v2
+ v3 = iconst.i64 8
+ v4 = ptradd v2, v3
+ store v1, v4
+ v5 = iconst.i64 16
+ v6 = ptradd v2, v5
+ store v0, v6
+ v7 = iconst.i64 {last}
+ v8 = ptradd v2, v7
+ store v0, v8
+{escape} v9 = load.i64 v6
+ v10 = load.i64 v8
+ v11 = iadd v9, v10
+ return v11
+}}"
+        )
+    };
+    let compiled = |last, escape| {
+        let asm = output(
+            &fields(last, escape),
+            Target::Aarch64AppleDarwin,
+            SelectionOptions::ALL,
+        );
+        let based = asm
+            .lines()
+            .map(str::trim_start)
+            .filter(|l| (l.starts_with("str\t") || l.starts_with("ldr\t")) && l.contains("[sp, #"))
+            .count();
+        let computed = asm
+            .lines()
+            .map(str::trim_start)
+            .filter(|l| l.starts_with("add\tx") && l.contains(", sp, #"))
+            .count();
+        (based, computed, asm)
+    };
+    // Every access names its field from the stack pointer, and nothing
+    // computes the slot's address.
+    let (based, computed, asm) = compiled(24, "");
+    assert_eq!((based, computed), (6, 0), "{asm}");
+    // The call needs the address in a register. The accesses do not.
+    let (based, computed, asm) = compiled(24, " call @sink(v2)\n");
+    assert_eq!((based, computed), (6, 1), "{asm}");
+    // A doubleword access encodes a multiple of eight up to 32,760. Past
+    // that, or at an odd offset outside the unscaled range, the field's
+    // address is computed from the slot's.
+    let (based, computed, asm) = compiled(32760, "");
+    assert_eq!((based, computed), (6, 0), "{asm}");
+    for last in [32768, 4001] {
+        let (based, computed, asm) = compiled(last, "");
+        assert_eq!((based, computed), (4, 1), "{last}\n{asm}");
+    }
+}
+
+#[test]
+fn aarch64_names_a_slot_field_from_the_stack_pointer_only_in_the_scaled_form() {
+    // The second slot starts eight bytes above the stack pointer. Selection
+    // accepts each field's offset from the slot. Whether the access can name
+    // the field from the stack pointer depends on the sum.
+    let field = |offset: i64| {
+        format!(
+            "func @f(i64) -> i64 {{
+ ss0 = stack_slot 8, align 8
+ ss1 = stack_slot 40000, align 8
+block0(v0: i64):
+ v1 = stack_addr ss0
+ store v0, v1
+ v2 = stack_addr ss1
+ v3 = iconst.i64 {offset}
+ v4 = ptradd v2, v3
+ store v0, v4
+ v5 = load.i64 v4
+ v6 = load.i64 v1
+ v7 = iadd v5, v6
+ return v7
+}}"
+        )
+    };
+    for (offset, based) in [
+        (8, true),
+        // The sum is no multiple of the doubleword that the access scales by.
+        (4, false),
+        (32752, true),
+        // The sum is 4,096 doublewords, one past the largest immediate.
+        (32760, false),
+    ] {
+        let asm = output(
+            &field(offset),
+            Target::Aarch64AppleDarwin,
+            SelectionOptions::ALL,
+        );
+        let named = asm.matches(&format!("[sp, #{}]", offset + 8)).count();
+        assert_eq!(named, if based { 2 } else { 0 }, "{offset}\n{asm}");
+        // Otherwise one `add` builds the slot's address for both accesses.
+        let computed = asm
+            .lines()
+            .map(str::trim_start)
+            .filter(|l| l.starts_with("add\tx") && l.ends_with(", sp, #8"))
+            .count();
+        assert_eq!(computed, usize::from(!based), "{offset}\n{asm}");
+    }
 }
 
 #[test]

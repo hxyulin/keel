@@ -113,7 +113,7 @@ Lmain_block5:
 	; v51 = iconst.i64 2
 	; v52 = ptradd v30, v51
 	; v53 = load.i16 notrap v52
-	ldrh	w12, [x10, #2]
+	ldrh	w12, [sp, #5042]
 	; v54 = iconst.i16 4386
 	movz	w13, #0x1122
 	; v55 = icmp.ne v53, v54
@@ -131,7 +131,7 @@ Lmain_block5:
 	; v62 = iconst.i64 8
 	; v63 = ptradd v31, v62
 	; store notrap v60, v63
-	str	x12, [x11, #8]
+	str	x12, [sp, #5064]
 	; v68 = stack_addr ss0
 	add	x10, sp, #0
 	; v69 = iconst.i64 4992
@@ -140,7 +140,7 @@ Lmain_block5:
 	movz	x11, #0xcd15
 	movk	x11, #0x75b, lsl #16
 	; store notrap v71, v70
-	str	x11, [x10, #4992]
+	str	x11, [sp, #4992]
 	; v78 = ptrtoint.i64 v68
 	; v0 = stack_addr ss1
 	add	x11, sp, #904
