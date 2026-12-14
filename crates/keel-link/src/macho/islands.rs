@@ -186,7 +186,7 @@ impl<'data> Linker<'data> {
         let encoded = if r.operation != Operation::Foreign {
             0
         } else {
-            (((word & 0x3ffffff) as i32) << 6 >> 4) as i64
+            aarch64_fields::branch26_addend(word)
         };
         Ok(i128::from(value) + i128::from(extra) + i128::from(encoded))
     }

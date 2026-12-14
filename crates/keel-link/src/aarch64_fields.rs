@@ -12,6 +12,12 @@ pub(crate) fn branch26(word: u32, delta: i128) -> Option<u32> {
     Some((word & 0xfc00_0000) | signed_immediate(delta, 26, 2)?)
 }
 
+/// The byte offset that a `b` or `bl` holds, which is the addend of a
+/// Mach-O BRANCH26 relocation.
+pub(crate) fn branch26_addend(word: u32) -> i64 {
+    i64::from(((word & 0x3ffffff) as i32) << 6 >> 4)
+}
+
 pub(crate) fn adr(word: u32, immediate: u32) -> u32 {
     (word & !0x60ff_ffe0) | (immediate & 3) << 29 | (immediate >> 2) << 5
 }
