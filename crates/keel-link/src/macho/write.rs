@@ -225,6 +225,25 @@ struct PreparedJitTables {
     symbols: SymbolTables,
 }
 
+/// Tables of a file image that depend only on the final layout. Helper
+/// threads build them while workers relocate. Each result is read where the
+/// serial link builds the table, so the first error stays the same.
+struct LayoutTables {
+    exports: Result<Vec<u8>>,
+    starts: Result<Vec<u8>>,
+    /// Absent with a debug map, whose entries come first in the table.
+    symbols: Option<Result<SymbolTables>>,
+    /// Present when the unwind metadata was relocated ahead of the rest.
+    unwind: Option<Result<Vec<u8>>>,
+}
+
+/// What ran alongside relocation.
+enum Early {
+    Nothing,
+    Jit(Result<PreparedJitTables>),
+    File(LayoutTables),
+}
+
 struct SymbolTables {
     symbols: Vec<u8>,
     strings: Vec<u8>,
@@ -305,22 +324,30 @@ impl<'data> Linker<'data> {
                     && !generated.contains(&id);
             }
         }
-        let prepared = self.relocate(parallel_image)?;
+        let early = self.relocate(parallel_image)?;
         self.make_got_stubs()?;
         self.write_islands()?;
+        let mut prepared_exports = None;
         let (unwind, prepared_starts, prepared_tables) = if parallel_image {
             let PreparedJitTables {
                 unwind,
                 starts,
                 symbols,
-            } = match prepared {
-                Some(prepared) => prepared?,
-                None => self.prepare_jit_tables(
+            } = match early {
+                Early::Jit(prepared) => prepared?,
+                _ => self.prepare_jit_tables(
                     self.unwind_workers()
                         .min(crate::parallel::available().saturating_sub(2).max(1)),
                 )?,
             };
-            (unwind, Some(starts), Some(symbols))
+            (unwind, Some(Ok(starts)), Some(Ok(symbols)))
+        } else if let Early::File(tables) = early {
+            let unwind = match tables.unwind {
+                Some(unwind) => unwind?,
+                None => self.unwind(self.unwind_workers())?,
+            };
+            prepared_exports = Some(tables.exports);
+            (unwind, Some(tables.starts), tables.symbols)
         } else {
             (self.unwind(self.unwind_workers())?, None, None)
         };
@@ -359,6 +386,8 @@ impl<'data> Linker<'data> {
         };
         let exports = if standalone {
             Vec::new()
+        } else if let Some(exports) = prepared_exports {
+            exports?
         } else {
             self.exports()?
         };
@@ -370,7 +399,7 @@ impl<'data> Linker<'data> {
             vec![rebase, binding, weak_binding, exports]
         };
         tables.push(match prepared_starts {
-            Some(starts) => starts,
+            Some(starts) => starts?,
             None => self.function_starts()?,
         });
         let mut linkedit = Vec::new();
@@ -399,7 +428,7 @@ impl<'data> Linker<'data> {
             locals,
             defined,
         } = match prepared_tables {
-            Some(tables) => tables,
+            Some(tables) => tables?,
             None => self.symbol_tables(standalone, symbols, strings)?,
         };
         let symoff = file + linkedit.len();
@@ -624,12 +653,7 @@ impl<'data> Linker<'data> {
     fn prepare_jit_tables(&self, unwind_workers: usize) -> Result<PreparedJitTables> {
         std::thread::scope(|scope| {
             let starts = scope.spawn(|| self.function_starts());
-            let symbols = scope.spawn(|| {
-                let mut strings = vec![0];
-                let mut symbols = Vec::new();
-                self.local_symbols(&mut symbols, &mut strings)?;
-                self.symbol_tables(true, symbols, strings)
-            });
+            let symbols = scope.spawn(|| self.named_symbols(true));
             let unwind = self.unwind(unwind_workers)?;
             let starts = starts.join().expect("function starts worker panicked")?;
             let symbols = symbols.join().expect("symbol table worker panicked")?;
@@ -639,6 +663,14 @@ impl<'data> Linker<'data> {
                 symbols,
             })
         })
+    }
+
+    /// The symbol table of an image without a debug map.
+    fn named_symbols(&self, standalone: bool) -> Result<SymbolTables> {
+        let mut strings = vec![0];
+        let mut symbols = Vec::new();
+        self.local_symbols(&mut symbols, &mut strings)?;
+        self.symbol_tables(standalone, symbols, strings)
     }
 
     fn symbol_tables(
@@ -1334,17 +1366,25 @@ impl<'data> Linker<'data> {
         })
     }
 
-    fn relocate(&mut self, parallel_image: bool) -> Result<Option<Result<PreparedJitTables>>> {
+    fn relocate(&mut self, parallel_image: bool) -> Result<Early> {
         // A worker needs enough fixups to amortize scoped-thread startup.
         let fixups: usize = self
             .relocation_sections()
             .map(|s| s.relocations().len())
             .sum();
         let workers = crate::parallel::workers(fixups, 32768);
-        let early = (parallel_image && workers > 2)
+        // A file image with this many symbols builds its layout tables on
+        // helper threads while the workers relocate.
+        let tables = self.jit.is_none()
+            && workers > 1
+            && crate::parallel::workers(
+                self.objects.iter().map(|object| object.symbols.len()).sum(),
+                16 * 1024,
+            ) >= 4;
+        let early = ((parallel_image || tables) && workers > 2)
             .then(|| self.relocate_early_unwind())
             .flatten();
-        let prepared = self.relocate_jobs(workers, early.as_ref())?;
+        let prepared = self.relocate_jobs(workers, early.as_ref(), tables)?;
         for (index, out) in self.outputs.iter_mut().enumerate() {
             if !zero_fill(out.flags)
                 && !out.direct_contributions
@@ -1395,16 +1435,17 @@ impl<'data> Linker<'data> {
 
     #[cfg(test)]
     fn relocate_with_workers(&mut self, workers: usize) -> Result<()> {
-        self.relocate_jobs(workers, None).map(drop)
+        self.relocate_jobs(workers, None, false).map(drop)
     }
 
     fn relocate_jobs(
         &mut self,
         workers: usize,
         early: Option<&BTreeSet<(usize, usize)>>,
-    ) -> Result<Option<Result<PreparedJitTables>>> {
+        tables: bool,
+    ) -> Result<Early> {
         if workers <= 1 {
-            return self.relocate_serial().map(|()| None);
+            return self.relocate_serial().map(|()| Early::Nothing);
         }
         let total: usize = self
             .relocation_sections()
@@ -1477,7 +1518,35 @@ impl<'data> Linker<'data> {
                 },
             )
         };
-        let (results, prepared) = if early.is_some() {
+        let (results, prepared) = if tables {
+            // Three helpers build the tables. As for a JIT image, frame
+            // decoding and patching share the remaining capacity.
+            let budget = crate::parallel::available().saturating_sub(3).max(2);
+            let frames = if early.is_some() {
+                self.unwind_workers().min(budget.div_ceil(2))
+            } else {
+                0
+            };
+            let debug_map = self.options.debug_directory.is_some();
+            std::thread::scope(|scope| {
+                let linker = &*self;
+                let exports = scope.spawn(|| linker.exports());
+                let starts = scope.spawn(|| linker.function_starts());
+                let symbols = (!debug_map).then(|| scope.spawn(|| linker.named_symbols(false)));
+                let unwind = early.map(|_| scope.spawn(move || linker.unwind(frames)));
+                let results = patch(workers.min(budget - frames).max(1));
+                let join = "layout table worker panicked";
+                (
+                    results,
+                    Early::File(LayoutTables {
+                        exports: exports.join().expect(join),
+                        starts: starts.join().expect(join),
+                        symbols: symbols.map(|symbols| symbols.join().expect(join)),
+                        unwind: unwind.map(|unwind| unwind.join().expect(join)),
+                    }),
+                )
+            })
+        } else if early.is_some() {
             // Two helpers build starts and symbols. Share the remaining
             // capacity between frame decoding and patching, leaving spare
             // frame workers to patch when there is little DWARF data.
@@ -1489,11 +1558,11 @@ impl<'data> Linker<'data> {
                 let results = patch(workers.min(budget - frames));
                 (
                     results,
-                    Some(table.join().expect("JIT table worker panicked")),
+                    Early::Jit(table.join().expect("JIT table worker panicked")),
                 )
             })
         } else {
-            (patch(workers), None)
+            (patch(workers), Early::Nothing)
         };
         // Input and chunk order select the first error and binding precedence.
         for result in results {

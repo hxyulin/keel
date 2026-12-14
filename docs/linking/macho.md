@@ -85,6 +85,13 @@ from memory on workers while it writes the file, and `link_signed` reuses the
 hashes from emission, so signing reads back only the header page. Archive
 selection, global symbol selection and final layout remain ordered and serial.
 
+While workers relocate a large file image, helper threads build what depends
+only on the final layout: the export trie, the function starts and, without a
+debug map, the symbol table. The unwind metadata is relocated first, so that
+`__unwind_info` is built at the same time. Each result is read where a serial
+link would build it, so the first error is the same. The helpers count against
+the worker limit.
+
 GC walks validated native fixup ranges directly. Each object's unwind records
 find the functions that own them independently, and the records that stay are
 rebuilt per object; results merge in input order. After atom boundaries are
