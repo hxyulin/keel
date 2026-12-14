@@ -4,7 +4,9 @@
 //! No uninitialized SSA values are invented: a dataflow walk
 //! proves every load initialized on every path, including zero-trip loops.
 //! All frame observers and nonlocal continuations are excluded. A field that
-//! is live into an invoke destination reaches it without a block parameter.
+//! is live into an invoke destination reaches it without a block parameter,
+//! or stays in memory when the invokes of a shared landing pad carry
+//! different values.
 //! A lifetime marker of a slot is not an escape. A start uninitializes every
 //! field of its slot, so a load after a start needs a store after that
 //! start. An end changes nothing: a load after it is undefined. Once no
@@ -301,6 +303,8 @@ fn promote_private(
     });
     let mut changed = false;
     let mut retained_initializers = FxHashSet::default();
+    // The blocks that the walk for one shared landing pad has reached.
+    let (mut seen, mut stamp) = (Vec::new(), 0u32);
     'field: for field in eligible {
         let covers = |i: &_| {
             let &(s, o, t) = accesses.get(i)?;
@@ -429,16 +433,38 @@ fn promote_private(
         // cannot write a private slot, so the field is unchanged on both
         // edges. A normal destination with other predecessors gets the
         // field as a parameter through a block that splits the edge. A
-        // landing pad that several invokes share has no such edge, so its
-        // field stays in memory.
+        // landing pad has no such edge. One that several invokes share
+        // reads the value its immediate dominator leaves, which is the
+        // value at every invoke when no path from that block to an invoke
+        // writes the field or starts its slot's lifetime. Otherwise the
+        // invokes carry different values and the field stays in memory.
         let mut forwarded = vec![None; f.num_blocks()];
         let mut split = Vec::new();
         for &(b, normal, pad) in &invokes {
-            if live[pad.index()] {
-                if cfg.preds(pad) != [b] {
-                    continue 'field;
-                }
-                forwarded[pad.index()] = Some(b);
+            if live[pad.index()] && forwarded[pad.index()].is_none() {
+                let source = if cfg.preds(pad) == [b] {
+                    b
+                } else {
+                    let source = analysis.dom.idom(pad).expect("a reachable landing pad");
+                    // Walk back from the invokes. The source dominates them,
+                    // so every path ends there.
+                    seen.resize(f.num_blocks(), 0);
+                    stamp += 1;
+                    seen[source.index()] = stamp;
+                    work.push(pad);
+                    while let Some(block) = work.pop() {
+                        for &p in cfg.preds(block) {
+                            if std::mem::replace(&mut seen[p.index()], stamp) != stamp {
+                                if exits[p.index()].is_some() {
+                                    continue 'field;
+                                }
+                                work.push(p);
+                            }
+                        }
+                    }
+                    source
+                };
+                forwarded[pad.index()] = Some(source);
             }
             if live[normal.index()] {
                 if cfg.preds(normal) == [b] {
@@ -481,8 +507,8 @@ fn promote_private(
                 carried[b.index()] = Some(f.append_block_param(b, field.2));
             }
         }
-        // A forwarded destination needs its predecessor's final value, and
-        // reverse postorder visits that predecessor first.
+        // A forwarded destination needs its source's final value, and
+        // reverse postorder visits a predecessor or dominator first.
         let order: &[_] = if invokes.is_empty() { &blocks } else { rpo };
         for &b in order {
             let mut value = match forwarded[b.index()] {

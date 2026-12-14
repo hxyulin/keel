@@ -1101,11 +1101,16 @@ needs comes from the invoke's block when that block is the destination's only
 predecessor: the callee cannot write a private slot, so the field has the same
 value on both edges. A normal destination with other predecessors takes the
 field as a parameter through a new block that splits the invoke's normal edge.
-A field that is live into a landing pad which several invokes share stays in
-memory. A function with invokes uses the backward walk of the large policy
-under every policy, so a landing pad that does not read a field does not
-receive it. The promotion of an object passed to an entry-block initializer
-call, described below, still skips a function with an invoke or a landing pad.
+A landing pad that several invokes share reads the value that its immediate
+dominator leaves in the field. That is the value at every one of its invokes
+when no path from the dominator to an invoke stores to the field or starts the
+slot's lifetime. Inlining a callee with several unwinding calls at an invoke
+gives this shape. When such a path writes the field, the invokes carry
+different values and the field stays in memory. A function with invokes uses
+the backward walk of the large policy under every policy, so a landing pad
+that does not read a field does not receive it. The promotion of an object
+passed to an entry-block initializer call, described below, still skips a
+function with an invoke or a landing pad.
 
 A must-initialization analysis requires an exact or covering store before every
 load on every path, including zero-trip paths; the pass never invents a value.
