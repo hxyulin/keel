@@ -559,7 +559,13 @@ struct Partition {
 impl Partition {
     /// `of` gives each signature's class out of `classes`, and `count` is
     /// the number of nodes.
-    fn new(signatures: &[Signature], of: Vec<u32>, classes: usize, base: u32, count: usize) -> Self {
+    fn new(
+        signatures: &[Signature],
+        of: Vec<u32>,
+        classes: usize,
+        base: u32,
+        count: usize,
+    ) -> Self {
         let mut ranges = vec![(0u32, 0u32); classes];
         for &class in &of {
             ranges[class as usize].1 += 1;
@@ -645,10 +651,13 @@ impl Partition {
     /// without a limit on rounds.
     fn refine(&mut self, signatures: &[Signature], class: &mut [u32]) {
         let hash = |signature: u32, class: &[u32]| {
-            signatures[signature as usize].edges.iter().fold(0u64, |hash, edge| {
-                (hash.rotate_left(5) ^ u64::from(class[edge.index()]))
-                    .wrapping_mul(0x517c_c1b7_2722_0a95)
-            })
+            signatures[signature as usize]
+                .edges
+                .iter()
+                .fold(0u64, |hash, edge| {
+                    (hash.rotate_left(5) ^ u64::from(class[edge.index()]))
+                        .wrapping_mul(0x517c_c1b7_2722_0a95)
+                })
         };
         let same = |a: u32, b: u32, class: &[u32]| {
             let (a, b) = (&signatures[a as usize].edges, &signatures[b as usize].edges);
@@ -692,7 +701,8 @@ impl Partition {
                     .iter()
                     .any(|&(_, member)| !same(keyed[run].1, member, class))
                 {
-                    keyed[run..stop].sort_unstable_by(|a, b| order(a.1, b.1, class).then(a.1.cmp(&b.1)));
+                    keyed[run..stop]
+                        .sort_unstable_by(|a, b| order(a.1, b.1, class).then(a.1.cmp(&b.1)));
                 }
                 let mut first = run;
                 for i in run + 1..=stop {

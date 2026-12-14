@@ -195,7 +195,11 @@ fn chains_fold_at_any_depth() {
         let on = link(&[&source], true);
         assert!(on.warnings.is_empty(), "{:?}", on.warnings);
         for i in [0, 1, DEPTH - 1, DEPTH] {
-            assert_eq!(same(&on, &format!("_a{i}"), &format!("_b{i}")), folds, "{i}");
+            assert_eq!(
+                same(&on, &format!("_a{i}"), &format!("_b{i}")),
+                folds,
+                "{i}"
+            );
         }
         assert!(!same(&on, "_a0", "_a1"));
         let off = link(&[&source], false);
