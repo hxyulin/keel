@@ -243,6 +243,80 @@ fn different_targets_and_addends_do_not_fold() {
     assert!(same(&exe, "_got1", "_got2"));
 }
 
+/// A public weak definition is reached by name, through a slot that dyld
+/// may bind to another image's copy. Callers of two equal ones therefore
+/// stay apart. A private one is reached directly, so its callers fold.
+#[test]
+fn callers_of_public_weak_definitions_stay_apart() {
+    let twins = |a: &str, b: &str, visibility: &str| {
+        format!(
+            "{visibility} {a}, {b}\n.weak_definition {a}\n.weak_definition {b}\n{a}:\n{BODY}{b}:\n{BODY}"
+        )
+    };
+    let source = format!(
+        "{}{}{}_public1:\nmov x1,#3\nb _wa\n_public2:\nmov x1,#3\nb _wb\n\
+         _private1:\nmov x1,#4\nb _ha\n_private2:\nmov x1,#4\nb _hb\n",
+        main_calling(&["_public1", "_public2", "_private1", "_private2"]),
+        twins("_wa", "_wb", ".globl"),
+        twins("_ha", "_hb", ".private_extern"),
+    );
+    let exe = link(&[&source], true);
+    assert!(!same(&exe, "_public1", "_public2"));
+    assert!(same(&exe, "_private1", "_private2"));
+    // A strong definition in another object replaces one of the twins.
+    let strong = ".globl _wb\n_wb:\nmov w0,#77\nret\n";
+    let exe = link(&[&source, strong], true);
+    assert!(!same(&exe, "_public1", "_public2"));
+    assert!(!same(&exe, "_wa", "_wb"));
+}
+
+/// An import is bound weakly only while every reference to it is weak.
+/// Folding a strong reference into a weak one would lose the strong one.
+#[test]
+fn weak_and_strong_references_to_an_import_stay_apart() {
+    let caller = |name: &str| format!(".globl {name}\n{name}:\nmov x1,#5\nb _p1\n");
+    let weak = format!(
+        "{}.weak_reference _p1\n{}",
+        main_calling(&["_weak", "_strong1", "_strong2"]),
+        caller("_weak")
+    );
+    let exe = link(&[&weak, &caller("_strong1"), &caller("_strong2")], true);
+    assert!(!same(&exe, "_weak", "_strong1"));
+    assert!(same(&exe, "_strong1", "_strong2"));
+}
+
+/// Equal code with equal unwind records still differs when the records
+/// describe different instructions of it.
+#[test]
+fn unwind_records_at_different_function_offsets_stay_apart() {
+    // Each record covers two instructions: the first two, or the last two.
+    let early = |name: &str| {
+        format!("{name}:\n.cfi_startproc\nadd x0,x0,#1\nadd x0,x0,#2\n.cfi_endproc\nret\n")
+    };
+    let late = |name: &str| {
+        format!("{name}:\nadd x0,x0,#1\n.cfi_startproc\nadd x0,x0,#2\nret\n.cfi_endproc\n")
+    };
+    let source = format!(
+        "{}{}{}{}{}",
+        main_calling(&["_early1", "_early2", "_late1", "_late2"]),
+        early("_early1"),
+        late("_late1"),
+        early("_early2"),
+        late("_late2"),
+    );
+    for dead_strip in [false, true] {
+        let off = link_with(&[&source], options(false, dead_strip));
+        let on = link_with(&[&source], options(true, dead_strip));
+        assert!(same(&on, "_early1", "_early2"));
+        assert!(same(&on, "_late1", "_late2"));
+        assert!(!same(&on, "_early1", "_late1"));
+        assert_eq!(
+            section(&off, "__text").len() - section(&on, "__text").len(),
+            2 * 12
+        );
+    }
+}
+
 /// Folding alone reports the errors of the atom graph under its own name,
 /// and leaves an input's name alone when that holds the other option's.
 #[test]

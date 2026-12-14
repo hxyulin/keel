@@ -550,6 +550,40 @@ mod tests {
         }
     }
 
+    /// A branch reaches `REACH - 4` forward and `REACH` backward, and takes
+    /// an island one instruction further either way.
+    #[test]
+    fn a_branch_takes_an_island_only_past_its_reach() {
+        // The island stands before `_main`, so it moves `_main` and `_fwd`
+        // alike.
+        let forward = [
+            ".globl _pad\n_pad:\nret\n".into(),
+            format!(
+                ".globl _main, _fwd\n_main:\nbl _fwd\nbl _fwd\nret\n.space {}\n_fwd:\nret\n",
+                REACH - 12
+            ),
+        ];
+        let image = link(&forward, Options::default()).unwrap();
+        let image = Image(object::File::parse(&*image).unwrap());
+        let [main, fwd] = ["_main", "_fwd"].map(|n| image.symbol(n));
+        assert_eq!(fwd - main, REACH);
+        let (island, landed) = image.branch(main);
+        assert_eq!((island, landed), (main - ISLAND as u64, fwd));
+        assert_eq!(image.branch(main + 4), (fwd, fwd));
+
+        // The island stands after `_main`, so it moves neither label.
+        let backward = [format!(
+            ".globl _main, _back\n_back:\nret\n.space {}\n_main:\nbl _back\nbl _back\nret\n",
+            REACH - 4
+        )];
+        let image = link(&backward, Options::default()).unwrap();
+        let image = Image(object::File::parse(&*image).unwrap());
+        let [main, back] = ["_main", "_back"].map(|n| image.symbol(n));
+        assert_eq!(main - back, REACH);
+        assert_eq!(image.branch(main), (back, back));
+        assert_eq!(image.branch(main + 4), (main + 12, back));
+    }
+
     /// Only the last of 200 calls starts out of reach. Its island moves the
     /// targets, which puts the call before it out of reach, and so on back
     /// to the first. Planning has no round limit and forecasts that growth.

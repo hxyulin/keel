@@ -919,3 +919,38 @@ impl Partition {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::macho::{JitSymbols, MachOInput, Options, prepare_inputs};
+
+    #[test]
+    fn a_jit_image_rejects_folding() {
+        struct Symbols;
+        impl JitSymbols for Symbols {
+            fn prior(&mut self, _: &str) -> Option<u64> {
+                None
+            }
+            fn system(&mut self, _: &str) -> Option<u64> {
+                None
+            }
+        }
+        let options = Options {
+            icf: true,
+            ..Options::default()
+        };
+        let error = prepare_inputs(
+            std::iter::empty::<MachOInput>(),
+            Vec::new(),
+            options,
+            Some((1 << 32, &mut Symbols)),
+        )
+        .err()
+        .unwrap();
+        assert_eq!(error.kind(), crate::ErrorKind::InvalidOption);
+        assert_eq!(
+            error.message(),
+            "identical code folding is unsupported for JIT images"
+        );
+    }
+}
