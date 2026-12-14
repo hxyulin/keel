@@ -16,8 +16,10 @@
 //! instructions through them.
 //!
 //! Adding islands moves the code after them, which can put more branches
-//! out of reach. Planning repeats until a round asks for no more room than
-//! the groups already have. A group never shrinks, so this ends.
+//! out of reach. Each round therefore also makes room for the branches
+//! that its own growth will put out of reach, and planning repeats until a
+//! round asks for no more room than the groups already have. A group never
+//! shrinks and holds at most one island per branch, so this ends.
 use super::*;
 use crate::aarch64_fields;
 use read::{Fixup, Operation, Reader, Reloc};
@@ -29,7 +31,12 @@ pub(super) const REACH: u64 = 1 << 27;
 const STEP: u64 = 4;
 /// `adrp x16`, `add x16, x16`, `br x16`.
 const ISLAND: usize = 12;
-const ROUNDS: usize = 64;
+/// Planning watches the branches within the reach divided by this of the
+/// end of their reach: 1 MiB, the room of 87,381 islands.
+const WATCH: u64 = 128;
+/// Passes over the watched branches in one forecast. More growth than
+/// these follow is left to the next round.
+const SWEEPS: usize = 8;
 
 #[derive(Default)]
 pub(super) struct Islands {
@@ -77,6 +84,67 @@ impl Islands {
         Some(self.groups[group].address + (index * ISLAND) as u64)
     }
 
+    /// How many islands each group should have room for: its own, and those
+    /// of the `watched` branches, as (location, destination), that reach now
+    /// but will not once the groups have grown. `room` gives the bytes that
+    /// a group needs for a number of islands, and `reaches` whether a branch
+    /// reaches a distance.
+    ///
+    /// This only saves rounds. A forecast that is too low costs another
+    /// round, and one that is too high leaves padding after a group.
+    fn forecast(
+        &self,
+        watched: &[(u64, u64)],
+        room: impl Fn(&Group, usize) -> usize,
+        reaches: impl Fn(i128) -> bool,
+    ) -> Vec<usize> {
+        let mut counts: Vec<usize> = self.groups.iter().map(|g| g.count).collect();
+        let growth = |g: &Group, count: usize| room(g, count).saturating_sub(g.room) as u64;
+        let mut grown: Vec<u64> = self
+            .groups
+            .iter()
+            .map(|g| if g.count == 0 { 0 } else { growth(g, g.count) })
+            .collect();
+        // Whatever stands after a group moves by what the group grows.
+        let moved = |address: u64, grown: &[u64]| {
+            let after = self.groups.partition_point(|g| g.address <= address);
+            address + grown[..after].iter().sum::<u64>()
+        };
+        let distance = |&(location, destination): &(u64, u64), grown: &[u64]| {
+            i128::from(moved(destination, grown)) - i128::from(moved(location, grown))
+        };
+        // The branches nearest the end of their reach leave it first.
+        let none = vec![0; grown.len()];
+        let mut near: Vec<&(u64, u64)> = watched
+            .iter()
+            .filter(|branch| reaches(distance(branch, &none)))
+            .collect();
+        near.sort_unstable_by_key(|&&(location, destination)| {
+            std::cmp::Reverse(location.abs_diff(destination))
+        });
+        let mut planned = crate::fx::Set::default();
+        for _ in 0..SWEEPS {
+            let before = near.len();
+            near.retain(|&branch| {
+                if reaches(distance(branch, &grown)) {
+                    return true;
+                }
+                if let Some(g) = self.nearest(branch.0)
+                    && !self.islands.contains_key(&(g, branch.1))
+                    && planned.insert((g, branch.1))
+                {
+                    counts[g] += 1;
+                    grown[g] = growth(&self.groups[g], counts[g]);
+                }
+                false
+            });
+            if near.len() == before {
+                break;
+            }
+        }
+        counts
+    }
+
     /// The addresses at which runs of islands start.
     pub(super) fn starts(&self) -> impl Iterator<Item = u64> + '_ {
         self.groups
@@ -122,9 +190,11 @@ impl<'data> Linker<'data> {
     }
 
     /// Every live branch that cannot reach its destination at the current
-    /// addresses, as (location, destination), in input order.
-    fn far_branches(&self) -> Result<Vec<(u64, u64)>> {
-        let mut far = Vec::new();
+    /// addresses, or would not if it were `margin` further away, as
+    /// (location, destination), in input order.
+    fn watched_branches(&self, margin: u64) -> Result<Vec<(u64, u64)>> {
+        let margin = i128::from(margin);
+        let mut watched = Vec::new();
         for (oi, o) in self.objects.iter().enumerate() {
             for (si, s) in o.sections.iter().enumerate() {
                 let Some(output) = s.output else { continue };
@@ -155,15 +225,16 @@ impl<'data> Linker<'data> {
                         0
                     };
                     let destination = self.branch_destination(oi, &r, extra, word)?;
-                    if !self.reaches(destination - i128::from(location))
+                    let delta = destination - i128::from(location);
+                    if !(self.reaches(delta - margin) && self.reaches(delta + margin))
                         && let Ok(destination) = u64::try_from(destination)
                     {
-                        far.push((location, destination));
+                        watched.push((location, destination));
                     }
                 }
             }
         }
-        Ok(far)
+        Ok(watched)
     }
 
     /// The places where islands may stand, at the current addresses.
@@ -222,21 +293,25 @@ impl<'data> Linker<'data> {
         if end - self.base() <= self.reach {
             return Ok(());
         }
-        if self.far_branches()?.is_empty() {
+        let far = |linker: &Self, &(location, destination): &(u64, u64)| {
+            !linker.reaches(i128::from(destination) - i128::from(location))
+        };
+        let margin = self.reach / WATCH;
+        let mut watched = self.watched_branches(margin)?;
+        if !watched.iter().any(|branch| far(self, branch)) {
             return Ok(());
         }
         let mut islands = Islands {
             groups: self.island_groups(),
             islands: Default::default(),
         };
-        for _ in 0..ROUNDS {
-            self.layout()?;
+        loop {
             islands.settle(&self.outputs);
             islands.islands.clear();
             for g in &mut islands.groups {
                 g.count = 0;
             }
-            for (location, destination) in self.far_branches()? {
+            for &(location, destination) in watched.iter().filter(|branch| far(self, branch)) {
                 let Some(group) = islands.nearest(location) else {
                     break;
                 };
@@ -245,17 +320,24 @@ impl<'data> Linker<'data> {
                     islands.groups[group].count += 1;
                 }
             }
+            // Code after a group keeps its alignment.
+            let room = |group: &Group, count: usize| {
+                let used = group.offset() - group.end + count * ISLAND;
+                align(used, 1 << self.outputs[group.output].alignment.max(2))
+            };
+            let counts = islands.forecast(&watched, room, |delta| self.reaches(delta));
+            let rooms: Vec<usize> = (islands.groups.iter().zip(&counts))
+                .map(|(group, &count)| room(group, count))
+                .collect();
             let mut grew = false;
             for g in 0..islands.groups.len() {
                 let group = &islands.groups[g];
-                if group.count == 0 {
+                if counts[g] == 0 {
                     continue;
                 }
-                // Code after the group keeps its alignment.
+                let room = rooms[g];
                 let out = &mut self.outputs[group.output];
                 out.alignment = out.alignment.max(2);
-                let used = group.offset() - group.end + group.count * ISLAND;
-                let room = align(used, 1 << out.alignment);
                 if room <= group.room {
                     continue;
                 }
@@ -293,8 +375,9 @@ impl<'data> Linker<'data> {
                     self.symbol_offsets[oi] = self.placed_symbols(oi);
                 }
             }
+            self.layout()?;
+            watched = self.watched_branches(margin)?;
         }
-        fail("branch islands did not settle")
     }
 
     /// Writes the islands into their output sections.
@@ -447,6 +530,47 @@ mod tests {
             assert_eq!(landed, near);
             assert_eq!(image.branch(far + 4).1, twin_b);
         }
+    }
+
+    /// Only the last of 200 calls starts out of reach. Its island moves the
+    /// targets, which puts the call before it out of reach, and so on back
+    /// to the first. Planning has no round limit and forecasts that growth.
+    #[test]
+    fn each_island_can_put_another_branch_out_of_reach() {
+        const CALLS: u64 = 200;
+        let calls: String = (0..CALLS).map(|i| format!("bl _t{i}\n")).collect();
+        let targets: String = (0..CALLS)
+            .map(|i| format!(".globl _t{i}\n_t{i}:\nadd w9,w9,#1\nret\nnop\nnop\n"))
+            .collect();
+        // Call `i` is at `4 * i` and its target `16 * i` after the gap.
+        let gap = REACH - 12 * (CALLS - 1) - 4 * CALLS - 4;
+        let sources = [
+            format!(".globl _main\n_main:\n{calls}ret\n"),
+            format!(".globl _gap\n.no_dead_strip _gap\n_gap:\n.space {gap}\n"),
+            targets,
+        ];
+        let image = link(&sources, Options::default()).unwrap();
+        let image = Image(object::File::parse(&*image).unwrap());
+        let main = image.symbol("_main");
+        let islands: std::collections::BTreeSet<u64> = (0..CALLS)
+            .map(|i| {
+                let (island, landed) = image.branch(main + 4 * i);
+                assert_eq!(landed, image.symbol(&format!("_t{i}")), "{i}");
+                island
+            })
+            .collect();
+        // One island for each call, in a row after `_main`.
+        let group = main + 4 * CALLS + 4;
+        assert!(
+            islands
+                .into_iter()
+                .eq((0..CALLS).map(|i| group + ISLAND as u64 * i))
+        );
+        // No more room than the islands need.
+        assert_eq!(
+            image.symbol("_gap") - main,
+            4 * CALLS + 4 + ISLAND as u64 * CALLS
+        );
     }
 
     #[test]

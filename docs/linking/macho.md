@@ -581,6 +581,12 @@ branches that use a group share one island per destination. ld64 spaces its
 island regions further apart and chains `b` instructions through them; the
 single jump through x16 is LLD's form.
 
+A group moves the code after it, which can put more branches out of reach.
+The linker plans again until no group needs more room, and in each round
+also reserves room for the branches that the round's own growth will put out
+of reach. A group can end up with a few bytes of padding after its islands
+when such a branch reaches after all.
+
 Limits:
 
 - A branch needs a group within 128 MiB, and no group stands inside one
