@@ -8,7 +8,7 @@ use super::cost::{
     cheap_helper, code_insts, code_size, inline_cost, merged_callee_fits, profitability_reason,
     small_scc_wrapper, tiny_priority_leaf,
 };
-use super::eligibility::{eligibility_reason, invoke_site_reason};
+use super::eligibility::{eligibility_reason, exception_site_reason, invoke_site_reason};
 use super::guard;
 use super::{
     InlineBudget, InlineCost, InlinePolicy, InlineReport, InlineSkip, definition_indices,
@@ -541,10 +541,10 @@ pub(super) fn run_observed_policy_budgeted(
                     && wrapper_growth[index].0 + cost <= LARGE_WRAPPER_GROWTH
                     && wrapper_growth[index].1 + stack <= LARGE_WRAPPER_STACK
             });
-        // A template has no exception handling of its own, so a copy at a
-        // plain call lets an exception pass through the caller's frame as it
-        // passed through the callee's. Only an invoke site constrains the
-        // body: see `invoke_site_reason`.
+        // A copy at a plain call lets an exception pass through the caller's
+        // frame as it passed through the callee's. An invoke site constrains
+        // the body (`invoke_site_reason`), and a body with landing pads of
+        // its own constrains the caller (`exception_site_reason`).
         let invoked = matches!(caller.inst_data(call), InstData::Invoke { .. });
         let reason = if caller.sig.returns_twice {
             Some(("unsupported caller", "returns_twice_caller"))
@@ -610,6 +610,8 @@ pub(super) fn run_observed_policy_budgeted(
                 .flatten()
             {
                 Some(("unsupported callee at an invoke", detail))
+            } else if let Some(detail) = exception_site_reason(caller, callee) {
+                Some(("exception handling mismatch", detail))
             } else if merged
                 && !requested
                 && (large_dispatch_caller || caller.num_blocks() >= MERGED_LARGE_CALLER_BLOCKS)

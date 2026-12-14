@@ -2,8 +2,8 @@
 use crate::ir_edit::import_with_attrs;
 use keel_ir::fxhash::FxHashMap;
 use keel_ir::{
-    BlockCall, DebugScope, EntityRef, Function, InsertPoint, Inst, InstData, Intrinsic, Purpose,
-    StackSlot, Symbol, Type,
+    BlockCall, Clause, DebugScope, EntityRef, Function, InsertPoint, Inst, InstData, Intrinsic,
+    Purpose, StackSlot, Symbol, Type,
 };
 
 /// Bound each direct-index table to 32 KiB for the current four-byte handles.
@@ -269,6 +269,8 @@ pub(super) fn inline_call_before(
     }
     // The caller block that ends each callee block, when an invoke split it.
     let mut split_ends = Vec::new();
+    // Whether the copy holds an invoke, a landing pad or an `eh_typeid`.
+    let mut handles_exceptions = false;
     for &block in dom.rpo() {
         let mut dest = blocks[&block];
         for &old in callee.block_insts(block) {
@@ -313,6 +315,23 @@ pub(super) fn inline_call_before(
                     }
                 }
                 InstData::CallIndirect { sig, .. } => *sig = sigs[sig.index()],
+                InstData::Invoke { func, .. } => {
+                    assert!(unwind.is_none(), "no landing pad can take over a callee's");
+                    *func = refs[func.index()];
+                    handles_exceptions = true;
+                }
+                InstData::LandingPad { clauses } => {
+                    for clause in clauses {
+                        if let Clause::Catch(Some(typeinfo)) = clause {
+                            *typeinfo = data[typeinfo.index()];
+                        }
+                    }
+                    handles_exceptions = true;
+                }
+                InstData::EhTypeid { typeinfo } => {
+                    *typeinfo = data[typeinfo.index()];
+                    handles_exceptions = true;
+                }
                 InstData::Return { args } => {
                     inst = InstData::Jump {
                         dest: BlockCall {
@@ -345,6 +364,15 @@ pub(super) fn inline_call_before(
         }
         if dest != blocks[&block] {
             split_ends.push((block, dest));
+        }
+    }
+    // The callee's invokes and landing pads came along unchanged, so the
+    // caller's frame answers for them with the callee's personality.
+    if handles_exceptions {
+        let personality = callee.personality.as_ref().expect("an invoke has one");
+        match &caller.personality {
+            Some(own) => assert_eq!(own, personality, "one frame has one personality"),
+            None => caller.personality = Some(personality.clone()),
         }
     }
     for var in &callee.debug_values {

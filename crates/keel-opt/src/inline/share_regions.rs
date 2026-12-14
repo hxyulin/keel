@@ -275,6 +275,7 @@ fn eligible(f: &Function) -> bool {
         && f.sig.params.iter().all(plain_word_or_pointer)
         && matches!(f.sig.returns.as_slice(), [r] if plain_word_or_pointer(r))
         && f.num_blocks() <= MAX_BLOCKS
+        && f.personality.is_none()
         && eligibility_reason_with_frames(f, false, FrameSemantics::Preserve).is_none()
 }
 

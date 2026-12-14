@@ -40,7 +40,7 @@ pub(super) fn cheap_helper(f: &Function, cost: usize, stack: u64) -> bool {
         match f.inst_data(i) {
             InstData::Icmp { .. } => predicate = true,
             InstData::Call { .. } => calls += 1,
-            InstData::CallIndirect { .. } => return false,
+            InstData::CallIndirect { .. } | InstData::Invoke { .. } => return false,
             InstData::Intrinsic { .. } => match call_free_intrinsic_cost(f, i) {
                 Some(extra) => lowered += extra,
                 None => return false,
@@ -280,7 +280,9 @@ pub(super) fn tiny_priority_leaf(f: &Function) -> bool {
     }
     for (_, i) in f.layout_insts() {
         match f.inst_data(i) {
-            InstData::Call { .. } | InstData::CallIndirect { .. } => return false,
+            InstData::Call { .. } | InstData::CallIndirect { .. } | InstData::Invoke { .. } => {
+                return false;
+            }
             InstData::Intrinsic { .. } => match call_free_intrinsic_cost(f, i) {
                 Some(extra) => cost += extra,
                 None => return false,

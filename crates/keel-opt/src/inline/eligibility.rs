@@ -63,9 +63,6 @@ pub(super) fn body_eligibility_reason(
     if f.sig.returns_twice {
         return Some("returns_twice_callee");
     }
-    if f.personality.is_some() {
-        return Some("callee_personality");
-    }
     if f.entry_block().is_none() {
         return Some("callee_without_entry");
     }
@@ -80,6 +77,7 @@ pub(super) fn body_eligibility_reason(
         return Some("byval_snapshot_size");
     }
     use keel_ir::InstCloneClass;
+    let mut typeids = false;
     for (_, i) in f.layout_insts() {
         let reason = match f.inst_data(i).clone_class() {
             InstCloneClass::Ordinary => None,
@@ -112,8 +110,20 @@ pub(super) fn body_eligibility_reason(
                 }
             }
             InstCloneClass::VaArg => (!f.attrs.alwaysinline).then_some("callee_va_arg"),
-            InstCloneClass::Invoke => Some("callee_invoke"),
-            InstCloneClass::Exception => Some("callee_exception_instruction"),
+            // Exception handling is copied with its personality: see
+            // `exception_site_reason`. Without one the body is not valid IR.
+            InstCloneClass::Invoke if f.personality.is_none() => Some("callee_invoke"),
+            InstCloneClass::Invoke => f
+                .call_signature(i)
+                .is_some_and(|sig| sig.returns_twice)
+                .then_some("callee_calls_returns_twice"),
+            InstCloneClass::Exception if f.personality.is_none() => {
+                Some("callee_exception_instruction")
+            }
+            InstCloneClass::Exception => {
+                typeids |= matches!(f.inst_data(i), keel_ir::InstData::EhTypeid { .. });
+                None
+            }
             InstCloneClass::TailCall => Some("callee_tail_call"),
             InstCloneClass::X86RflagsRegion => Some("callee_owned_flags_region"),
             InstCloneClass::InlineAsm(asm) => {
@@ -122,6 +132,67 @@ pub(super) fn body_eligibility_reason(
         };
         if reason.is_some() {
             return reason;
+        }
+    }
+    // A copy holds the reachable blocks only, and each `eh_typeid` in it
+    // needs a landing pad in it that catches its type.
+    if typeids {
+        let analysis = crate::analysis::get(f);
+        let reachable = analysis.dom.rpo().len();
+        if reachable != f.blocks().count() {
+            return Some("callee_unreachable_block_with_typeid");
+        }
+    }
+    None
+}
+
+/// The caught types that `f` names, for the limit of one function's type
+/// table. `None` is the catch-all clause.
+pub(super) fn caught_types(f: &Function) -> Vec<Option<&str>> {
+    let mut types = Vec::new();
+    for (_, i) in f.layout_insts() {
+        if let keel_ir::InstData::LandingPad { clauses } = f.inst_data(i) {
+            for clause in clauses {
+                if let keel_ir::Clause::Catch(typeinfo) = clause {
+                    let name = typeinfo.map(|t| f.symbol_name(keel_ir::Symbol::Data(t)));
+                    if !types.contains(&name) {
+                        types.push(name);
+                    }
+                }
+            }
+        }
+    }
+    types
+}
+
+/// The most caught types code generation puts in one function's type table.
+const MAX_CAUGHT_TYPES: usize = 63;
+
+/// Why a callee with exception handling of its own cannot be copied into
+/// `caller` at a plain call. The copy keeps the callee's invokes and landing
+/// pads, and the caller's frame takes over the callee's personality, so the
+/// two must agree. A pad that resumes then leaves the caller's frame as it
+/// left the callee's: the copied `_Unwind_Resume` is a plain call.
+pub(super) fn exception_site_reason(caller: &Function, callee: &Function) -> Option<&'static str> {
+    let personality = callee.personality.as_ref()?;
+    if caller
+        .personality
+        .as_ref()
+        .is_some_and(|own| own != personality)
+        && handles_exceptions(callee)
+    {
+        return Some("personality_mismatch");
+    }
+    let added = caught_types(callee);
+    if !added.is_empty() {
+        let mut types = caught_types(caller);
+        for name in added {
+            if !types.contains(&name) {
+                types.push(name);
+            }
+        }
+        if types.len() > MAX_CAUGHT_TYPES {
+            return Some("caught_type_limit");
         }
     }
     None
@@ -139,8 +210,26 @@ pub(super) fn invoke_site_reason(callee: &Function) -> Option<&'static str> {
         .find_map(|(_, i)| match callee.inst_data(i).clone_class() {
             InstCloneClass::IndirectCall(_) => Some("callee_indirect_call_at_invoke"),
             InstCloneClass::TailCall => Some("callee_tail_call"),
+            // The search for a handler reads one landing pad per call
+            // site. A copied invoke names the copied pad, so the clauses of
+            // the site's pad would have to be joined to it.
+            InstCloneClass::Invoke | InstCloneClass::Exception => {
+                Some("callee_exception_handling_at_invoke")
+            }
             _ => None,
         })
+}
+
+/// Whether `f` has an invoke, a landing pad or an `eh_typeid`. A personality
+/// alone can outlive them.
+fn handles_exceptions(f: &Function) -> bool {
+    use keel_ir::InstCloneClass;
+    f.layout_insts().any(|(_, i)| {
+        matches!(
+            f.inst_data(i).clone_class(),
+            InstCloneClass::Invoke | InstCloneClass::Exception
+        )
+    })
 }
 
 /// Whether a copy of `asm` in another function assembles and allocates as it
@@ -273,20 +362,15 @@ mod report_tests {
             eligibility_reason(&agg.functions[0], false),
             Some("callee_va_arg")
         );
+        // A personality is legal in a template: `exception_site_reason`
+        // decides each site.
         for (attrs, expected) in [
-            ("returns_twice", "returns_twice_callee"),
-            ("personality @p", "callee_personality"),
+            ("returns_twice local", Some("returns_twice_callee")),
+            ("local personality @p", None),
         ] {
-            let text = if attrs == "returns_twice" {
-                source.replace("local {", "returns_twice local {")
-            } else {
-                source.replace("local {", &format!("local {attrs} {{"))
-            };
+            let text = source.replace("local {", &format!("{attrs} {{"));
             let module = keel_ir::parse(&text).unwrap();
-            assert_eq!(
-                eligibility_reason(&module.functions[0], false),
-                Some(expected)
-            );
+            assert_eq!(eligibility_reason(&module.functions[0], false), expected);
         }
         let mut f = Function::new("empty", keel_ir::Signature::new(&[], &[]));
         f.local = true;

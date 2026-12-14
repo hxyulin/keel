@@ -13,6 +13,7 @@ const MAX_PER_TEMPLATE: usize = 4;
 /// Bound cloning work, including dead arena entries and metadata tables.
 pub(super) fn eligible(f: &Function) -> bool {
     f.num_stack_slots() <= 128
+        && f.personality.is_none()
         && small_clone_source(f)
         && f.num_blocks() <= 128
         && at_most(f.blocks(), 64)

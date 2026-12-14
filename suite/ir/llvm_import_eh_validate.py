@@ -78,7 +78,15 @@ def validate(ctx):
     require('landingpad catch @_ZTIi, catch null' in text, 'catches: landing pad clauses')
     require('eh_typeid @_ZTIi' in text and 'call @_Unwind_Resume(' in text, 'catches: typeid or resume')
     require('invoke @__cxa_rethrow(' in text, 'catches: rethrow')
-    require(texts['edges'].count('landingpad catch null') == 2, 'edges: catch-all landing pads')
+    require(texts['edges'].count('landingpad catch null') == 6, 'edges: catch-all landing pads')
+    # The fixture runs inlined and promoted code only while the optimizer does both.
+    optimized = out / 'edges.optimized.keel'
+    run.require([ctx.keel, 'opt', '-O2', out / 'edges.keel', '-o', optimized])
+    functions = {part.split('(')[0]: part for part in optimized.read_text().split('\nfunc @')[1:]}
+    require('eh_step' not in functions and 'eh_guarded' not in functions, 'edges: callees were not inlined')
+    require('stack_addr' not in functions['eh_count'], 'edges: locals across an invoke stayed in memory')
+    require('landingpad cleanup' in functions['eh_outer'] and 'personality' in functions['eh_outer'],
+            'edges: the cleanup pad did not reach its caller')
     expected = ctx.link_and_run(clang, [out / 'driver.o', *[out / f'{n}.reference.o' for n in sources]],
                                 out / 'reference')
     require(expected == b'EH: 1130 independently asserted inputs\n', expected)

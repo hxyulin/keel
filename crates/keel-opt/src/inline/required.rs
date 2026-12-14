@@ -539,6 +539,9 @@ fn expand_required_calls(
                 if decl.sig != callee.sig {
                     return Err(fail("ABI signature mismatch"));
                 }
+                if callee.personality.is_some() {
+                    return Err(fail("callee_personality"));
+                }
                 // Unannotated mandatory wrappers are compiled in the caller's
                 // permission context. Every copied operation still passes the
                 // backend's local legality checks. Explicit callee permissions

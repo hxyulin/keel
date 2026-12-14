@@ -41,6 +41,7 @@ pub(super) struct Guard {
 
 pub(super) fn summarize(f: &Function) -> Option<Guard> {
     if super::eligibility::eligibility_reason(f, true).is_some()
+        || f.personality.is_some()
         || f.attrs.alwaysinline
         || f.attrs.cold
         || f.attrs.noreturn

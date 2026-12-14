@@ -617,7 +617,7 @@ Inlining decisions do not count markers.
 The ordinary `inline` pass expands only private, nonrecursive definitions at
 direct `call` and `invoke` sites. Public/interposable definitions, missing
 definitions, variadics,
-`returns_twice`, exception-handling bodies, dynamic-frame intrinsics,
+`returns_twice`, dynamic-frame intrinsics,
 tail-call sites, and other preexisting unsupported operations
 remain excluded. By-value parameters larger than 128 bytes remain unsupported.
 
@@ -632,6 +632,30 @@ because no invoke goes through a pointer. Lifetimes of copied slots end at the
 continuation only, so a slot keeps its bytes on the unwind path. Required
 inlining of `alwaysinline` callees and the passes that specialize, guard or
 share regions still skip a caller with a personality.
+
+A callee with invokes, landing pads or `eh_typeid` instructions is copied at a
+`call` site only. The copy keeps its invokes and pads, so an exception that
+leaves a copied pad leaves the caller, as it left the callee. A caller without
+a personality takes the callee's. A caller with another personality keeps the
+call (`personality_mismatch`). The personality of a callee that has none of
+these instructions left is ignored and is not copied. The other reasons to
+keep such a call are:
+
+- `callee_exception_handling_at_invoke`: the site is an invoke. The site's
+  landing pad would have to join the clauses of every copied pad.
+- `caught_type_limit`: caller and callee together catch more than 63 types,
+  the limit of one function's type table.
+- `callee_unreachable_block_with_typeid`: the callee has an `eh_typeid` and an
+  unreachable block. The copy holds reachable blocks only, so the catch clause
+  that an `eh_typeid` needs could be missing.
+- `callee_calls_returns_twice`: the callee invokes a `returns_twice` function.
+
+An invoke or an exception instruction in a callee without a personality is
+malformed input and stays out of line (`callee_invoke`,
+`callee_exception_instruction`). The cheap-helper and tiny-leaf priorities do
+not apply to a callee with an invoke. Required inlining of an `alwaysinline`
+callee and the passes that specialize, guard or share regions also skip a
+callee with a personality.
 
 A callee with inline assembly follows the ordinary cost rules when every copy
 of the template assembles and allocates as it does in the callee. Each copy

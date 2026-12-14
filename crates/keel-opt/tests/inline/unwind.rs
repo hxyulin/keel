@@ -256,3 +256,253 @@ block1:
             .all(|&block| block != pad(f) && block == ends[0])
     );
 }
+
+/// `@h` owns `v1` around a call that can unwind, like `@f` does.
+const GUARDED: &str = "func @h(i64, ptr) -> i64 local personality @personality {
+block0(v0: i64, v1: ptr):
+ v2 = invoke @may(v0), block1, block2
+block1:
+ call @release(v1)
+ return v2
+block2:
+ v3, v4 = landingpad cleanup
+ call @release(v1)
+ call @resume(v3)
+ trap
+}
+";
+
+fn function<'a>(m: &'a Module, name: &str) -> &'a keel_ir::Function {
+    m.functions.iter().find(|f| f.name == name).unwrap()
+}
+
+fn landing_pads(f: &keel_ir::Function) -> usize {
+    f.layout_insts()
+        .filter(|&(_, i)| matches!(f.inst_data(i), InstData::LandingPad { .. }))
+        .count()
+}
+
+#[test]
+fn a_callee_with_a_landing_pad_brings_its_personality_to_a_plain_call() {
+    // The copied pad resumes with a plain call, so the exception leaves
+    // `@f` as it left `@h`.
+    for personality in ["", " personality @personality"] {
+        let source = format!(
+            "{DECLS}{GUARDED}func @f(i64, ptr) -> i64{personality} {{
+block0(v0: i64, v1: ptr):
+ v2 = call @h(v0, v1)
+ v3 = call @quiet(v2)
+ return v3
+}}
+"
+        );
+        let (m, outcomes) = inline(&source);
+        assert_eq!(outcome(&outcomes, "h"), "inlined", "{personality}");
+        let f = function(&m, "f");
+        assert_eq!(f.personality.as_deref(), Some("personality"));
+        assert_eq!((calls(&m, "h"), landing_pads(f)), (0, 1), "{personality}");
+        assert_eq!((calls(&m, "resume"), calls(&m, "release")), (1, 2));
+        let invoke = f
+            .layout_insts()
+            .find(|&(_, i)| matches!(f.inst_data(i), InstData::Invoke { .. }))
+            .unwrap()
+            .1;
+        assert_eq!(f.inst_data(invoke).branch_dests()[1].block, pad(f));
+    }
+}
+
+#[test]
+fn a_callee_with_a_landing_pad_stays_out_of_an_invoke_and_another_personality() {
+    let invoked = format!(
+        "{DECLS}{GUARDED}{}",
+        owner(
+            " v2 = invoke @h(v0, v1), block1, pad
+block1:
+ call @release(v1)
+ return v2"
+        )
+    );
+    let (m, outcomes) = inline(&invoked);
+    assert_eq!(
+        outcome(&outcomes, "h"),
+        "callee_exception_handling_at_invoke"
+    );
+    assert_eq!((invokes(&m, "h"), landing_pads(function(&m, "f"))), (1, 1));
+
+    let other = format!(
+        "{DECLS}decl @other()\n{GUARDED}{}",
+        owner(
+            " v2 = call @h(v0, v1)
+ v3 = invoke @may(v2), block1, pad
+block1:
+ call @release(v1)
+ return v3"
+        )
+        .replace("personality @personality", "personality @other")
+    );
+    let (m, outcomes) = inline(&other);
+    assert_eq!(outcome(&outcomes, "h"), "personality_mismatch");
+    let f = function(&m, "f");
+    assert_eq!(f.personality.as_deref(), Some("other"));
+    assert_eq!((calls(&m, "h"), landing_pads(f)), (1, 1));
+}
+
+#[test]
+fn a_personality_without_exception_handling_does_not_spread() {
+    // `@h` kept its personality after its last invoke became a call.
+    let stale = "func @h(i64) -> i64 local personality @personality {
+block0(v0: i64):
+ v1 = call @may(v0)
+ return v1
+}
+";
+    let plain = format!(
+        "{DECLS}{stale}func @f(i64) -> i64 {{
+block0(v0: i64):
+ v1 = call @h(v0)
+ return v1
+}}
+"
+    );
+    let (m, outcomes) = inline(&plain);
+    assert_eq!(outcome(&outcomes, "h"), "inlined");
+    assert_eq!(function(&m, "f").personality, None);
+
+    let invoked = format!(
+        "{DECLS}decl @other()\n{stale}{}",
+        owner(
+            " v2 = invoke @h(v0), block1, pad
+block1:
+ call @release(v1)
+ return v2"
+        )
+        .replace("personality @personality", "personality @other")
+    );
+    let (m, outcomes) = inline(&invoked);
+    assert_eq!(outcome(&outcomes, "h"), "inlined");
+    assert_eq!(function(&m, "f").personality.as_deref(), Some("other"));
+    assert_eq!((invokes(&m, "h"), invokes(&m, "may")), (0, 1));
+}
+
+/// `@h` catches `@first` and tells it from `@second` by its selector.
+fn typed(extra_block: &str) -> String {
+    format!(
+        "decl data @first
+decl data @second
+func @h(i64) -> i64 local personality @personality {{
+block0(v0: i64):
+ v1 = invoke @may(v0), block1, block2
+block1:
+ return v1
+block2:
+ v2, v3 = landingpad catch @second, catch @first
+ v4 = eh_typeid @first
+ v5 = icmp.eq v3, v4
+ brif v5, block3, block4
+block3:
+ return v0
+block4:
+ v6 = iconst.i64 0
+ return v6
+{extra_block}}}
+"
+    )
+}
+
+#[test]
+fn caught_types_keep_their_names_in_the_caller() {
+    // `@f` already refers to `@other`, so the callee's data handles differ
+    // from the ones its copy gets in `@f`.
+    let source = format!(
+        "{DECLS}decl data @other
+{}func @f(i64) -> i64 {{
+block0(v0: i64):
+ v1 = symbol_addr @other
+ v2 = load.i64 v1
+ v3 = call @h(v2)
+ return v3
+}}
+",
+        typed("")
+    );
+    let (m, outcomes) = inline(&source);
+    assert_eq!(outcome(&outcomes, "h"), "inlined");
+    let text = function(&m, "f").to_string();
+    assert!(
+        text.contains("landingpad catch @second, catch @first"),
+        "{text}"
+    );
+    assert!(text.contains("eh_typeid @first"), "{text}");
+}
+
+#[test]
+fn a_selector_test_needs_every_block_of_its_callee() {
+    // A copy holds reachable blocks only. An unreachable landing pad could
+    // be the one that catches the type of a reachable `eh_typeid`.
+    let source = format!(
+        "{DECLS}{}func @f(i64) -> i64 {{
+block0(v0: i64):
+ v1 = call @h(v0)
+ return v1
+}}
+",
+        typed("block5:\n v7 = iconst.i64 1\n return v7\n")
+    );
+    let (m, outcomes) = inline(&source);
+    assert_eq!(
+        outcome(&outcomes, "h"),
+        "callee_unreachable_block_with_typeid"
+    );
+    assert_eq!(calls(&m, "h"), 1);
+}
+
+#[test]
+fn one_function_catches_at_most_63_types() {
+    // Code generation rejects a longer type table, so the inliner must not
+    // build one from two functions that each fit.
+    let catcher = |name: &str, attrs: &str, types: std::ops::Range<usize>, body: &str| {
+        let clauses: Vec<_> = types.map(|n| format!("catch @t{n}")).collect();
+        format!(
+            "func @{name}(i64) -> i64 {attrs} personality @personality {{
+block0(v0: i64):
+ {body}
+ v2 = invoke @may(v0), block1, block2
+block1:
+ return v2
+block2:
+ v3, v4 = landingpad {}
+ trap
+}}
+",
+            clauses.join(", ")
+        )
+    };
+    let types: String = (0..64).map(|n| format!("decl data @t{n}\n")).collect();
+    for (first, expected) in [(31, "inlined"), (32, "caught_type_limit")] {
+        // `@f` and `@h` share one type and name 63 or 64 between them.
+        let source = format!(
+            "{DECLS}{types}{}{}",
+            catcher("h", "local", 0..32, "v1 = iconst.i64 0"),
+            catcher("f", "", first..first + 32, "v1 = call @h(v0)")
+        );
+        let (_, outcomes) = inline(&source);
+        assert_eq!(outcome(&outcomes, "h"), expected);
+    }
+}
+
+#[test]
+fn an_invoke_of_a_returns_twice_callee_keeps_its_function_out_of_line() {
+    let source = format!(
+        "{DECLS}decl @again(i64) -> i64 returns_twice
+{}func @f(i64, ptr) -> i64 {{
+block0(v0: i64, v1: ptr):
+ v2 = call @h(v0, v1)
+ return v2
+}}
+",
+        GUARDED.replace("invoke @may", "invoke @again")
+    );
+    let (m, outcomes) = inline(&source);
+    assert_eq!(outcome(&outcomes, "h"), "callee_calls_returns_twice");
+    assert_eq!(calls(&m, "h"), 1);
+}
