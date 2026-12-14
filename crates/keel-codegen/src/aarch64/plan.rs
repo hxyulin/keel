@@ -788,12 +788,13 @@ impl SpillArea {
     pub fn plan(func: &Function, alloc: &Allocation, spill_base: usize) -> Self {
         let (has_vectors, mut vector_spills) =
             sized_spills(func, alloc, |ty| ty.vector().map(|v| v.bytes()));
-        let copy_temp = has_vectors.then_some(alloc.spill_slots);
+        let copy_temp =
+            (has_vectors && !only_copied_vectors(func, alloc)).then_some(alloc.spill_slots);
         if let Some(slot) = copy_temp {
             vector_spills.insert(slot, 16);
         }
         let offset =
-            spill_base + 8 * (alloc.spill_slots as usize + if has_vectors { 2 } else { 0 });
+            spill_base + 8 * (alloc.spill_slots as usize + if copy_temp.is_some() { 2 } else { 0 });
         Self {
             vector_spills,
             copy_temp,
@@ -802,9 +803,40 @@ impl SpillArea {
     }
 }
 
+/// Whether every vector is loaded into a register and only stored from it.
+/// No parallel copy moves such a value, so none needs the stack temporary.
+fn only_copied_vectors(func: &Function, alloc: &Allocation) -> bool {
+    let vector = |value: Value| func.value_type(value).is_vector();
+    alloc.edits.is_empty()
+        && func
+            .blocks()
+            .all(|block| !func.block_params(block).iter().copied().any(vector))
+        && func.layout_insts().all(|(_, inst)| {
+            let data = func.inst_data(inst);
+            let stored = match *data {
+                InstData::Store { value, .. } => Some(func.resolve(value)),
+                _ => None,
+            };
+            let mut copied = true;
+            data.for_each_operand(|value| {
+                let value = func.resolve(value);
+                copied &= !vector(value) || stored == Some(value);
+            });
+            copied
+                && func.inst_results(inst).iter().all(|&result| {
+                    !vector(result)
+                        || (matches!(data, InstData::Load { .. })
+                            && !matches!(alloc.loc(result), Some(Loc::Stack(_))))
+                })
+        })
+}
+
 /// A leaf that neither needs nor observes a stack frame.
 /// `incoming` is the bytes of stack parameters. C leaves qualify only when
-/// `optimized`, meaning Size mode or tree selection.
+/// `optimized`, meaning Size mode or tree selection. The caller also checks
+/// that no struct has a home in the frame: one that arrives or returns in
+/// registers has, and one that stays in the caller's memory is only a
+/// pointer here.
 pub(super) fn frameless(
     func: &Function,
     has_tls_or_debug: bool,
@@ -827,7 +859,6 @@ pub(super) fn frameless(
         && incoming == 0
         && alloc.callee_saved_used.is_empty()
         && alloc.float_callee_saved_used.is_empty()
-        && func.sig.params.iter().all(|p| p.purpose == Purpose::Normal)
         && !func.layout_insts().any(|(_, i)| {
             let d = func.inst_data(i);
             if inline_copies && intrinsic::inline_copy(func, d).is_some() {

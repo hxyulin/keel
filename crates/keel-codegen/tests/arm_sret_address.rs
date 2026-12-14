@@ -251,3 +251,153 @@ fn native_register_results_dynamic_frames_overlap_and_indirect_calls() {
         run_with_c(include_str!("fixtures/sret_address.c"), &obj);
     }
 }
+
+/// Copies `words` words from `from` to `to`, in values numbered from `base`.
+fn word_copy(from: &str, to: &str, words: usize, base: usize) -> String {
+    (0..words)
+        .map(|word| {
+            let v = base + 4 * word;
+            format!(
+                " v{v} = iconst.i64 {}\n v{} = ptradd {from}, v{v}\n v{} = ptradd {to}, v{v}\n v{} = load.i64 trap_ub v{}\n store trap_ub v{}, v{}\n",
+                8 * word,
+                v + 1,
+                v + 2,
+                v + 3,
+                v + 1,
+                v + 3,
+                v + 2
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn word_copies_between_places_that_are_apart_take_vector_pairs() {
+    use keel_codegen::{CodegenGoal, CodegenPipeline, EmissionOptions, Request, Target};
+    // A 48-byte struct with one byte changed, a copy through a stack slot,
+    // and a copy between two pointers that the caller may have overlapped.
+    let source = format!(
+        "func @with_flag(ptr sret [6 x i64], ptr byval [6 x i64]) cc(c) {{
+block0(v0: ptr, v1: ptr):
+ v2 = iconst.i64 40
+ v3 = ptradd v1, v2
+ v4 = iconst.i8 1
+ store trap_ub v4, v3
+{} return
+}}
+func @through_slot(ptr, ptr) cc(c) {{
+ ss0 = stack_slot 64, align 8
+block0(v0: ptr, v1: ptr):
+ v2 = stack_addr ss0
+ v3 = iconst.i64 32
+ v4 = ptradd v2, v3
+{}{}{} return
+}}
+func @propagate(ptr, ptr) cc(c) {{
+block0(v0: ptr, v1: ptr):
+{} return
+}}
+",
+        word_copy("v1", "v0", 6, 10),
+        word_copy("v0", "v2", 4, 10),
+        word_copy("v2", "v4", 4, 30),
+        word_copy("v4", "v1", 4, 50),
+        word_copy("v0", "v1", 4, 10),
+    );
+    let module = codegen::parse(&source);
+    let pipeline = CodegenPipeline {
+        selector: &SelectionTier::Full,
+        allocator: &AllocationTier::Full,
+    };
+    // The instructions between the function's symbol and its end label.
+    let body = |text: &str, name: &str| -> Vec<String> {
+        text.lines()
+            .map(str::trim)
+            .skip_while(|line| {
+                ![format!("_{name}:"), format!("{name}:")].contains(&(*line).to_owned())
+            })
+            .skip(1)
+            .take_while(|line| !line.ends_with(&format!("{name}_end:")))
+            .filter(|line| !line.starts_with([';', '.', 'L', '/']) && !line.is_empty())
+            .map(str::to_owned)
+            .collect()
+    };
+    let count = |body: &[String], op: &str| body.iter().filter(|l| l.starts_with(op)).count();
+    for (goal, pressure_schedule) in [
+        (CodegenGoal::Size, false),
+        (CodegenGoal::Speed, true),
+        (CodegenGoal::Speed, false),
+    ] {
+        let mut emission = EmissionOptions::default();
+        emission.goal = goal;
+        emission.pressure_schedule = pressure_schedule;
+        let widened = goal == CodegenGoal::Size || pressure_schedule;
+        for target in [Target::Aarch64AppleDarwin, Target::Aarch64LinuxGnu] {
+            let request = Request::new(target, pipeline).emission(emission);
+            let text = request.text(&module).unwrap();
+            let with_flag = body(&text, "with_flag");
+            let pairs = [
+                count(&with_flag, "ldp\tq"),
+                count(&with_flag, "stp\tq"),
+                count(&with_flag, "ldr\tq"),
+                count(&with_flag, "str\tq"),
+            ];
+            if widened {
+                // The result pointer leaves x8, the byte is built and stored,
+                // 32 bytes move as pairs and 16 alone. No frame: both structs
+                // stay in the caller's memory.
+                assert_eq!(pairs, [1; 4], "{goal:?} {target:?}\n{text}");
+                assert!(with_flag.len() <= 9, "{goal:?} {target:?}\n{text}");
+                assert_eq!(count(&with_flag, "stp\tx29"), 0, "{goal:?}\n{text}");
+            } else {
+                assert_eq!(pairs, [0; 4], "{goal:?} {target:?}\n{text}");
+                assert_eq!(count(&with_flag, "ldr\tx"), 6, "{goal:?}\n{text}");
+            }
+            // Each of the three copies is two vectors.
+            let through_slot = body(&text, "through_slot");
+            let vectors = count(&through_slot, "ldp\tq") + count(&through_slot, "stp\tq");
+            assert_eq!(vectors, if widened { 6 } else { 0 }, "{goal:?}\n{text}");
+            // The first store may write the word that the second load reads.
+            let propagate = body(&text, "propagate");
+            assert_eq!(count(&propagate, "ldr\tx"), 4, "{goal:?}\n{text}");
+            assert_eq!(count(&propagate, "str\tx"), 4, "{goal:?}\n{text}");
+            let program = request.program(&module).unwrap();
+            let object = keel_asm::assemble_program_for(target, &program).unwrap();
+            assert_eq!(
+                object,
+                keel_asm::assemble_source_for(target, &text).unwrap(),
+                "{text}"
+            );
+            #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+            if target == Target::Aarch64AppleDarwin {
+                run_with_c(
+                    "struct T { long w[5]; char flag; char rest[7]; };
+struct T with_flag(struct T);
+void through_slot(const long *, long *);
+void propagate(const long *, long *);
+int main(void) {
+  struct T in = {{11, 22, 33, 44, 55}, 0, {1, 2, 3, 4, 5, 6, 7}};
+  struct T out = with_flag(in);
+  for (int i = 0; i < 5; i++)
+    if (out.w[i] != 11 * (i + 1)) return 1;
+  for (int i = 0; i < 7; i++)
+    if (out.rest[i] != i + 1) return 2;
+  if (out.flag != 1 || in.flag != 0) return 3;
+  long from[4] = {5, 6, 7, 8}, to[4] = {0};
+  through_slot(from, to);
+  for (int i = 0; i < 4; i++)
+    if (to[i] != i + 5) return 4;
+  // One word apart, each store feeds the next load.
+  long run[5] = {9, 1, 2, 3, 4};
+  propagate(run, run + 1);
+  for (int i = 0; i < 5; i++)
+    if (run[i] != 9) return 5;
+  return 0;
+}
+",
+                    &object,
+                );
+            }
+        }
+    }
+}

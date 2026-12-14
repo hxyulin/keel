@@ -126,6 +126,7 @@ mod compare_chain;
 mod compare_neon;
 mod constant_copies;
 mod constant_plan;
+mod copy_runs;
 mod direct;
 mod dispatch_tail;
 mod entry_shortcut;
@@ -280,9 +281,10 @@ pub fn compile_program_with_pipeline(
     request(pools, pipeline).program(module)
 }
 
-/// Orders instructions and places long constants before allocation. The size
-/// goal sinks steps and places constants without the pressure schedule: both
-/// take instructions out of loops, and together they do not grow the code.
+/// Orders instructions, places long constants and widens copies before
+/// allocation. The size goal sinks steps and places constants without the
+/// pressure schedule: both take instructions out of loops, and together they
+/// do not grow the code.
 fn schedule(func: &Function, emission: crate::EmissionOptions) -> std::borrow::Cow<'_, Function> {
     let size = emission.goal == crate::CodegenGoal::Size;
     let func = if size && !emission.pressure_schedule {
@@ -290,7 +292,25 @@ fn schedule(func: &Function, emission: crate::EmissionOptions) -> std::borrow::C
     } else {
         crate::schedule::prepare(func, emission.pressure_schedule)
     };
-    loop_constants::hoist(func, size || emission.pressure_schedule)
+    let func = loop_constants::hoist(func, size || emission.pressure_schedule);
+    let preset =
+        size && crate::emission::function_goal(&func.attrs, emission.goal) == emission.goal;
+    let pairs = pairs_memory(&func, preset || emission.pressure_schedule);
+    copy_runs::widen(func, pairs)
+}
+
+/// Whether adjacent accesses of `func` may become one paired access, where
+/// the size preset or the pressure schedule has `enabled` pairs. A dense
+/// dispatch executes tight, latency-sensitive case bodies.
+fn pairs_memory(func: &Function, enabled: bool) -> bool {
+    enabled
+        && !func.attrs.optnone
+        && !func.attrs.preserve_memory_faults
+        && !(func.num_blocks() >= 64
+            && func
+                .blocks()
+                .filter_map(|block| func.block_insts(block).last())
+                .any(|&inst| crate::dispatch_tail::is_large_dense_switch(func, inst)))
 }
 
 pub(crate) fn compile_output<'module>(
@@ -1375,15 +1395,17 @@ impl<'a> FunctionCompiler<'a> {
             && func.debug_vars.is_empty())
         .then(|| entry_shortcut::TaggedConversion::analyze(func))
         .flatten();
-        let frameless = plan::frameless(
-            func,
-            has_tls_getter || debug_frame || func.debug_loc.is_some(),
-            frame_size,
-            incoming,
-            &alloc,
-            goal == crate::CodegenGoal::Size || covers.selection.trees,
-            inline_copies,
-        );
+        let struct_homes = calls.param_areas.iter().any(Option::is_some);
+        let frameless = !struct_homes
+            && plan::frameless(
+                func,
+                has_tls_getter || debug_frame || func.debug_loc.is_some(),
+                frame_size,
+                incoming,
+                &alloc,
+                goal == crate::CodegenGoal::Size || covers.selection.trees,
+                inline_copies,
+            );
         let share_returns = !func.attrs.optnone
             && !frameless
             && !has_inline_asm
@@ -1443,15 +1465,7 @@ impl<'a> FunctionCompiler<'a> {
             && selection.trees
             && !func.attrs.optnone
             && !func.attrs.preserve_memory_faults;
-        // A dense dispatch executes tight, latency-sensitive case bodies.
-        let memory_pairs = (size_preset || request.emission.pressure_schedule)
-            && !func.attrs.optnone
-            && !func.attrs.preserve_memory_faults
-            && !(func.num_blocks() >= 64
-                && func
-                    .blocks()
-                    .filter_map(|block| func.block_insts(block).last())
-                    .any(|&inst| crate::dispatch_tail::is_large_dense_switch(func, inst)));
+        let memory_pairs = pairs_memory(func, size_preset || request.emission.pressure_schedule);
         #[cfg(feature = "experimental-dispatch")]
         let independent_dispatch_tails = dispatch_tail::plan(
             func,

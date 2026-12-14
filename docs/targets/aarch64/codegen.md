@@ -357,6 +357,9 @@ calls behind ordinary successors before assigning instruction positions.
 Fast leaves omit the frame record when allocation needs no stack storage or
 callee saves and no parameters arrive on the stack. C leaves do the same
 with tree selection or at the size goal; the Covers tier keeps their frames.
+A struct that stays in the caller's memory, as a result or as a by-value
+argument, is only a pointer and needs no frame. One that arrives or returns in
+registers has a home in the frame.
 Direct register-only Fast tail calls also qualify. Debug files, TLS
 getters, frame intrinsics, assembly, exception handling, `optnone`, special
 entries and returns-twice keep their frames. The incoming x29 and x30 remain untouched.
@@ -487,7 +490,9 @@ Size mode and pressure scheduling, which `-O2` and `-O3` select, pair
 consecutive scalar loads or stores with the same base and adjacent offsets. Size
 mode also pairs vectors. At the other levels they stay single: vector copies
 often read data that was just stored, which takes longer when either access is a
-pair, and pairs do not copy faster otherwise. The fault flags must permit pairing, and the values must
+pair, and pairs do not copy faster otherwise. A copy between two places that
+cannot overlap reads nothing it stored, so its vectors pair at every level
+that pairs scalars. The fault flags must permit pairing, and the values must
 already have registers. Paired load results occupy distinct registers. Folded
 address calculations may separate accesses in IR. A 16-byte by-value argument
 passed in two integer registers uses a paired load. Two-word ABI transfers to
@@ -498,6 +503,17 @@ destination when the offset fits. Parallel copies can pair successive integer
 reloads from adjacent spill slots. None of these rules applies in a function
 with a large dense switch. A paired load takes about four cycles longer to
 read a value that was just stored, and interpreters do that in each case.
+
+Under the same two settings, a run of word copies becomes 16-byte vector
+copies when the two places cannot overlap. A word copy is an `i64` load whose
+only use is the store that follows it, and a run copies consecutive words.
+Two loads come before their two stores, so that each side can be one pair.
+Two places are apart when they are different stack slots, when one is a stack
+slot or a by-value argument and the other a pointer the caller passed, or when
+they are disjoint ranges from one base. Accesses outside the slot or the
+argument do not count, and neither does a range whose end is past the largest
+offset. Between two other pointers the first store may change what the second
+load reads, so the words keep their order. An odd last word stays a word.
 
 ### Covers
 

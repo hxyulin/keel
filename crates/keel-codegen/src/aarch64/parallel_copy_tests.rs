@@ -85,7 +85,7 @@ fn cases() -> Vec<CopyCase> {
 }
 
 fn module() -> Module {
-    keel_ir::parse("func @fixture(ptr) {\nblock0(v0: ptr):\n v1 = iconst.i64 4660\n v2 = load.i32x4 v0\n store v2,v0\n return\n}\n").unwrap()
+    keel_ir::parse("func @fixture(ptr) {\nblock0(v0: ptr):\n v1 = iconst.i64 4660\n v2 = load.i32x4 v0\n v3 = iadd v2,v2\n store v3,v0\n return\n}\n").unwrap()
 }
 
 fn compiler(module: &Module, structured: bool) -> FunctionCompiler<'_> {

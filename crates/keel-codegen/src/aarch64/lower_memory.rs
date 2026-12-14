@@ -19,10 +19,10 @@ impl FunctionCompiler<'_> {
         };
         // Vector copies often read data that was just stored, which takes longer
         // when the load or the store is a pair. Pairs only make them smaller.
+        // A copy between places that are apart reads nothing it stored.
+        let scalar = matches!(ty, Type::I32 | Type::I64 | Type::Ptr);
         let pairable = matches!(ty, Type::F32 | Type::F64)
-            || (self.memory_pairs
-                && (matches!(ty, Type::I32 | Type::I64 | Type::Ptr)
-                    || (self.size_optimized && ty.is_vector())));
+            || (self.memory_pairs && (scalar || ty.is_vector()));
         if !pairable
             || flags.volatile
             || !(flags.notrap || flags.trap_ub)
@@ -47,6 +47,7 @@ impl FunctionCompiler<'_> {
         };
         if other_load != load
             || other_ty != ty
+            || (ty.is_vector() && !self.size_optimized && !copy_runs::apart_copy(f, inst, next))
             || other_flags.volatile
             || !(other_flags.notrap || other_flags.trap_ub)
             || f.inst_loc(next).is_some()
