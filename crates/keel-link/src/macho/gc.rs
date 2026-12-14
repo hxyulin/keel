@@ -250,6 +250,8 @@ struct Graph<'a, 'data> {
     /// Common node ids, after every section's nodes.
     common_ids: BTreeMap<&'a str, usize>,
     nodes: Vec<Node<'a>>,
+    /// One bit per node: whether it is a unit of unwind metadata.
+    record_nodes: Vec<u64>,
     unwind_first: Vec<usize>,
     /// The records owned by each code atom, by node id.
     owner_starts: Vec<u32>,
@@ -262,6 +264,9 @@ struct Graph<'a, 'data> {
 impl<'a, 'data> Graph<'a, 'data> {
     fn records(&self, oi: usize, si: usize) -> bool {
         self.parts[oi][si].records
+    }
+    fn is_record(&self, node: NodeId) -> bool {
+        self.record_nodes[node.index() / 64] >> (node.index() % 64) & 1 != 0
     }
     fn id(&self, node: Node<'_>) -> NodeId {
         let index = match node {
@@ -655,11 +660,12 @@ impl<'a, 'data> Graph<'a, 'data> {
         let mut live = vec![false; self.nodes.len()];
         let mut commons = BTreeSet::new();
         let mut edges = Vec::new();
+        let kept = |node: NodeId| match keepers.get(node.index()) {
+            Some(&keeper) if keeper != icf::UNFOLDED => keeper as usize,
+            _ => node.index(),
+        };
         while let Some(node) = pending.pop() {
-            let id = match keepers.get(node.index()) {
-                Some(&keeper) if keeper != icf::UNFOLDED => keeper as usize,
-                _ => node.index(),
-            };
+            let id = kept(node);
             if std::mem::replace(&mut live[id], true) {
                 continue;
             }
@@ -687,15 +693,14 @@ impl<'a, 'data> Graph<'a, 'data> {
                         }
                         &edges
                     };
-                    if !records && successors
-                        .iter()
-                        .any(|n| matches!(self.nodes[n.index()], Node::Unit(o, sec, _) if self.records(o, sec)))
-                    {
+                    if !records && successors.iter().any(|&n| self.is_record(n)) {
                         return fail(
                             "dead_strip: ordinary input relocation into moving unwind metadata is unsupported",
                         );
                     }
-                    pending.extend_from_slice(successors);
+                    // Popping a live node does nothing, so leaving it out
+                    // keeps the order in which nodes are visited.
+                    pending.extend(successors.iter().filter(|&&n| !live[kept(n)]));
                     if let Some(cie) = self.parts[oi][si].units[ui].cie {
                         let c = self.parts[oi][si].starting_at(cie).unwrap();
                         pending.push(self.id(Node::Unit(oi, si, c)));
@@ -713,6 +718,163 @@ impl<'a, 'data> Graph<'a, 'data> {
             }
         }
         Ok((live, commons))
+    }
+    /// [`Graph::mark`] on `workers` threads. The live nodes, the demanded
+    /// symbols and the live commons are the same in every visiting order, so
+    /// they do not depend on the thread count. `None` when a live node needs
+    /// the serial walk: its edges were not found ahead of marking, or it is
+    /// an error, which the serial walk reports in its own visiting order.
+    #[allow(clippy::type_complexity)]
+    fn mark_on_workers(
+        &self,
+        known: &[Vec<Option<Known>>],
+        roots: &[NodeId],
+        keepers: &[u32],
+        workers: usize,
+    ) -> Option<(Vec<bool>, BTreeSet<String>, Vec<Vec<bool>>)> {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+        /// Work that a busy worker gave away, and who waits for it.
+        #[derive(Default)]
+        struct Shared {
+            chunks: Vec<Vec<u32>>,
+            idle: usize,
+            done: bool,
+        }
+        let live: Vec<AtomicBool> = self.nodes.iter().map(|_| AtomicBool::new(false)).collect();
+        let demanded: Vec<Vec<AtomicBool>> = self
+            .demanded
+            .iter()
+            .map(|symbols| symbols.iter().map(|&d| AtomicBool::new(d)).collect())
+            .collect();
+        // The first caller to claim a node visits it.
+        let claim = |node: NodeId, stack: &mut Vec<u32>| {
+            let id = match keepers.get(node.index()) {
+                Some(&keeper) if keeper != icf::UNFOLDED => keeper,
+                _ => node.0,
+            };
+            let seen = &live[id as usize];
+            if !seen.load(Relaxed) && !seen.swap(true, Relaxed) {
+                stack.push(id);
+            }
+        };
+        let visit = |id: u32, stack: &mut Vec<u32>, commons: &mut Vec<&'a str>| -> Option<()> {
+            let id = id as usize;
+            for &record in
+                &self.owners[self.owner_starts[id] as usize..self.owner_starts[id + 1] as usize]
+            {
+                claim(record, stack);
+            }
+            match self.nodes[id] {
+                Node::Unit(oi, si, ui) => {
+                    let parts = &self.parts[oi][si];
+                    let known = known[oi][si].as_ref()?;
+                    if !parts.records
+                        && (self.linker.objects[oi].sections[si].segment == "__DWARF"
+                            || known.nodes(ui).iter().any(|&n| self.is_record(n)))
+                    {
+                        return None;
+                    }
+                    for &demand in known.demands(ui) {
+                        demanded[oi][demand as usize].store(true, Relaxed);
+                    }
+                    for &node in known.nodes(ui) {
+                        claim(node, stack);
+                    }
+                    if let Some(cie) = parts.units[ui].cie {
+                        claim(self.id(Node::Unit(oi, si, parts.starting_at(cie)?)), stack);
+                    }
+                }
+                Node::Common(name) => commons.push(name),
+                Node::Unwind(oi, ui) => {
+                    let u = &self.linker.objects[oi].unwind[ui];
+                    for si in [u.personality, u.lsda].into_iter().flatten() {
+                        let node = self.resolved(oi, si).ok()?;
+                        demanded[oi][si].store(true, Relaxed);
+                        if let Some(node) = node {
+                            claim(node, stack);
+                        }
+                    }
+                }
+            }
+            Some(())
+        };
+        let mut shared = Shared::default();
+        let mut stack = Vec::new();
+        for &root in roots {
+            claim(root, &mut stack);
+        }
+        shared.chunks.push(stack);
+        let shared = std::sync::Mutex::new(shared);
+        let ready = std::sync::Condvar::new();
+        // Mirrors `Shared::idle`, so that a busy worker reads it without the lock.
+        let hungry = AtomicUsize::new(0);
+        let failed = AtomicBool::new(false);
+        let work = || {
+            let mut stack: Vec<u32> = Vec::new();
+            let mut commons = Vec::new();
+            loop {
+                while let Some(id) = stack.pop() {
+                    if failed.load(Relaxed) || visit(id, &mut stack, &mut commons).is_none() {
+                        failed.store(true, Relaxed);
+                        let mut shared = shared.lock().expect("mark worker panicked");
+                        shared.done = true;
+                        ready.notify_all();
+                        return commons;
+                    }
+                    // Give the older half to a worker that waits.
+                    if stack.len() >= 64 && hungry.load(Relaxed) != 0 {
+                        let given = stack.drain(..stack.len() / 2).collect();
+                        shared
+                            .lock()
+                            .expect("mark worker panicked")
+                            .chunks
+                            .push(given);
+                        ready.notify_one();
+                    }
+                }
+                let mut shared = shared.lock().expect("mark worker panicked");
+                loop {
+                    if shared.done {
+                        return commons;
+                    }
+                    if let Some(chunk) = shared.chunks.pop() {
+                        stack = chunk;
+                        break;
+                    }
+                    // Every worker waits and nothing is queued: all is marked.
+                    if shared.idle + 1 == workers {
+                        shared.done = true;
+                        ready.notify_all();
+                        return commons;
+                    }
+                    shared.idle += 1;
+                    hungry.store(shared.idle, Relaxed);
+                    shared = ready.wait(shared).expect("mark worker panicked");
+                    shared.idle -= 1;
+                    hungry.store(shared.idle, Relaxed);
+                }
+            }
+        };
+        let commons: BTreeSet<String> = std::thread::scope(|scope| {
+            let work = &work;
+            let handles: Vec<_> = (1..workers).map(|_| scope.spawn(work)).collect();
+            let mut commons = work();
+            for handle in handles {
+                commons.extend(handle.join().expect("mark worker panicked"));
+            }
+            commons.into_iter().map(str::to_owned).collect()
+        });
+        if failed.into_inner() {
+            return None;
+        }
+        Some((
+            live.into_iter().map(AtomicBool::into_inner).collect(),
+            commons,
+            demanded
+                .into_iter()
+                .map(|symbols| symbols.into_iter().map(AtomicBool::into_inner).collect())
+                .collect(),
+        ))
     }
     /// The owner of each unwind record of object `oi`, in record order: the
     /// code section and byte range of its function, then the record's node.
@@ -1000,6 +1162,7 @@ impl Linker<'_> {
             first: Vec::new(),
             common_ids: BTreeMap::new(),
             nodes: Vec::new(),
+            record_nodes: Vec::new(),
             unwind_first: Vec::new(),
             owner_starts: Vec::new(),
             owners: Vec::new(),
@@ -1117,10 +1280,16 @@ impl Linker<'_> {
             return fail("dead_strip: graph exceeds 32-bit node IDs");
         }
         g.nodes.reserve(count);
+        g.record_nodes = vec![0; count.div_ceil(64)];
         for (oi, sections) in g.parts.iter().enumerate() {
             let mut first = Vec::with_capacity(sections.len());
             for (si, p) in sections.iter().enumerate() {
                 first.push(g.nodes.len());
+                if p.records {
+                    for id in g.nodes.len()..g.nodes.len() + p.units.len() {
+                        g.record_nodes[id / 64] |= 1 << (id % 64);
+                    }
+                }
                 g.nodes
                     .extend((0..p.units.len()).map(|ui| Node::Unit(oi, si, ui)));
             }
@@ -1307,13 +1476,25 @@ impl Linker<'_> {
             .options
             .icf
             .then(|| (pending.clone(), g.demanded.clone()));
-        let (mut live, mut commons) = g.mark(&known, pending, &[])?;
+        // A worker needs enough nodes to amortize its start.
+        let workers = crate::parallel::workers(g.nodes.len(), 32768);
+        let mark = |g: &mut Graph<'_, '_>, roots: Vec<NodeId>, keepers: &[u32]| {
+            if workers > 1
+                && let Some((live, commons, demanded)) =
+                    g.mark_on_workers(&known, &roots, keepers, workers)
+            {
+                g.demanded = demanded;
+                return Ok((live, commons));
+            }
+            g.mark(&known, roots, keepers)
+        };
+        let (mut live, mut commons) = mark(&mut g, pending, &[])?;
         let mut keepers = Vec::new();
         if let Some((roots, demanded)) = again {
             keepers = icf::fold(&g, &live, &function_offsets);
             if !keepers.is_empty() {
                 g.demanded = demanded;
-                (live, commons) = g.mark(&known, roots, &keepers)?;
+                (live, commons) = mark(&mut g, roots, &keepers)?;
             }
         }
         drop(known);
@@ -1665,8 +1846,9 @@ mod tests {
     }
 
     /// Objects whose link uses every worker path of dead stripping: unwind
-    /// records with owners in each object, identical functions to fold, a
-    /// common, and with `dead` code whose imports must stay undemanded.
+    /// records with owners in each object, a root with enough edges for
+    /// workers to share the marking, identical functions to fold, a common,
+    /// and with `dead` code whose imports must stay undemanded.
     fn worker_objects(dead: bool) -> Vec<Vec<u8>> {
         use std::fmt::Write as _;
         const OBJECTS: usize = 5;
@@ -1800,6 +1982,30 @@ mod tests {
             assert!(
                 error.contains(&format!("{first}.o")) && error.contains("compact unwind ownership"),
                 "{workers} workers: {error}"
+            );
+        }
+    }
+
+    /// Workers hand a failing walk back to the serial one, which names the
+    /// error in its own visiting order.
+    #[test]
+    fn a_marking_error_is_the_same_for_every_worker_count() {
+        let mut objects = worker_objects(true);
+        objects.push(
+            keel_asm::assemble_object(
+                ".subsections_via_symbols\n.globl _live_0_0\n.globl _into_metadata\n_into_metadata:\n\
+                 adrp x0, Lrecord@PAGE\nret\n.no_dead_strip _into_metadata\n\
+                 .section __LD,__compact_unwind\nLrecord:\n.quad _into_metadata\n.long 8\n.long 0x02000000\n.quad 0\n.quad 0\n",
+            )
+            .unwrap(),
+        );
+        let options = |options: &mut crate::Options| options.dead_strip = true;
+        let serial = link_on_workers(&objects, 1, options).unwrap_err();
+        assert!(serial.contains("unwind metadata"), "{serial}");
+        for workers in [2, 8] {
+            assert_eq!(
+                link_on_workers(&objects, workers, options).unwrap_err(),
+                serial
             );
         }
     }

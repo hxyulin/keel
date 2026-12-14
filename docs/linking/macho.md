@@ -72,8 +72,9 @@ members and symbol winners, collects dead code when requested, and lays out
 and signs the image. Debug maps still use the original object snapshots.
 
 Large links use scoped workers for owned/cache input adaptation, per-object
-GC preparation, relocation, DWARF FDE decoding and output page hashing.
-Small stages stay serial.
+GC preparation, the GC reachability walk, relocation, DWARF FDE decoding and
+output page hashing. Small stages stay serial. The image does not depend on
+the number of workers.
 Native contributions that exceed a worker's share split at validated fixup
 boundaries; balanced contributions, foreign relocation pairs and unwind payloads
 stay whole. Workers read shared metadata and
@@ -82,14 +83,19 @@ Page hashing reads immutable output spans, including zero-filled gaps, without
 assembling another complete image buffer. `write_signed` hashes a large image
 from memory on workers while it writes the file, and `link_signed` reuses the
 hashes from emission, so signing reads back only the header page. Archive
-selection, global symbol selection, the GC reachability walk and final layout
-remain ordered and serial.
+selection, global symbol selection and final layout remain ordered and serial.
 
 GC walks validated native fixup ranges directly. Each object's unwind records
 find the functions that own them independently, and the records that stay are
 rebuilt per object; results merge in input order. After atom boundaries are
 final, ordinary local definitions map to cached graph nodes independently per
 object; large symbol tables use workers. This mapping demands no imports.
+In a large graph, workers share the reachability walk: each claims a node
+once and hands half of a long work list to a worker that waits. The live
+nodes, the demanded imports and the live commons are the same in any visiting
+order. A walk that meets an error, or an edge that was not decoded ahead of
+it, is repeated on one thread, which reports the first error in its own
+visiting order.
 Globals and moving metadata retain lazy resolution. Foreign records use the
 object-format pair decoder. Native writes in dead atoms are removed after
 boundary validation and marking; foreign pairs retain their validation order.
