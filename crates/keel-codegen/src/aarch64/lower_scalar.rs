@@ -187,6 +187,23 @@ impl FunctionCompiler<'_> {
                 let d = self.def_reg(result);
                 let ty = self.ty(args[1]);
                 let cc = self.select_test(inst, args[0]);
+                if let Some(select) = constant_select(self.func, self.func.inst_data(inst)) {
+                    let rd = reg(d, ty);
+                    let zero: Arg = if fits_w(ty) { Reg::WZR } else { Reg::XZR }.into();
+                    let cc = if select.inverted { invert_cond(cc) } else { cc };
+                    match select.kept {
+                        Some(kept) => {
+                            let kept = reg(self.use_reg(kept, S1), ty);
+                            self.mach(select.op, [rd.into(), kept.into(), zero, cc.into()]);
+                        }
+                        None if select.op == "csinc" => {
+                            self.mach("cset", [rd.into(), invert_cond(cc).into()]);
+                        }
+                        None => self.mach(select.op, [rd.into(), zero, zero, cc.into()]),
+                    }
+                    self.def_done(result, d);
+                    return;
+                }
                 // CMP uses S0/S1 before either arm is staged. use_reg only
                 // loads, moves wide constants, or computes a stack address;
                 // all preserve NZCV and the other arm's reserved scratch.

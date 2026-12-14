@@ -354,21 +354,11 @@ impl FunctionCompiler<'_> {
             InstData::AtomicRmw { op, ordering, args } => {
                 let ty = self.ty(args[1]);
                 let a = self.use_reg(args[0], S0);
-                let mut v = self.use_reg(args[1], S1);
                 // LSE has no subtract or and: add the negation, clear the
                 // complement.
                 let mnemonic = match op {
-                    RmwOp::Sub => {
-                        self.mach("neg", [(reg(S1, ty)).into(), (reg(v, ty)).into()]);
-                        v = S1;
-                        "ldadd"
-                    }
-                    RmwOp::And => {
-                        self.mach("mvn", [(reg(S1, ty)).into(), (reg(v, ty)).into()]);
-                        v = S1;
-                        "ldclr"
-                    }
-                    RmwOp::Add => "ldadd",
+                    RmwOp::Sub | RmwOp::Add => "ldadd",
+                    RmwOp::And => "ldclr",
                     RmwOp::Or => "ldset",
                     RmwOp::Xor => "ldeor",
                     RmwOp::Xchg => "swp",
@@ -377,19 +367,43 @@ impl FunctionCompiler<'_> {
                     RmwOp::Smin => "ldsmin",
                     RmwOp::Smax => "ldsmax",
                 };
-                // The old value goes to a scratch register, so it never
-                // shares one with the operands.
+                let v = if let Some((_, k)) = atomic_constant(func, func.inst_data(inst)) {
+                    // A constant operand has no register. Build the value
+                    // the instruction takes.
+                    let k = match op {
+                        RmwOp::Sub => k.wrapping_neg(),
+                        RmwOp::And => !k,
+                        _ => k,
+                    };
+                    let bits = extended_constant(ty, k, false) as u64;
+                    self.materialize(S1, bits, !fits_w(ty));
+                    S1
+                } else {
+                    let v = self.use_reg(args[1], S1);
+                    let prepare = match op {
+                        RmwOp::Sub => Some("neg"),
+                        RmwOp::And => Some("mvn"),
+                        _ => None,
+                    };
+                    if let Some(prepare) = prepare {
+                        self.mach(prepare, [(reg(S1, ty)).into(), (reg(v, ty)).into()]);
+                        S1
+                    } else {
+                        v
+                    }
+                };
+                // The instruction reads both operands before it writes the
+                // old value, so the result may share a register with either.
+                let d = self.def_reg(result);
                 let order = ordering_suffix(ordering);
-                let (rv, rd) = (reg(v, ty), reg(S2, ty));
+                let (rv, rd) = (reg(v, ty), reg(d, ty));
                 self.atomic(
                     mnemonic,
                     order,
                     ty,
                     [rv.into(), rd.into(), Address::base(Reg::x(a)).into()],
                 );
-                if let Some(loc) = result.and_then(|r| self.defined(r)) {
-                    self.emit_move(loc, Loc::Reg(S2));
-                }
+                self.def_done(result, d);
             }
             // LSE `cas` never fails spuriously, so a weak one is the same.
             InstData::AtomicCas {

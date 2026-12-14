@@ -1051,6 +1051,15 @@ raw counts, and source locations must match by file and line, or exactly,
 depending on the cover. Each backend's `cover()` lowers a claimed root with one
 exhaustive `match` on the owner.
 
+Backend-stage covers run after `Selection::fold_operands`, which has taken
+folded operands out of each root's list and recorded them. A fold names a
+value, not an operand position, so the record is what keeps a later scan from
+applying the same fold to another operand that reads that value. A cover that
+edits the operands a root has left, as compare fusion does when it moves the
+compare's inputs to the consumer, keeps the record. A cover that replaces the
+root's lowering publishes its registers with `Selection::set_exact_operands`,
+and no fold of the root applies to them.
+
 `SelectionOptions::covers` lists the covers that may run. Baseline selection
 runs none, so it is the reference for every cover; Covers, Trees and Full
 enable all of them, and selection-stage covers fire only with tree selection. The [x86-64](../targets/x86_64/codegen.md#covers) and

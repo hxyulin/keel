@@ -427,6 +427,7 @@ impl Covers {
         leaf_summaries: &leaf_calls::Summaries,
         inline_copies: bool,
         size: bool,
+        linux: bool,
     ) -> Self {
         let (present, uses) = (facts.kinds, &facts.machine_uses);
         let size_comparisons = size && !func.attrs.optnone;
@@ -442,6 +443,7 @@ impl Covers {
                 crate::select::Target::Aarch64,
                 &|data| {
                     immediate_operand(data)
+                        .chain(folded_constants(func, data, linux))
                         .chain(folded_divisor(func, data))
                         .chain(lowering::wide_shift_count(func, data).map(|(v, _)| v))
                         .chain(
@@ -456,6 +458,8 @@ impl Covers {
             )
         };
         selection.omitted_defs = crate::kinds::unused_cas_flags(facts);
+        // The Linux exclusive-pair sequences work in x0-x5.
+        selection.inline_atomics = !linux;
         if func.num_blocks() >= 64 {
             // A switch-only dispatch block has its own allocation behavior.
             // Qualify a single dense switch that shares a block with work.
@@ -687,6 +691,17 @@ pub(super) fn prefer_abi_gprs(
     );
 }
 
+/// What the copy passes after allocation read.
+#[derive(Clone, Copy)]
+pub(super) struct Copies<'a> {
+    pub(super) call_layouts: &'a HashMap<Inst, abi::CallLayout>,
+    /// The parameters' entry locations, when arguments keep their registers.
+    pub(super) param_locs: Option<&'a [ArgLoc]>,
+    /// Whether a constant that is only copied is built at each copy.
+    pub(super) constants: bool,
+    pub(super) linux: bool,
+}
+
 /// Runs the allocator and validates the result.
 pub(super) fn allocate(
     func: &Function,
@@ -695,7 +710,7 @@ pub(super) fn allocate(
     pipeline: &crate::CodegenPipeline<'_>,
     bank: Option<crate::regalloc::AllocationTier>,
     inline_copies: bool,
-    argument_locs: Option<(&[ArgLoc], &HashMap<Inst, abi::CallLayout>)>,
+    copies: Copies<'_>,
 ) -> Result<Allocation, String> {
     let is_call = |data: &InstData| {
         is_call(func, data) && (!inline_copies || intrinsic::inline_copy(func, data).is_none())
@@ -716,13 +731,17 @@ pub(super) fn allocate(
     };
     alloc.finish(&input);
     alloc.validate(&input)?;
-    if let Some((param_locs, call_layouts)) = argument_locs {
-        let copies = local_copies::LocalCopies {
+    let call_layouts = copies.call_layouts;
+    if let Some(param_locs) = copies.param_locs {
+        let local = local_copies::LocalCopies {
             input: &input,
             param_locs,
             call_layouts,
         };
-        copies.remove(&mut alloc);
+        local.remove(&mut alloc);
+    }
+    if copies.constants {
+        constant_copies::build_in_place(&input, call_layouts, copies.linux, &mut alloc);
     }
     Ok(alloc)
 }

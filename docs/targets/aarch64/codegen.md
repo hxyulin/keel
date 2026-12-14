@@ -43,7 +43,7 @@ the stack cursor up before accessing the low and high halves.
 
 Private Darwin scalar Fast leaves retain an x0-first allocation order. With
 `CallSiteAllocator`, other eligible Darwin functions can use x0–x7 after the
-existing x9–x15 caller pool. Wide arithmetic and atomics publish clobber points:
+existing x9–x15 caller pool. Wide arithmetic and Linux atomics publish clobber points:
 inputs in the argument bank get stack bindings, their result definitions stay
 outside that bank, and live GPRs get saves and restores. Terminator restores go
 on the appropriate successor edges, combined with block-parameter copies.
@@ -602,6 +602,14 @@ same two cases a step such as `p + 8` moves below the last use of `p` in its
 block when `p` ends there. The step then reuses the register of `p`, and the
 back edge needs no copy.
 
+In the same two cases a one-instruction integer constant gets no register when
+every use copies it to a call argument, a return value or a block parameter,
+and building it at each destination takes no more instructions than the copies
+did. The value then needs no register that survives a call.
+
+An integer `select` with an arm of 0, 1 or -1 reads that arm from the zero
+register as `csel`, `csinc` or `csinv`, and `cset` when the arms are 1 and 0.
+
 - A single-use i32/i64 add/sub overflow flag feeding a branch, directly or
   through `xor flag, 1`, stays in NZCV and branches with `hs`, `lo` or `vs`.
   Intervening work, extra flag users, debug boundaries, inline assembly and
@@ -616,7 +624,9 @@ back edge needs no copy.
 - On Apple arm64, read-modify-writes and `cas` use the LSE instructions
   (`ldadd`, `ldclr`, `swp`, `cas`…, suffixed `a`/`l`/`al` for the ordering),
   which every Apple arm64 CPU has. `sub` adds the negation and `and` clears
-  the complement, since LSE has neither. A `cas` takes the suffix of the
+  the complement, since LSE has neither. A constant operand is built negated
+  or inverted in a scratch register, and the instruction writes its result
+  register directly. A `cas` takes the suffix of the
   merged success and failure orderings, and never fails spuriously, so a
   weak one is the same. Its flag compares the old value with the expected
   one, extended for i8 and i16. An i128 load or store is `ldp` or `stp`,

@@ -611,6 +611,65 @@ block0:
         }
     }
 
+    /// A select that folds its constant arm, fused with a compare of the
+    /// input against `right`. `reader` is a select that reads the flags of
+    /// the first.
+    fn fused_select(right: &str, reader: &str) -> (Function, Selection) {
+        let func = function(&format!(
+            "func @f(i64) -> i64 {{
+block0(v0: i64):
+ v1 = iconst.i64 -1
+ v2 = icmp.sge v0, {right}
+ v3 = select v2, v0, v1
+{reader} return v3
+}}"
+        ));
+        let mut selection = Selection::default();
+        selection.fold_operands(&func, |data| select_arm(&func, data));
+        selection.fuse_aarch64_selects(&func, |_| vec![], &use_counts(&func));
+        (func, selection)
+    }
+
+    fn select_arm(func: &Function, data: &InstData) -> Vec<Value> {
+        match *data {
+            InstData::Select { args } if iconst(func, args[2]).is_some() => vec![args[2]],
+            _ => vec![],
+        }
+    }
+
+    #[test]
+    fn a_fold_applied_before_compare_fusion_is_not_credited_to_another_operand() {
+        // The constant has one more reader besides the folded arm: the
+        // compare, or a second select that takes its other arm from a
+        // register.
+        for (right, reader) in [
+            ("v1", ""),
+            ("v0", " v4 = select v2, v1, v1\n v5 = iadd v3, v4\n"),
+        ] {
+            let (func, selection) = fused_select(right, reader);
+            let insts: Vec<_> = func.layout_insts().map(|(_, inst)| inst).collect();
+            let [input, constant] = [0, 1].map(Value::new);
+            assert!(selection.covered(insts[1]), "the compare is fused");
+            // The kept arm and the compare's two leaves. The folded arm is
+            // gone, and a read of the constant by the compare is not.
+            let right = if right == "v1" { constant } else { input };
+            assert_eq!(
+                selection.operands(&func, insts[2]),
+                vec![input, input, right]
+            );
+            if !reader.is_empty() {
+                assert_eq!(selection.operands(&func, insts[3]), vec![constant]);
+            }
+            let folded = folded_values(
+                &func,
+                &selection,
+                ValueSet::fold_candidates(&func),
+                |data, out| out.extend(select_arm(&func, data)),
+            );
+            assert!(!folded.contains(&constant), "{reader:?}");
+        }
+    }
+
     #[test]
     fn covered_instructions_do_not_call_target_folding() {
         let func = function(

@@ -610,11 +610,11 @@ pub(super) fn lower(op: &str, a: &[Arg]) -> Instruction {
             by_word([O::EXTR_32_extract, O::EXTR_64_extract]),
             regs.into_iter().chain([(F::imms, a[3].number() as u32)]),
         ),
-        "csel" | "cset" => Instruction::new(
-            by_word(if op == "cset" {
-                [O::CSINC_32_condsel, O::CSINC_64_condsel]
-            } else {
-                [O::CSEL_32_condsel, O::CSEL_64_condsel]
+        "csel" | "cset" | "csinc" | "csinv" => Instruction::new(
+            by_word(match op {
+                "cset" | "csinc" => [O::CSINC_32_condsel, O::CSINC_64_condsel],
+                "csinv" => [O::CSINV_32_condsel, O::CSINV_64_condsel],
+                _ => [O::CSEL_32_condsel, O::CSEL_64_condsel],
             }),
             [
                 (F::Rd, d.number),

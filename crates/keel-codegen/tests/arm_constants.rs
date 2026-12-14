@@ -544,3 +544,573 @@ block2:
     assert_eq!(unscheduled.matches("\tmovk\t").count(), 3, "{unscheduled}");
     assert!(unscheduled.contains("\tmov\t"), "{unscheduled}");
 }
+
+const USE_SITE_CONSTANTS: &str = "decl @h(i64, i64, ptr) -> i64 cc(c)
+func @drop2(ptr, ptr) -> i64 cc(c) {
+block0(v0: ptr, v1: ptr):
+ v2 = iconst.i64 1
+ v3 = atomic_rmw.sub release v0, v2
+ v4 = icmp.eq v3, v2
+ v5 = uext.i64 v4
+ v6 = atomic_rmw.sub release v1, v2
+ v7 = icmp.eq v6, v2
+ brif v7, block1, block2(v5)
+block1:
+ v8 = iconst.i64 2
+ v9 = iadd v5, v8
+ jump block2(v9)
+block2(v10: i64):
+ return v10
+}
+func @clear(ptr, ptr) -> i32 cc(c) {
+block0(v0: ptr, v1: ptr):
+ v2 = iconst.i32 240
+ v3 = atomic_rmw.and seq_cst v0, v2
+ v4 = iconst.i64 -4096
+ v5 = atomic_rmw.add relaxed v1, v4
+ v6 = trunc.i32 v5
+ v7 = iadd v3, v6
+ return v7
+}
+func @args(ptr) -> i64 cc(c) {
+block0(v0: ptr):
+ v1 = iconst.i64 1
+ v2 = iconst.i64 0
+ v3 = call @h(v1, v2, v0)
+ v4 = iconst.i64 8
+ v5 = ptradd v0, v4
+ v6 = call @h(v1, v2, v5)
+ v7 = iadd v3, v6
+ return v7
+}
+func @stored(ptr) -> i64 cc(c) {
+block0(v0: ptr):
+ v1 = iconst.i64 65536
+ v2 = iconst.i64 0
+ v3 = call @h(v1, v2, v0)
+ v4 = iconst.i64 8
+ v5 = ptradd v0, v4
+ v6 = call @h(v1, v2, v5)
+ store v1, v0
+ v7 = iadd v3, v6
+ return v7
+}
+";
+const ARMS: [&str; 4] = ["x", "0", "1", "-1"];
+
+/// One select per pair of different arms, for `i32` and `i64`.
+fn constant_selects() -> (String, String, String) {
+    let (mut source, mut declarations, mut checks) = (String::new(), String::new(), String::new());
+    for (ty, c_ty) in [("i32", "int32_t"), ("i64", "int64_t")] {
+        for (a, yes) in ARMS.into_iter().enumerate() {
+            for (b, no) in ARMS.into_iter().enumerate().filter(|(b, _)| *b != a) {
+                let name = format!("s{ty}_{a}_{b}");
+                let arm = |arm: &str| if arm == "x" { "v0" } else { "v9" }.to_owned();
+                let constant = |arm: &str, value| match arm {
+                    "x" => String::new(),
+                    _ => format!(" {value} = iconst.{ty} {arm}\n"),
+                };
+                let (yes_value, no_value) = (arm(yes), arm(no).replace("v9", "v8"));
+                source += &format!(
+                    "func @{name}({ty}, {ty}) -> {ty} cc(c) {{\nblock0(v0: {ty}, v1: {ty}):\n{}{} v2 = icmp.slt v0, v1\n v3 = select v2, {yes_value}, {no_value}\n return v3\n}}\n",
+                    constant(yes, "v9"),
+                    constant(no, "v8"),
+                );
+                declarations += &format!("{c_ty} {name}({c_ty}, {c_ty});\n");
+                checks += &format!(
+                    "  if ({name}(x, y) != (x < y ? ({c_ty}){yes} : ({c_ty}){no})) return 20;\n"
+                );
+            }
+        }
+    }
+    (source, declarations, checks)
+}
+
+const COMPARES: [(&str, &str); 4] = [("eq", "=="), ("slt", "<"), ("sge", ">="), ("ult", "<")];
+
+/// Selects with an arm of -1, 0 or 1 whose compare reads the same constant,
+/// in each order of the compare's operands and of the arms. Four more
+/// shapes per constant take both arms from it, read one compare's flags
+/// twice with and without the constant in the compare, and take its
+/// absolute value.
+fn shared_constant_selects() -> (String, String, String) {
+    let (mut source, mut declarations, mut checks) = (String::new(), String::new(), String::new());
+    for (ty, c_ty) in [("i32", "int32_t"), ("i64", "int64_t")] {
+        for (k, constant) in [-1i64, 0, 1].into_iter().enumerate() {
+            let head = |name: &str| {
+                format!(
+                    "func @{name}({ty}) -> {ty} cc(c) {{\nblock0(v0: {ty}):\n v1 = iconst.{ty} {constant}\n"
+                )
+            };
+            let mut declare = |name: &str, expected: String| {
+                declarations += &format!("{c_ty} {name}({c_ty});\n");
+                checks += &format!("  if ({name}(({c_ty})x) != ({c_ty})({expected})) return 30;\n");
+            };
+            let side = |v: &str| {
+                if v == "v0" {
+                    format!("({c_ty})x")
+                } else {
+                    format!("({c_ty}){constant}")
+                }
+            };
+            for (compare, operator) in COMPARES {
+                let cast = if compare == "ult" {
+                    format!("(u{c_ty})")
+                } else {
+                    String::new()
+                };
+                for (p, [left, right, yes, no]) in [
+                    ["v0", "v1", "v0", "v1"],
+                    ["v0", "v1", "v1", "v0"],
+                    ["v1", "v0", "v0", "v1"],
+                    ["v1", "v0", "v1", "v0"],
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let name = format!("c{ty}_{compare}_{k}_{p}");
+                    source += &format!(
+                        "{} v2 = icmp.{compare} {left}, {right}\n v3 = select v2, {yes}, {no}\n return v3\n}}\n",
+                        head(&name)
+                    );
+                    declare(
+                        &name,
+                        format!(
+                            "{cast}{} {operator} {cast}{} ? {} : {}",
+                            side(left),
+                            side(right),
+                            side(yes),
+                            side(no)
+                        ),
+                    );
+                }
+            }
+            let name = format!("both{ty}_{k}");
+            source += &format!(
+                "{} v2 = icmp.sge v0, v1\n v3 = select v2, v1, v1\n return v3\n}}\n",
+                head(&name)
+            );
+            declare(&name, constant.to_string());
+            let name = format!("twice{ty}_{k}");
+            source += &format!(
+                "{} v2 = icmp.sge v0, v1\n v3 = select v2, v0, v1\n v4 = select v2, v1, v1\n v5 = isub v3, v4\n return v5\n}}\n",
+                head(&name)
+            );
+            declare(
+                &name,
+                format!(
+                    "(u{c_ty})(({c_ty})x >= {constant} ? ({c_ty})x : {constant}) - (u{c_ty}){constant}"
+                ),
+            );
+            let name = format!("reader{ty}_{k}");
+            source += &format!(
+                "{} v2 = iconst.{ty} 7\n v3 = icmp.sge v0, v2\n v4 = select v3, v0, v2\n v5 = select v3, v1, v1\n v6 = isub v4, v5\n return v6\n}}\n",
+                head(&name)
+            );
+            declare(
+                &name,
+                format!("(u{c_ty})(({c_ty})x >= 7 ? ({c_ty})x : 7) - (u{c_ty}){constant}"),
+            );
+            let name = format!("abs{ty}_{k}");
+            source += &format!(
+                "{} v2 = iconst.{ty} 0\n v3 = icmp.slt v1, v2\n v4 = ineg v1\n v5 = select v3, v4, v1\n return v5\n}}\n",
+                head(&name)
+            );
+            declare(&name, constant.abs().to_string());
+        }
+    }
+    (source, declarations, checks)
+}
+
+fn use_site(
+    module: &keel_ir::Module,
+    target: keel_codegen::Target,
+    selection: SelectionTier,
+    allocator: AllocationTier,
+    goal: keel_codegen::CodegenGoal,
+) -> (String, Vec<u8>) {
+    use keel_codegen::{CodegenPipeline, EmissionOptions, Request};
+    let mut emission = EmissionOptions::default();
+    emission.goal = goal;
+    let pipeline = CodegenPipeline {
+        selector: &selection,
+        allocator: &allocator,
+    };
+    let request = Request::new(target, pipeline).emission(emission);
+    let text = request.text(module).unwrap();
+    let program = request.program(module).unwrap();
+    let object = keel_asm::assemble_program_for(target, &program).unwrap();
+    assert_eq!(
+        object,
+        keel_asm::assemble_source_for(target, &text).unwrap(),
+        "{text}"
+    );
+    (text, object)
+}
+
+fn function<'a>(text: &'a str, name: &str) -> Vec<&'a str> {
+    let (_, body) = text.split_once(&format!("\nL{name}_begin:\n")).unwrap();
+    let (body, _) = body.split_once(&format!("\nL{name}_end:")).unwrap();
+    body.lines()
+        .map(str::trim)
+        .filter(|line| !line.starts_with([';', '.', 'L']))
+        .collect()
+}
+
+#[test]
+fn constants_are_built_where_atomics_selects_and_copies_use_them() {
+    use keel_codegen::{CodegenGoal, Target};
+    let (selects, _, _) = constant_selects();
+    let module = codegen::parse(&format!("{USE_SITE_CONSTANTS}{selects}"));
+    let (text, _) = use_site(
+        &module,
+        Target::Aarch64AppleDarwin,
+        SelectionTier::Full,
+        AllocationTier::Full,
+        CodegenGoal::Size,
+    );
+    // Each atomic takes its operand already negated or inverted in a scratch
+    // register and writes its result register directly. The second compare
+    // reads the constant as an immediate, so no register holds it.
+    let drop2 = function(&text, "drop2");
+    assert_eq!(
+        drop2
+            .iter()
+            .filter(|l| l.starts_with("movn\tx17, "))
+            .count(),
+        2,
+        "{text}"
+    );
+    assert_eq!(
+        drop2
+            .iter()
+            .filter(|l| l.starts_with("ldaddl\tx17, "))
+            .count(),
+        2,
+        "{text}"
+    );
+    let starts = |body: &[&str], ops: &[&str]| {
+        body.iter()
+            .any(|line| ops.iter().any(|op| line.starts_with(op)))
+    };
+    assert!(!starts(&drop2, &["neg\t", "movz\t", "stp\t"]), "{text}");
+    let clear = function(&text, "clear");
+    assert!(clear.contains(&"movn\tw17, #0xf0"), "{text}");
+    assert!(clear.contains(&"movn\tx17, #0xfff"), "{text}");
+    assert!(!starts(&clear, &["mvn\t", "mov\t"]), "{text}");
+    // Both calls build their constants in the argument registers. Only the
+    // pointer and the first result need registers that survive a call.
+    let args = function(&text, "args");
+    for built in ["movz\tx0, #0x1", "movz\tx1, #0x0"] {
+        assert_eq!(args.iter().filter(|l| **l == built).count(), 2, "{text}");
+    }
+    // Count the registers and not the stores: Darwin saves a register with
+    // its compact unwind partner, so the number of stores depends on which
+    // two registers the allocator picks.
+    let kept = (19..=28)
+        .filter(|n| {
+            let name = format!("x{n}");
+            args.iter()
+                .filter(|l| !l.starts_with("stp\t") && !l.starts_with("ldp\t"))
+                .flat_map(|l| l.split(|c: char| !c.is_ascii_alphanumeric()))
+                .any(|word| word == name)
+        })
+        .count();
+    assert_eq!(kept, 2, "{text}");
+    // A constant that is also stored keeps its register: one instruction
+    // builds it, where building it at both calls and at the store takes
+    // three. The zero beside it is only copied, and each call builds it.
+    let stored = function(&text, "stored");
+    let built = |what: &str| stored.iter().filter(|l| l.ends_with(what)).count();
+    assert_eq!(built(", #0x1, lsl #16"), 1, "{text}");
+    assert_eq!(built("\tx1, #0x0"), 2, "{text}");
+    // A select arm of 0, 1 or -1 comes from the zero register. A register
+    // holds a constant only where both arms are constants other than zero.
+    for ty in ["i32", "i64"] {
+        for (a, yes) in ARMS.into_iter().enumerate() {
+            for (b, no) in ARMS.into_iter().enumerate().filter(|(b, _)| *b != a) {
+                let body = function(&text, &format!("s{ty}_{a}_{b}"));
+                let built = body
+                    .iter()
+                    .filter(|l| l.starts_with("movz\t") || l.starts_with("movn\t"))
+                    .count();
+                let both = usize::from(![yes, no].iter().any(|arm| ["x", "0"].contains(arm)));
+                assert_eq!(built, both, "{yes} {no}\n{text}");
+            }
+        }
+    }
+    // The Linux baseline has no single-instruction atomic. Its loop keeps
+    // the operand in a register for every attempt.
+    let (elf, _) = use_site(
+        &module,
+        Target::Aarch64LinuxGnu,
+        SelectionTier::Full,
+        AllocationTier::Full,
+        CodegenGoal::Size,
+    );
+    assert!(!elf.contains("\tldadd"), "{elf}");
+    assert!(elf.contains("\tstlxr\t"), "{elf}");
+}
+
+/// A function that keeps its pointer and nine words from it across two
+/// calls, and a sum of two of the words across the first one only. The
+/// second call takes the constant 11 before eight differences that it
+/// passes on the stack.
+fn saved_register_constant() -> String {
+    let word = |i: usize| format!("v{}", 3 * i + 3);
+    let mut body = String::new();
+    for i in 0..9 {
+        let v = 3 * i + 1;
+        body += &format!(
+            " v{v} = iconst.i64 {}\n v{} = ptradd v0, v{v}\n v{} = load.i64 v{}\n",
+            8 * i,
+            v + 1,
+            v + 2,
+            v + 1
+        );
+    }
+    body += " v28 = iadd v3, v6\n v29 = call @one(v9)\n v30 = imul v29, v28\n store v30, v0\n v31 = iconst.i64 11\n";
+    let mut passed = String::new();
+    for i in 0..8 {
+        body += &format!(" v{} = isub {}, {}\n", 32 + i, word(i), word(i + 1));
+        passed += &format!(", v{}", 32 + i);
+    }
+    body += &format!(" v40 = call @va(v31{passed})\n");
+    let mut sum = "v40".to_string();
+    for i in 0..9 {
+        body += &format!(" v{} = iadd {sum}, {}\n", 41 + i, word(i));
+        sum = format!("v{}", 41 + i);
+    }
+    format!(
+        "decl @one(i64) -> i64 cc(c)\ndecl @va(i64, ...) -> i64 cc(c)\nfunc @saved(ptr) -> i64 cc(c) {{\nblock0(v0: ptr):\n{body} return {sum}\n}}\n"
+    )
+}
+
+#[test]
+fn a_constant_keeps_a_register_that_a_call_saves() {
+    use keel_codegen::{CodegenPipeline, EmissionOptions, Request, Target};
+    let module = codegen::parse(&saved_register_constant());
+    // The schedule and the allocator of the speed preset that lets a call
+    // site save registers.
+    let mut emission = EmissionOptions::default();
+    emission.pressure_schedule = true;
+    let pipeline = CodegenPipeline {
+        selector: &SelectionTier::Full,
+        allocator: &keel_codegen::regalloc::CallSiteAllocator {
+            base: AllocationTier::Bounded,
+        },
+    };
+    let text = Request::new(Target::Aarch64AppleDarwin, pipeline)
+        .emission(emission)
+        .text(&module)
+        .unwrap();
+    let body = function(&text, "saved");
+    // The pointer and the words take every callee-saved register, so the
+    // first call saves the sum's register and restores it. The constant
+    // gets that register once the sum is dead.
+    let builds = |l: &&&str| l.starts_with("movz\t") && l.ends_with(", #0xb");
+    let built = body
+        .iter()
+        .position(|l| builds(&l))
+        .unwrap_or_else(|| panic!("{text}"));
+    let register = body[built]["movz\t".len()..].split(',').next().unwrap();
+    let first_call = body.iter().position(|l| *l == "bl\t_one").unwrap();
+    let saves = format!("str\t{register}, [sp, ");
+    assert!(
+        body[..first_call].iter().any(|l| l.starts_with(&saves)),
+        "{text}"
+    );
+    // The rule is per register: a constant in one that any call site saves
+    // stays there, and the second call copies it from there.
+    assert_ne!(register, "x0", "{text}");
+    assert!(
+        body[built..].contains(&format!("mov\tx0, {register}").as_str()),
+        "{text}"
+    );
+    assert_eq!(body.iter().filter(builds).count(), 1, "{text}");
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn use_site_constants_execute() {
+    use std::fs;
+    let dir = keel_test_support::TempDir::new("arm-use-site-constants");
+    let (selects, declarations, checks) = constant_selects();
+    let module = codegen::parse(&format!("{USE_SITE_CONSTANTS}{selects}"));
+    let c = dir.join("test.c");
+    fs::write(
+        &c,
+        format!(
+            "#include <stdint.h>
+long drop2(long *, long *);
+int clear(int *, long *);
+long args(long *);
+long stored(long *);
+{declarations}
+static long seen[4][3];
+static int calls;
+long h(long a, long b, long *p) {{
+  seen[calls][0] = a, seen[calls][1] = b, seen[calls][2] = (long)p;
+  return 10 + calls++;
+}}
+static int selects(int64_t x, int64_t y) {{
+{checks}  return 0;
+}}
+int main(void) {{
+  long a = 1, b = 1, p[2];
+  if (drop2(&a, &b) != 3 || a != 0 || b != 0) return 1;
+  a = 2, b = 1;
+  if (drop2(&a, &b) != 2 || a != 1 || b != 0) return 2;
+  a = 1, b = 5;
+  if (drop2(&a, &b) != 1 || a != 0 || b != 4) return 3;
+  int m = 0x1ff5;
+  long n = 5000;
+  if (clear(&m, &n) != 0x1ff5 + 5000 || m != 0xf0 || n != 904) return 4;
+  if (args(p) != 21) return 5;
+  for (int i = 0; i < 2; i++)
+    if (seen[i][0] != 1 || seen[i][1] != 0 || seen[i][2] != (long)(p + i)) return 6;
+  if (stored(p) != 25 || p[0] != 65536) return 7;
+  for (int i = 2; i < 4; i++)
+    if (seen[i][0] != 65536 || seen[i][1] != 0 || seen[i][2] != (long)(p + i - 2)) return 8;
+  static const int64_t values[] = {{-7, -1, 0, 1, 2, 9}};
+  for (int i = 0; i < 6; i++)
+    for (int j = 0; j < 6; j++)
+      if (selects(values[i], values[j])) return 20;
+  return 0;
+}}
+"
+        ),
+    )
+    .unwrap();
+    execute(
+        &dir,
+        &module,
+        &c,
+        &[SelectionTier::Baseline, SelectionTier::Full],
+    );
+}
+
+/// Compiles `module` at each selection tier, allocator and goal, links it
+/// with the C program at `main` and runs the result.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn execute(
+    dir: &keel_test_support::TempDir,
+    module: &keel_ir::Module,
+    main: &std::path::Path,
+    selections: &[SelectionTier],
+) {
+    use keel_codegen::{CodegenGoal, Target};
+    use std::{fs, process::Command};
+    for &selection in selections {
+        for allocator in [AllocationTier::Fast, AllocationTier::Full] {
+            for goal in [CodegenGoal::Speed, CodegenGoal::Size] {
+                let (text, object) = use_site(
+                    module,
+                    Target::Aarch64AppleDarwin,
+                    selection,
+                    allocator,
+                    goal,
+                );
+                let obj = dir.join("test.o");
+                fs::write(&obj, object).unwrap();
+                let exe = dir.join("test");
+                let build = Command::new("clang")
+                    .arg(main)
+                    .arg(&obj)
+                    .arg("-o")
+                    .arg(&exe)
+                    .status()
+                    .unwrap();
+                assert!(build.success());
+                let run = Command::new(&exe).status().unwrap();
+                assert!(
+                    run.success(),
+                    "{selection:?} {allocator:?} {goal:?} {run}\n{text}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_select_builds_the_constant_that_its_compare_reads() {
+    use keel_codegen::{CodegenGoal, Target};
+    let (selects, _, _) = shared_constant_selects();
+    let module = codegen::parse(&selects);
+    for selection in [SelectionTier::Covers, SelectionTier::Full] {
+        let (text, _) = use_site(
+            &module,
+            Target::Aarch64AppleDarwin,
+            selection,
+            AllocationTier::Full,
+            CodegenGoal::Speed,
+        );
+        let built = |name: &str| {
+            function(&text, name)
+                .iter()
+                .filter(|l| l.starts_with("movz\t") || l.starts_with("movn\t"))
+                .count()
+        };
+        for ty in ["i32", "i64"] {
+            // The select takes its -1 arm from the zero register. The
+            // compare has no immediate for -1 at the speed goal and reads
+            // the constant from a register, which one instruction writes.
+            for compare in ["slt", "sge"] {
+                for placement in 0..4 {
+                    let name = format!("c{ty}_{compare}_0_{placement}");
+                    assert_eq!(built(&name), 1, "{selection:?} {name}\n{text}");
+                }
+            }
+            // A select of -1 or 1 from both arms keeps one in a register,
+            // also when it reads the flags of another select. The 7 that
+            // the other select keeps is the second constant.
+            for k in [0, 2] {
+                let name = format!("reader{ty}_{k}");
+                assert_eq!(built(&name), 2, "{selection:?} {name}\n{text}");
+            }
+            // The absolute value reads its input from a register, also
+            // where the select it replaces has that input as a constant arm.
+            for k in 0..3 {
+                let name = format!("abs{ty}_{k}");
+                assert_eq!(built(&name), 1, "{selection:?} {name}\n{text}");
+            }
+        }
+    }
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn selects_that_share_a_constant_with_their_compare_execute() {
+    let dir = keel_test_support::TempDir::new("arm-shared-constant-selects");
+    let (selects, declarations, checks) = shared_constant_selects();
+    let module = codegen::parse(&selects);
+    let c = dir.join("test.c");
+    std::fs::write(
+        &c,
+        format!(
+            "#include <stdint.h>
+{declarations}
+static int selects(int64_t x) {{
+{checks}  return 0;
+}}
+int main(void) {{
+  static const int64_t values[] = {{INT64_MIN, -7, -2, -1, 0, 1, 2, 9, INT32_MAX, INT64_MAX}};
+  for (int i = 0; i < 10; i++)
+    if (selects(values[i])) return 30;
+  return 0;
+}}
+"
+        ),
+    )
+    .unwrap();
+    execute(
+        &dir,
+        &module,
+        &c,
+        &[
+            SelectionTier::Baseline,
+            SelectionTier::Covers,
+            SelectionTier::Full,
+        ],
+    );
+}

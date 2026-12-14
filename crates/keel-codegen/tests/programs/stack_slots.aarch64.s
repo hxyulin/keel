@@ -53,14 +53,12 @@ Lmain_block4:
 	b	Lmain_block3
 Lmain_block5:
 	; v25 = iconst.i32 0
-	movz	w9, #0x0
 	; v26 = iconst.i64 135
 	; v27 = icmp.ne v14, v26
 	; v28 = iconst.i32 1
-	movz	w10, #0x1
 	; v29 = select v27, v28, v25
 	cmp	x11, #135
-	csel	w9, w10, w9, ne
+	cset	w9, ne
 	; v30 = stack_addr ss3
 	add	x10, sp, #952
 	add	x10, x10, #1, lsl #12

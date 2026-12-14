@@ -16,7 +16,6 @@ Lmain_begin:
 	.cfi_offset x20, -32
 Lmain_block0:
 	; v0 = iconst.i32 0
-	movz	w19, #0x0
 	; v1 = iconst.i64 10
 	movz	x9, #0xa
 	; v2 = call @fib(v1)
@@ -26,10 +25,9 @@ Lmain_block0:
 	; v3 = iconst.i64 55
 	; v4 = icmp.ne v2, v3
 	; v5 = iconst.i32 1
-	movz	w10, #0x1
 	; v6 = select v4, v5, v0
 	cmp	x9, #55
-	csel	w19, w10, w19, ne
+	cset	w19, ne
 	; v7 = iconst.i64 20
 	movz	x9, #0x14
 	; v8 = call @fib(v7)

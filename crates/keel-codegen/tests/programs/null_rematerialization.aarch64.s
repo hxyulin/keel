@@ -32,7 +32,7 @@ Lnull_probe_block0:
 	cset	w19, lt
 	; v6 = select v5, v4, v2
 	tst	w19, #255
-	csel	x20, x22, x21, ne
+	csel	x20, x21, xzr, eq
 	; v7 = call @null_observe(v4, v6, v4, v4, v4, v4, v4, v4, v4, v4)
 	str	x22, [sp, #0]
 	str	x22, [sp, #8]

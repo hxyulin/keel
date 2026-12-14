@@ -100,7 +100,9 @@ pub(super) fn select(
             plan.claim(cover, select);
             plan.cover(first);
             plan.cover(second);
-            plan.set_operands(select, vec![x]);
+            // The recipe reads `x` from its register, also where the select
+            // it replaces would take a constant `x` from the zero register.
+            plan.set_exact_operands(select, vec![x]);
             result.insert(select, x);
         }
     }

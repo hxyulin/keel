@@ -1033,20 +1033,18 @@ Lk_select32_end:
 	.p2align	2
 _k_truth:
 Lk_truth_begin:
-	; regalloc: v0=x9:x10 v1=x11 v2=x12 v3=x11 v5=x9 v7=x9
+	; regalloc: v0=x9:x10 v3=x11 v5=x9 v7=x9
 	.cfi_startproc
 	.cfi_def_cfa_offset 0
 	mov	x9, x0
 	mov	x10, x1
 Lk_truth_block0:
 	; v1 = iconst.i64 1
-	movz	x11, #0x1
 	; v2 = iconst.i64 0
-	movz	x12, #0x0
 	; v3 = select v0, v1, v2
 	orr	x16, x9, x10
 	cmp	x16, #0
-	csel	x11, x11, x12, ne
+	cset	x11, ne
 	; brif v0, block1, block2
 	orr	x16, x9, x10
 	cmp	x16, #0

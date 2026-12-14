@@ -160,7 +160,6 @@ Lmain_begin:
 	.cfi_offset x28, -96
 Lmain_block0:
 	; v0 = iconst.i32 0
-	movz	w19, #0x0
 	; v1 = iconst.i64 1
 	movz	x20, #0x1
 	; v2 = iconst.i64 2
@@ -191,10 +190,9 @@ Lmain_block0:
 	; v10 = iconst.i64 204
 	; v11 = icmp.ne v9, v10
 	; v12 = iconst.i32 1
-	movz	w9, #0x1
 	; v13 = select v11, v12, v0
 	cmp	x28, #204
-	csel	w19, w9, w19, ne
+	cset	w19, ne
 	; v14 = call @weigh(v8, v7, v6, v5, v4, v3, v2, v1)
 	mov	x0, x27
 	mov	x1, x26

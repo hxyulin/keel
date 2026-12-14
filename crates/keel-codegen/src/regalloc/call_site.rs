@@ -150,13 +150,14 @@ pub(crate) fn allocate(
             }
             let scratch = bank
                 && (wide
-                    || matches!(
-                        data,
-                        InstData::AtomicLoad { .. }
-                            | InstData::AtomicStore { .. }
-                            | InstData::AtomicRmw { .. }
-                            | InstData::AtomicCas { .. }
-                    ));
+                    || (!input.selection.inline_atomics
+                        && matches!(
+                            data,
+                            InstData::AtomicLoad { .. }
+                                | InstData::AtomicStore { .. }
+                                | InstData::AtomicRmw { .. }
+                                | InstData::AtomicCas { .. }
+                        )));
             let is_call = (input.is_call)(data);
             if !is_call
                 && !scratch

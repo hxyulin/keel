@@ -26,7 +26,6 @@ Lmain_begin:
 	.cfi_offset x26, -80
 Lmain_block0:
 	; v0 = iconst.i32 0
-	movz	w19, #0x0
 	; v1 = stack_addr ss0
 	add	x20, sp, #0
 	; v2 = stack_addr ss1
@@ -60,10 +59,9 @@ Lmain_block0:
 	movk	x10, #0x101, lsl #48
 	; v10 = icmp.ne v8, v9
 	; v11 = iconst.i32 1
-	movz	w11, #0x1
 	; v12 = select v10, v11, v0
 	cmp	x9, x10
-	csel	w9, w11, w19, ne
+	cset	w9, ne
 	; v13 = load.i64 v4
 	ldr	x10, [x23]
 	; v14 = iconst.i64 506381209866536711

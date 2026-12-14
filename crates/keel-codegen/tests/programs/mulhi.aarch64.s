@@ -13,7 +13,6 @@ Lmain_begin:
 	.cfi_offset x29, -16
 Lmain_block0:
 	; v0 = iconst.i32 0
-	movz	w9, #0x0
 	; v1 = iconst.i64 -6502179613573254144
 	movz	x10, #0xf400
 	movk	x10, #0x6b2d, lsl #16
@@ -34,11 +33,10 @@ Lmain_block0:
 	; v6 = iconst.i8 0
 	; v7 = icmp.ne v5, v6
 	; v8 = iconst.i32 1
-	movz	w11, #0x1
 	; v9 = select v7, v8, v0
 	uxtb	w16, w10
 	cmp	w16, #0
-	csel	w9, w11, w9, ne
+	cset	w9, ne
 	; v10 = iconst.i64 -6502179613573254144
 	movz	x10, #0xf400
 	movk	x10, #0x6b2d, lsl #16

@@ -241,7 +241,7 @@ impl LocalCopies<'_> {
                 }
                 if self.is_call(inst) {
                     registers.clobbers.push((position(at, Step::Clobber), true));
-                } else if wide || atomic(func.inst_data(inst)) {
+                } else if wide || self.scratch_atomic(inst) {
                     registers
                         .clobbers
                         .push((position(at, Step::Clobber), false));
@@ -271,6 +271,11 @@ impl LocalCopies<'_> {
 
     fn is_call(&self, inst: Inst) -> bool {
         (self.input.is_call)(self.input.func.inst_data(inst))
+    }
+
+    /// Whether `inst` is an atomic access that works in x0-x7.
+    fn scratch_atomic(&self, inst: Inst) -> bool {
+        !self.input.selection.inline_atomics && atomic(self.input.func.inst_data(inst))
     }
 
     /// Gives `value` a register that saves a copy, if one is free.
@@ -339,7 +344,7 @@ impl LocalCopies<'_> {
             }
         );
         let wide = |value: &Value| func.value_type(*value) == Type::I128;
-        let mut opaque = atomic(data)
+        let mut opaque = self.scratch_atomic(inst)
             || (self.is_call(inst) && !plain_call(data) && !copies)
             || func.inst_results(inst).iter().any(wide);
         self.input

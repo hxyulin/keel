@@ -32,7 +32,7 @@ Lnull_probe_block0:
 	cset	w19, lt
 	; v6 = select v5, v4, v2
 	tst	w19, #255
-	csel	x20, x22, x21, ne
+	csel	x20, x21, xzr, eq
 	; v7 = call @null_observe(v4, v6, v4, v4, v4, v4, v4, v4, v4, v4)
 	str	x22, [sp, #0]
 	str	x22, [sp, #8]
@@ -48,10 +48,10 @@ Lnull_probe_block0:
 	mov	x9, x0
 	; v14 = select v5, v4, v6
 	tst	w19, #255
-	csel	x10, x22, x20, ne
+	csel	x10, x20, xzr, eq
 	; v15 = select v5, v6, v4
 	tst	w19, #255
-	csel	x11, x20, x22, ne
+	csel	x11, x20, xzr, ne
 	; v10 = ptrtoint.i64 v14
 	; v11 = ptrtoint.i64 v15
 	; v12 = iadd v10, v11

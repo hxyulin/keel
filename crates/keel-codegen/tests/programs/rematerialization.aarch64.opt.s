@@ -41,7 +41,7 @@ Lremat_probe_block0:
 	bl	_clobber
 	; v8 = select v0, v2, v1
 	cmp	x19, #0
-	csel	x26, x21, x20, ne
+	csel	x26, x20, xzr, eq
 	; v9 = call @remat_sum(v8, v3, v4, v5, v6, v2, v3, v4, v5, v6)
 	str	x24, [sp, #0]
 	str	x25, [sp, #8]

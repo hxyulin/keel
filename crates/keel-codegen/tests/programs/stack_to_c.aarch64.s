@@ -78,12 +78,10 @@ Lmain_block3:
 	; v23 = iconst.i64 285
 	; v24 = icmp.ne v4, v23
 	; v25 = iconst.i32 1
-	movz	w9, #0x1
 	; v26 = iconst.i32 0
-	movz	w10, #0x0
 	; v27 = select v24, v25, v26
 	cmp	x20, #285
-	csel	w9, w9, w10, ne
+	cset	w9, ne
 	; return v27
 	mov	x0, x9
 	ldp	x20, x19, [x29, #-16]

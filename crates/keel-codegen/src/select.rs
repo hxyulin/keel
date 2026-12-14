@@ -239,6 +239,9 @@ pub struct Selection {
     // Operand occurrences removed by fold_operands, so later target folding
     // (including addresses known only after allocation) does not remove them twice.
     allocation_folds: HashMap<Inst, Vec<Value>>,
+    /// Roots whose allocation operands are exactly the registers that their
+    /// cover reads, indexed by instruction.
+    exact_operands: Vec<bool>,
     /// Copy and scalar ABI register affinities, never constraints.
     pub hints: Hints,
     /// Keep heavily used values and coalesce spill homes on dense dispatch edges.
@@ -249,6 +252,9 @@ pub struct Selection {
     pub(crate) compact_spill_repair: bool,
     /// Extra caller-saved registers available only to call-free spill segments.
     pub(crate) segment_gprs: u64,
+    /// An atomic access of one register is one instruction, which writes
+    /// only its result and lowering scratch registers.
+    pub(crate) inline_atomics: bool,
     /// Scratch writes of sequences whose register effects are not audited.
     pub(crate) default_gpr_effect: u16,
     gpr_effects: Vec<Option<u16>>,
@@ -894,7 +900,7 @@ impl Selection {
                 let mut args = self.operands(func, other);
                 args.retain(|&v| v != cond);
                 self.claim(cover, other);
-                self.set_operands(other, args);
+                self.set_remaining_operands(other, args);
                 self.select_flags.insert(other);
             }
         }
@@ -977,7 +983,7 @@ impl Selection {
         }
         args.extend(leaves);
         self.claim(cover, consumer);
-        self.set_operands(consumer, args);
+        self.set_remaining_operands(consumer, args);
         self.cover(compare);
         true
     }
@@ -1012,7 +1018,7 @@ impl Selection {
                 };
                 args.remove(i);
                 self.claim(Cover::CompareBranch, branch);
-                self.set_operands(branch, args);
+                self.set_remaining_operands(branch, args);
                 self.omitted_defs.insert(flag);
                 fused.insert(flag);
             }
@@ -1078,11 +1084,35 @@ impl Selection {
         self.allocation_folds.remove(&inst);
     }
 
+    /// Changes the operands that `inst` has left after
+    /// [`Self::fold_operands`], when a cover adds registers to them or takes
+    /// some away. The folds already applied stay on record. Each took its
+    /// operand out of the list, so a later scan must not apply it again to
+    /// another operand that reads the same value.
+    fn set_remaining_operands(&mut self, inst: Inst, operands: Vec<Value>) {
+        self.allocation_operands.insert(inst, operands);
+    }
+
+    /// Override allocation operands with the registers that a cover reads
+    /// in place of the instruction's own lowering. No fold of that lowering
+    /// applies to them, even one of a value that the cover reads.
+    pub(crate) fn set_exact_operands(&mut self, inst: Inst, operands: Vec<Value>) {
+        self.set_operands(inst, operands);
+        if self.exact_operands.len() <= inst.index() {
+            self.exact_operands.resize(inst.index() + 1, false);
+        }
+        self.exact_operands[inst.index()] = true;
+    }
+
     pub(crate) fn clear_operand_override(&mut self, inst: Inst) {
         self.allocation_operands.remove(&inst);
     }
 
     pub(crate) fn remaining_folds(&self, func: &Function, inst: Inst, folds: &mut Vec<Value>) {
+        if self.exact_operands.get(inst.index()) == Some(&true) {
+            folds.clear();
+            return;
+        }
         for value in folds.iter_mut() {
             *value = func.resolve(*value);
         }

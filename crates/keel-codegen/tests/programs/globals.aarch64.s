@@ -25,7 +25,6 @@ Lmain_begin:
 	.cfi_offset x26, -80
 Lmain_block0:
 	; v0 = iconst.i32 0
-	movz	w19, #0x0
 	; v1 = symbol_addr @greeting
 	adrp	x20, _greeting@PAGE
 	add	x20, x20, _greeting@PAGEOFF
@@ -69,7 +68,7 @@ Lmain_block0:
 	movz	w10, #0x3
 	; v16 = select v14, v15, v0
 	cmp	x9, #42
-	csel	w19, w10, w19, ne
+	csel	w19, w10, wzr, ne
 	; v17 = symbol_addr @ops
 	adrp	x21, _ops@PAGE
 	add	x21, x21, _ops@PAGEOFF

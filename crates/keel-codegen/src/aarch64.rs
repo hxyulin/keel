@@ -124,6 +124,7 @@ mod aggregate_inputs;
 mod aggregate_outputs;
 mod compare_chain;
 mod compare_neon;
+mod constant_copies;
 mod constant_plan;
 mod direct;
 mod dispatch_tail;
@@ -813,14 +814,94 @@ fn folded_imm(func: &Function, data: &InstData, size_comparisons: bool) -> Optio
     }
 }
 
+/// An integer select with an arm of 0, 1 or -1, which `csel`, `csinc` and
+/// `csinv` read from the zero register.
+struct ConstantSelect {
+    op: &'static str,
+    /// The arm that stays in a register. Without one both arms are constants.
+    kept: Option<Value>,
+    /// The instruction takes the kept arm when the select's condition fails.
+    inverted: bool,
+    folded: [Option<Value>; 2],
+}
+
+fn constant_select(func: &Function, data: &InstData) -> Option<ConstantSelect> {
+    let InstData::Select { args } = *data else {
+        return None;
+    };
+    let [a, b] = [args[1], args[2]].map(|v| func.resolve(v));
+    if !matches!(
+        func.value_type(a),
+        Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::Ptr
+    ) {
+        return None;
+    }
+    let op = |v| match iconst(func, v)? {
+        0 => Some("csel"),
+        1 => Some("csinc"),
+        -1 => Some("csinv"),
+        _ => None,
+    };
+    let zero = |v| iconst(func, v) == Some(0);
+    match (op(a), op(b)) {
+        (Some(op), _) if zero(b) => Some(ConstantSelect {
+            op,
+            kept: None,
+            inverted: true,
+            folded: [Some(a), Some(b)],
+        }),
+        (_, Some(op)) => {
+            let kept = (!zero(a)).then_some(a);
+            Some(ConstantSelect {
+                op,
+                kept,
+                inverted: false,
+                folded: [kept.is_none().then_some(a), Some(b)],
+            })
+        }
+        (Some(op), None) => Some(ConstantSelect {
+            op,
+            kept: Some(b),
+            inverted: true,
+            folded: [Some(a), None],
+        }),
+        (None, None) => None,
+    }
+}
+
+/// The constant operand of an atomic update of one register, and its value.
+/// The LSE lowering builds what the instruction takes, negated or
+/// complemented for a subtraction or an and, in a scratch register.
+fn atomic_constant(func: &Function, data: &InstData) -> Option<(Value, i64)> {
+    let InstData::AtomicRmw { args, .. } = *data else {
+        return None;
+    };
+    let operand = func.resolve(args[1]);
+    iconst(func, operand).map(|k| (operand, k))
+}
+
+/// The constants `data` uses without a register for them, besides a
+/// [`folded_imm`]: the arms of a [`constant_select`] and, without the Linux
+/// exclusive-pair sequences, an [`atomic_constant`].
+fn folded_constants(func: &Function, data: &InstData, linux: bool) -> impl Iterator<Item = Value> {
+    let arms = constant_select(func, data).map_or([None; 2], |select| select.folded);
+    let atomic = (!linux)
+        .then(|| atomic_constant(func, data))
+        .flatten()
+        .map(|(v, _)| v);
+    arms.into_iter().flatten().chain(atomic)
+}
+
 /// Appends the operands of `data` folded into it: a stack address
-/// [`folded_offset`] addresses directly, and a [`folded_imm`].
+/// [`folded_offset`] addresses directly, a [`folded_imm`] and the
+/// [`folded_constants`].
 fn folds(
     func: &Function,
     offsets: &crate::stack_frame::SlotOffsets,
     data: &InstData,
     out: &mut Vec<Value>,
     size_comparisons: bool,
+    linux: bool,
 ) {
     let addr = match *data {
         InstData::Load { ty, addr, .. } => Some((addr, ty)),
@@ -831,6 +912,7 @@ fn folds(
     .map(|(addr, _)| addr);
     out.extend(addr);
     out.extend(folded_imm(func, data, size_comparisons).map(|(v, _)| v));
+    out.extend(folded_constants(func, data, linux));
     out.extend(fold::null_input(func, data));
     out.extend(folded_divisor(func, data));
     out.extend(lowering::wide_shift_count(func, data).map(|(v, _)| v));
@@ -1195,6 +1277,7 @@ impl<'a> FunctionCompiler<'a> {
             leaf_summaries,
             inline_copies,
             size_preset,
+            linux,
         );
         if !linux && reusable_arguments && !facts.calls.is_empty() {
             covers.selection.segment_gprs = 0xff;
@@ -1211,9 +1294,13 @@ impl<'a> FunctionCompiler<'a> {
         }
         crate::backend_profile::count_covers(&covers.selection);
         let bank = extended_bank.then(|| pipeline.allocator.call_site_base().unwrap());
-        let argument_locs = ((size_preset || request.emission.pressure_schedule)
-            && reusable_arguments)
-            .then_some((&param_locs[..], &calls.call_layouts));
+        let dense = size_preset || request.emission.pressure_schedule;
+        let copies = plan::Copies {
+            call_layouts: &calls.call_layouts,
+            param_locs: (dense && reusable_arguments).then_some(&param_locs[..]),
+            constants: dense && !func.attrs.optnone,
+            linux,
+        };
         let mut alloc = plan::allocate(
             func,
             &pools,
@@ -1221,7 +1308,7 @@ impl<'a> FunctionCompiler<'a> {
             pipeline,
             bank,
             inline_copies,
-            argument_locs,
+            copies,
         )
         .map_err(err)?;
         let mut spills = plan::SpillArea::plan(func, &alloc, calls.spill_base);
@@ -1252,7 +1339,7 @@ impl<'a> FunctionCompiler<'a> {
                     pipeline,
                     bank,
                     inline_copies,
-                    argument_locs,
+                    copies,
                 )
                 .map_err(err)?;
                 spills = plan::SpillArea::plan(func, &alloc, calls.spill_base);
@@ -1338,7 +1425,7 @@ impl<'a> FunctionCompiler<'a> {
             {
                 backend_scope!(FoldValues);
                 fold::folded_values(func, &selection, facts.fold_candidates, |data, out| {
-                    folds(func, &stack_slot_offsets, data, out, size_optimized);
+                    folds(func, &stack_slot_offsets, data, out, size_optimized, linux);
                     if inline_copies {
                         out.extend(intrinsic::inline_copy(func, data).map(|(length, _)| length));
                     }

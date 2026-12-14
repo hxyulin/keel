@@ -4,7 +4,7 @@
 	.p2align	2
 _main:
 Lmain_begin:
-	; regalloc: v0=x19 v1=x20 v2=x9 v3=x9 v4=x9 v5=x9 v6=x9 v7=x9 v8=x9 v9=x10 v10=x20 v11=x10 v12=x9 v15=x10 v16=x19 v17=x21 v18=x22 v20=x9 v21=x23 v22=x24 v23=x9 v24=x25 v26=x10 v27=x19 v28=x9 v29=x9 v32=x10 v33=x9 v34=x10 v35=x11 v37=x12 v38=x19 v39=x9 v41=x10 v42=x19 v43=x9 v44=x10 v45=x9 v47=x10 v48=x19 v49=x23 v50=x24 v51=x9 v53=x10 v54=x19 v55=x9 v56=x10 v57=x9 v59=x10 v60=x9 v61=x10 v63=x10 v64=x11 v65=x12 v69=x10 v70=x19 v71=x9 v74=x10 v75=x9 v76=x10 v79=x11 v82=x12 v83=x9 v87=x10 v90=x11 v91=x19 v92=x25 v93=x9 v94=x10 v95=x9 v97=x10 v98=x19 v99=x9 v100=x9 v102=x10 v103=x19 v104=x9 v105=x9 v108=x10 v109=x19 v110=x9 v113=x10 v114=x9
+	; regalloc: v1=x19 v2=x9 v3=x9 v4=x9 v5=x9 v6=x9 v7=x9 v8=x9 v9=x10 v10=x19 v11=x10 v12=x9 v15=x10 v16=x20 v17=x21 v18=x22 v20=x9 v21=x23 v22=x24 v23=x9 v24=x25 v26=x10 v27=x20 v28=x9 v29=x9 v32=x10 v33=x9 v34=x10 v35=x11 v37=x12 v38=x20 v39=x9 v41=x10 v42=x20 v43=x9 v44=x10 v45=x9 v47=x10 v48=x20 v49=x23 v50=x24 v51=x9 v53=x10 v54=x20 v55=x9 v56=x10 v57=x9 v59=x10 v60=x9 v61=x10 v63=x10 v64=x11 v65=x12 v69=x10 v70=x20 v71=x9 v74=x10 v75=x9 v76=x10 v79=x11 v82=x12 v83=x9 v87=x10 v90=x11 v91=x20 v92=x25 v93=x9 v94=x10 v95=x9 v97=x10 v98=x20 v99=x9 v100=x9 v102=x10 v103=x19 v104=x9 v105=x9 v108=x10 v109=x19 v110=x9 v113=x10 v114=x9
 	.cfi_startproc
 	stp	x29, x30, [sp, #-16]!
 	mov	x29, sp
@@ -25,12 +25,11 @@ Lmain_begin:
 	.cfi_offset x26, -80
 Lmain_block0:
 	; v0 = iconst.i32 0
-	movz	w19, #0x0
 	; v1 = symbol_addr @greeting
-	adrp	x20, _greeting@PAGE
-	add	x20, x20, _greeting@PAGEOFF
+	adrp	x19, _greeting@PAGE
+	add	x19, x19, _greeting@PAGEOFF
 	; v2 = call @puts(v1)
-	mov	x0, x20
+	mov	x0, x19
 	bl	_puts
 	mov	x9, x0
 	; v3 = symbol_addr @tail
@@ -46,7 +45,7 @@ Lmain_block0:
 	adrp	x9, _puts@GOTPAGE
 	ldr	x9, [x9, _puts@GOTPAGEOFF]
 	; v7 = call_indirect v6(v1) : (ptr) -> i32 cc(c)
-	mov	x0, x20
+	mov	x0, x19
 	blr	x9
 	mov	x9, x0
 	; v8 = symbol_addr @counter
@@ -55,7 +54,7 @@ Lmain_block0:
 	; v9 = load.i64 v8
 	ldr	x10, [x9]
 	; v10 = iconst.i64 2
-	movz	x20, #0x2
+	movz	x19, #0x2
 	; v11 = iadd v9, v10
 	add	x10, x10, #2
 	; store v11, v8
@@ -69,7 +68,7 @@ Lmain_block0:
 	movz	w10, #0x3
 	; v16 = select v14, v15, v0
 	cmp	x9, #42
-	csel	w19, w10, w19, ne
+	csel	w20, w10, wzr, ne
 	; v17 = symbol_addr @ops
 	adrp	x21, _ops@PAGE
 	add	x21, x21, _ops@PAGEOFF
@@ -94,7 +93,7 @@ Lmain_block0:
 	movz	w10, #0x4
 	; v27 = select v25, v26, v16
 	cmp	x9, #7
-	csel	w19, w10, w19, ne
+	csel	w20, w10, w20, ne
 	; v28 = load.ptr v17
 	ldr	x9, [x21]
 	; v29 = call_indirect v28(v21, v22) : (i64, i64) -> i64 cc(c)
@@ -108,7 +107,7 @@ Lmain_block0:
 	movz	w10, #0x5
 	; v33 = select v31, v32, v27
 	cmp	x9, #13
-	csel	w9, w10, w19, ne
+	csel	w9, w10, w20, ne
 	; v34 = symbol_addr @c_counter
 	adrp	x10, _c_counter@GOTPAGE
 	ldr	x10, [x10, _c_counter@GOTPAGEOFF]
@@ -119,7 +118,7 @@ Lmain_block0:
 	movz	w12, #0x6
 	; v38 = select v36, v37, v33
 	cmp	x11, #7
-	csel	w19, w12, w9, ne
+	csel	w20, w12, w9, ne
 	; store v18, v34
 	str	x22, [x10]
 	; v39 = call @c_read_c_counter()
@@ -130,7 +129,7 @@ Lmain_block0:
 	movz	w10, #0x7
 	; v42 = select v40, v41, v38
 	cmp	x9, #8
-	csel	w19, w10, w19, ne
+	csel	w20, w10, w20, ne
 	; v43 = symbol_addr @c_double
 	adrp	x9, _c_double@GOTPAGE
 	ldr	x9, [x9, _c_double@GOTPAGEOFF]
@@ -145,7 +144,7 @@ Lmain_block0:
 	movz	w10, #0x8
 	; v48 = select v46, v47, v42
 	cmp	x9, #42
-	csel	w19, w10, w19, ne
+	csel	w20, w10, w20, ne
 	; v49 = symbol_addr @add
 	adrp	x23, _add@PAGE
 	add	x23, x23, _add@PAGEOFF
@@ -154,7 +153,7 @@ Lmain_block0:
 	; v51 = call @c_apply(v49, v50, v10)
 	mov	x0, x23
 	mov	x1, x24
-	mov	x2, x20
+	mov	x2, x19
 	bl	_c_apply
 	mov	x9, x0
 	; v52 = icmp.ne v51, v13
@@ -162,7 +161,7 @@ Lmain_block0:
 	movz	w10, #0x9
 	; v54 = select v52, v53, v48
 	cmp	x9, #42
-	csel	w19, w10, w19, ne
+	csel	w20, w10, w20, ne
 	; v55 = call @c_get_mul()
 	bl	_c_get_mul
 	mov	x9, x0
@@ -178,7 +177,7 @@ Lmain_block0:
 	movz	w10, #0xa
 	; v60 = select v58, v59, v54
 	cmp	x9, #42
-	csel	w9, w10, w19, ne
+	csel	w9, w10, w20, ne
 	; v61 = symbol_addr @scratch
 	adrp	x10, _scratch@PAGE
 	add	x10, x10, _scratch@PAGEOFF
@@ -195,7 +194,7 @@ Lmain_block0:
 	movz	w10, #0xb
 	; v70 = select v64, v69, v60
 	cmp	x11, #0
-	csel	w19, w10, w9, ne
+	csel	w20, w10, w9, ne
 	; v71 = call @c_check_mixed()
 	bl	_c_check_mixed
 	mov	x9, x0
@@ -205,7 +204,7 @@ Lmain_block0:
 	movz	w10, #0xc
 	; v75 = select v73, v74, v70
 	cmp	w9, #1
-	csel	w9, w10, w19, ne
+	csel	w9, w10, w20, ne
 	; v76 = symbol_addr @mixed
 	adrp	x10, _mixed@PAGE
 	add	x10, x10, _mixed@PAGEOFF
@@ -231,7 +230,7 @@ Lmain_block0:
 	movz	w11, #0xe
 	; v91 = select v89, v90, v83
 	cmn	x10, #2
-	csel	w19, w11, w9, ne
+	csel	w20, w11, w9, ne
 	; v92 = symbol_addr @fp
 	adrp	x25, _fp@PAGE
 	add	x25, x25, _fp@PAGEOFF
@@ -249,14 +248,14 @@ Lmain_block0:
 	movz	w10, #0xf
 	; v98 = select v96, v97, v91
 	cmp	x9, #42
-	csel	w19, w10, w19, ne
+	csel	w20, w10, w20, ne
 	; store v49, v92
 	str	x23, [x25]
 	; v99 = load.ptr v92
 	ldr	x9, [x25]
 	; v100 = call_indirect v99(v50, v10) : (i64, i64) -> i64 cc(c)
 	mov	x0, x24
-	mov	x1, x20
+	mov	x1, x19
 	blr	x9
 	mov	x9, x0
 	; v101 = icmp.ne v100, v13
@@ -264,7 +263,7 @@ Lmain_block0:
 	movz	w10, #0x10
 	; v103 = select v101, v102, v98
 	cmp	x9, #42
-	csel	w19, w10, w19, ne
+	csel	w19, w10, w20, ne
 	; v104 = symbol_addr @bump
 	adrp	x9, _bump@PAGE
 	add	x9, x9, _bump@PAGEOFF

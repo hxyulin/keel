@@ -1189,13 +1189,11 @@ Lk_truth_begin:
 	mov	x10, x1
 Lk_truth_block0:
 	; v1 = iconst.i64 1
-	movz	x11, #0x1
 	; v2 = iconst.i64 0
-	movz	x12, #0x0
 	; v3 = select v0, v1, v2
 	orr	x16, x9, x10
 	cmp	x16, #0
-	csel	x11, x11, x12, ne
+	cset	x11, ne
 	; brif v0, block1, block2
 	orr	x16, x9, x10
 	cmp	x16, #0
