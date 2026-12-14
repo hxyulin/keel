@@ -127,6 +127,22 @@ pub(super) fn body_eligibility_reason(
     None
 }
 
+/// Why an eligible `callee` cannot be copied at an invoke. There, each copied
+/// call that can unwind becomes an invoke of the site's landing pad, and the
+/// IR has no invoke through a pointer. A direct call to a `nounwind` callee
+/// stays a call. A tail call would leave the caller's frame before an
+/// exception from it could reach the pad.
+pub(super) fn invoke_site_reason(callee: &Function) -> Option<&'static str> {
+    use keel_ir::InstCloneClass;
+    callee
+        .layout_insts()
+        .find_map(|(_, i)| match callee.inst_data(i).clone_class() {
+            InstCloneClass::IndirectCall(_) => Some("callee_indirect_call_at_invoke"),
+            InstCloneClass::TailCall => Some("callee_tail_call"),
+            _ => None,
+        })
+}
+
 /// Whether a copy of `asm` in another function assembles and allocates as it
 /// does in its own. Every copy repeats the labels its template defines, so
 /// only numeric local labels and labels made unique with `%=` are allowed.

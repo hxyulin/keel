@@ -12,6 +12,8 @@ mod required_frame_observers;
 mod required_inline_discard;
 #[path = "inline/size_cost.rs"]
 mod size_cost;
+#[path = "inline/unwind.rs"]
+mod unwind;
 #[path = "inline/weak_odr.rs"]
 mod weak_odr;
 

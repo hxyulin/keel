@@ -176,7 +176,8 @@ fn signature_and_caller_restrictions_are_site_decisions() {
     for (restriction, expected) in [
         (0, "abi_signature_mismatch"),
         (1, "returns_twice_caller"),
-        (2, "caller_personality"),
+        // A personality alone does not restrict the caller.
+        (2, "inlined"),
         (3, "unsupported_call_instruction"),
     ] {
         let mut module = keel_ir::parse(&source).unwrap();

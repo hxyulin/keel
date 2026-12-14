@@ -601,3 +601,39 @@ fn inline_limits_replace_the_default_callee_and_caller_sizes() {
         2
     );
 }
+
+#[test]
+fn an_invoke_site_is_charged_for_the_jump_its_continuation_adds() {
+    let invoker = |name: &str, callee: &str| {
+        format!(
+            "func @{name}() personality @personality {{
+block0:
+ invoke @{callee}(), block1, block2
+block1:
+ return
+block2:
+ v0, v1 = landingpad cleanup
+ trap
+}}
+"
+        )
+    };
+    let source = saturated()
+        + "decl @personality()\n"
+        + &leaf("fits", 47, "local", true)
+        + &leaf("over", 48, "local", true)
+        + &invoker("invokes_fits", "fits")
+        + &invoker("invokes_over", "over")
+        + &caller("calls_over", "over", 1);
+    let (_, sites) = run(&source, PASS);
+    let of = |caller: &str| {
+        let site = sites.iter().rev().find(|s| s.caller == caller).unwrap();
+        (site.outcome, site.experimental_net_growth)
+    };
+    assert_eq!(of("invokes_fits"), ("cheap_reserve_inlined", Some(48)));
+    assert_eq!(of("calls_over"), ("cheap_reserve_inlined", Some(48)));
+    assert_eq!(
+        of("invokes_over"),
+        ("module_instruction_growth_budget", None)
+    );
+}

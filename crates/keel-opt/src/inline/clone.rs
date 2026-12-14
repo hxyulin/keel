@@ -147,9 +147,6 @@ pub(super) fn inline_call_before(
     rest: &[Inst],
 ) {
     caller.attrs.preserve_memory_faults |= callee.attrs.preserve_memory_faults;
-    let InstData::Call { args, .. } = caller.inst_data(call).clone() else {
-        unreachable!()
-    };
     let origin = caller.inst_loc(call);
     let call_block = caller.inst_block(call);
     let continuation = caller.create_block();
@@ -158,10 +155,26 @@ pub(super) fn inline_call_before(
         let new = caller.append_block_param(continuation, caller.value_type(old));
         caller.replace_all_uses(old, new);
     }
-    let position = caller.inst_index(call);
-    caller.move_insts_to_end(call_block, position + 1, continuation);
-    caller.attach_insts(continuation, rest);
-    let mut args = args;
+    // At an invoke, `unwind` is the site's landing pad. The invoke ends its
+    // block, so the continuation only jumps to the normal destination, which
+    // takes the results as it did before: the continuation is its only way
+    // in from the site.
+    let (mut args, unwind) = match caller.inst_data(call).clone() {
+        InstData::Call { args, .. } => {
+            let position = caller.inst_index(call);
+            caller.move_insts_to_end(call_block, position + 1, continuation);
+            caller.attach_insts(continuation, rest);
+            (args, None)
+        }
+        InstData::Invoke { args, dests, .. } => {
+            assert!(rest.is_empty(), "an invoke ends its block");
+            let [normal, unwind] = *dests;
+            let jump = caller.append_inst(continuation, InstData::Jump { dest: normal });
+            caller.set_inst_loc(jump, origin);
+            (args, Some(unwind))
+        }
+        _ => unreachable!("only direct calls and invokes are inlined"),
+    };
     args.iter_mut().for_each(|v| *v = caller.resolve(*v));
     // Each new slot lives from just before its first write until control
     // returns to the continuation. A path that never returns needs no end.
@@ -254,10 +267,13 @@ pub(super) fn inline_call_before(
             values.insert(v, caller.append_block_param(new, callee.value_type(v)));
         }
     }
+    // The caller block that ends each callee block, when an invoke split it.
+    let mut split_ends = Vec::new();
     for &block in dom.rpo() {
-        let dest = blocks[&block];
+        let mut dest = blocks[&block];
         for &old in callee.block_insts(block) {
             let mut inst = callee.inst_data(old).clone();
+            let mut split = None;
             inst.for_each_operand_mut(|v| *v = values[&callee.resolve(*v)]);
             for edge in inst.branch_dests_mut() {
                 edge.block = blocks[&edge.block];
@@ -272,7 +288,30 @@ pub(super) fn inline_call_before(
                         Symbol::Data(r) => Symbol::Data(data[r.index()]),
                     }
                 }
-                InstData::Call { func, .. } => *func = refs[func.index()],
+                InstData::Call { func, args } => {
+                    let unwinds = !callee.callee(*func).attrs.nounwind;
+                    *func = refs[func.index()];
+                    // An exception that left the callee through this call
+                    // reached the site's landing pad. The copy has no frame
+                    // of its own, so the call itself names the pad. The rest
+                    // of the callee block continues in a block that only
+                    // this invoke enters, where its results are defined.
+                    if let Some(unwind) = unwind.as_ref().filter(|_| unwinds) {
+                        let next = caller.create_block();
+                        inst = InstData::Invoke {
+                            func: *func,
+                            args: std::mem::take(args),
+                            dests: Box::new([
+                                BlockCall {
+                                    block: next,
+                                    args: Vec::new(),
+                                },
+                                unwind.clone(),
+                            ]),
+                        };
+                        split = Some(next);
+                    }
+                }
                 InstData::CallIndirect { sig, .. } => *sig = sigs[sig.index()],
                 InstData::Return { args } => {
                     inst = InstData::Jump {
@@ -300,6 +339,12 @@ pub(super) fn inline_call_before(
                 })
                 .or(origin);
             caller.set_inst_loc(new, loc);
+            if let Some(next) = split {
+                dest = next;
+            }
+        }
+        if dest != blocks[&block] {
+            split_ends.push((block, dest));
         }
     }
     for var in &callee.debug_values {
@@ -379,6 +424,10 @@ pub(super) fn inline_call_before(
         counts.edges.resize_with(caller.num_blocks(), Vec::new);
         counts.edges[continuation.index()] =
             std::mem::replace(&mut counts.edges[call_block.index()], vec![site]);
+        if unwind.is_some() {
+            // Only the normal edge of the invoke leaves the continuation.
+            counts.edges[continuation.index()].truncate(1);
+        }
         let mut returns = 0u64;
         for &old in dom.rpo() {
             let new = blocks[&old].index();
@@ -400,6 +449,21 @@ pub(super) fn inline_call_before(
             }
         }
         counts.blocks[continuation.index()] = returns.min(site);
+        // A callee block that invokes split: every part runs as often as the
+        // block did, no count says how often a call unwound, and the last
+        // part keeps the block's own edges.
+        for &(old, end) in &split_ends {
+            let mut part = blocks[&old];
+            let count = counts.blocks[part.index()];
+            let edges = std::mem::take(&mut counts.edges[part.index()]);
+            while part != end {
+                counts.edges[part.index()] = vec![count, 0];
+                let term = *caller.block_insts(part).last().expect("a terminator");
+                part = caller.inst_data(term).branch_dests()[0].block;
+                counts.blocks[part.index()] = count;
+            }
+            counts.edges[end.index()] = edges;
+        }
         caller.profile = Some(counts);
     }
 }
@@ -510,6 +574,66 @@ block0(v0: i8):
         assert_eq!(profile.edges[0], [30]);
         assert_eq!(profile.edges[2], [21, 9]);
         assert_eq!(callee.profile.as_ref().unwrap().blocks, [100, 70, 30]);
+    }
+    #[test]
+    fn inline_at_an_invoke_keeps_one_count_per_block_and_edge() {
+        let mut module = keel_ir::parse(
+            "decl @personality()
+decl @may(i64) -> i64
+func @callee(i8, i64) -> i64 {
+block0(v0: i8, v1: i64):
+    v2 = call @may(v1)
+    v3 = call @may(v2)
+    brif v0, block1, block2
+block1:
+    return v3
+block2:
+    return v2
+}
+func @caller(i8, i64) -> i64 personality @personality {
+block0(v0: i8, v1: i64):
+    v2 = invoke @callee(v0, v1), block1, block2
+block1:
+    return v2
+block2:
+    v3, v4 = landingpad cleanup
+    trap
+}",
+        )
+        .unwrap();
+        let (caller, callee) = two_functions(&mut module.functions, 1, 0);
+        let call = caller.block_insts(caller.entry_block().unwrap())[0];
+        caller.profile = Some(Box::new(keel_ir::function::FunctionProfile {
+            blocks: vec![30, 29, 1],
+            edges: vec![vec![29, 1], vec![], vec![]],
+        }));
+        let mut callee = callee.clone();
+        callee.profile = Some(Box::new(keel_ir::function::FunctionProfile {
+            blocks: vec![100, 70, 30],
+            edges: vec![vec![70, 30], vec![], vec![]],
+        }));
+        inline_call(caller, call, &callee);
+        let caller = &module.functions[1];
+        keel_ir::verify(caller).unwrap();
+        let profile = caller.profile.as_ref().unwrap();
+        assert_eq!(profile.blocks.len(), caller.num_blocks());
+        for block in caller.blocks() {
+            let term = *caller.block_insts(block).last().unwrap();
+            assert_eq!(
+                profile.edges[block.index()].len(),
+                caller.inst_data(term).branch_dests().len(),
+                "{block}"
+            );
+        }
+        // The site, the normal destination, the pad, the continuation, the
+        // callee's three blocks in reverse postorder, then the two blocks
+        // its invokes split off.
+        assert_eq!(profile.blocks, [30, 29, 1, 30, 30, 9, 21, 30, 30]);
+        assert_eq!(profile.edges[0], [30]);
+        assert_eq!(profile.edges[3], [29]);
+        assert_eq!(profile.edges[4], [30, 0]);
+        assert_eq!(profile.edges[7], [30, 0]);
+        assert_eq!(profile.edges[8], [21, 9]);
     }
     #[test]
     fn dense_and_sparse_clone_maps_preserve_values_across_dead_arenas() {

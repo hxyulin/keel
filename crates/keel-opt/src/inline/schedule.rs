@@ -8,7 +8,7 @@ use super::cost::{
     cheap_helper, code_insts, code_size, inline_cost, merged_callee_fits, profitability_reason,
     small_scc_wrapper, tiny_priority_leaf,
 };
-use super::eligibility::eligibility_reason;
+use super::eligibility::{eligibility_reason, invoke_site_reason};
 use super::guard;
 use super::{
     InlineBudget, InlineCost, InlinePolicy, InlineReport, InlineSkip, definition_indices,
@@ -301,6 +301,8 @@ pub(super) fn run_observed_policy_budgeted(
     // Templates retain their pass-entry bodies even when used as callers.
     // Only their immutable cost is cached; caller ledgers stay live below.
     let mut template_costs: Vec<Option<(usize, u64)>> = vec![None; module.functions.len()];
+    // Invoke sites are ordinary sites, so they only see frozen templates.
+    let mut invoke_reasons: Vec<Option<Option<&'static str>>> = vec![None; module.functions.len()];
     let mut report = InlineReport::default();
     if admit_noninterposable {
         // A body needs a priority cost only if some caller requests it.
@@ -539,16 +541,17 @@ pub(super) fn run_observed_policy_budgeted(
                     && wrapper_growth[index].0 + cost <= LARGE_WRAPPER_GROWTH
                     && wrapper_growth[index].1 + stack <= LARGE_WRAPPER_STACK
             });
-        let reason = if caller.sig.returns_twice || caller.personality.is_some() {
-            Some((
-                "unsupported caller",
-                if caller.sig.returns_twice {
-                    "returns_twice_caller"
-                } else {
-                    "caller_personality"
-                },
-            ))
-        } else if !matches!(caller.inst_data(call), InstData::Call { .. }) {
+        // A template has no exception handling of its own, so a copy at a
+        // plain call lets an exception pass through the caller's frame as it
+        // passed through the callee's. Only an invoke site constrains the
+        // body: see `invoke_site_reason`.
+        let invoked = matches!(caller.inst_data(call), InstData::Invoke { .. });
+        let reason = if caller.sig.returns_twice {
+            Some(("unsupported caller", "returns_twice_caller"))
+        } else if !matches!(
+            caller.inst_data(call),
+            InstData::Call { .. } | InstData::Invoke { .. }
+        ) {
             Some((
                 "unsupported call instruction",
                 "unsupported_call_instruction",
@@ -602,6 +605,11 @@ pub(super) fn run_observed_policy_budgeted(
                 Some(("target feature mismatch", "target_feature_mismatch"))
             } else if callee.name == caller.name {
                 Some(("recursive callee", "recursive_callee"))
+            } else if let Some(detail) = invoked
+                .then(|| *invoke_reasons[t].get_or_insert_with(|| invoke_site_reason(callee)))
+                .flatten()
+            {
+                Some(("unsupported callee at an invoke", detail))
             } else if merged
                 && !requested
                 && (large_dispatch_caller || caller.num_blocks() >= MERGED_LARGE_CALLER_BLOCKS)
@@ -619,15 +627,17 @@ pub(super) fn run_observed_policy_budgeted(
                 Some(("cold callee", "cold_callee"))
             } else if cost_policy == InlineCost::Size && !requested && !caller.attrs.flatten && {
                 let constant = match caller.inst_data(call) {
-                    InstData::Call { args, .. } => args.iter().any(|&argument| {
-                        match caller.value_def(caller.resolve(argument)) {
-                            keel_ir::ValueDef::Result(instruction, _) => matches!(
-                                caller.inst_data(instruction),
-                                InstData::Iconst { .. } | InstData::Fconst { .. }
-                            ),
-                            _ => false,
-                        }
-                    }),
+                    InstData::Call { args, .. } | InstData::Invoke { args, .. } => {
+                        args.iter().any(|&argument| {
+                            match caller.value_def(caller.resolve(argument)) {
+                                keel_ir::ValueDef::Result(instruction, _) => matches!(
+                                    caller.inst_data(instruction),
+                                    InstData::Iconst { .. } | InstData::Fconst { .. }
+                                ),
+                                _ => false,
+                            }
+                        })
+                    }
                     _ => false,
                 };
                 let removable = removable[t];
@@ -719,6 +729,9 @@ pub(super) fn run_observed_policy_budgeted(
             || *template_costs[callee_index].get_or_insert_with(|| inline_cost(callee)),
             |s| specialized.bodies[s].cost,
         );
+        // The continuation of an invoke site adds a jump to the normal
+        // destination. A copied call that becomes an invoke adds nothing.
+        let cost = cost + usize::from(invoked);
         if caller.attrs.conserve_stack && !requested && stack_cost != 0 {
             let stack_bytes = |function: &Function| {
                 function
@@ -734,8 +747,9 @@ pub(super) fn run_observed_policy_budgeted(
                 continue;
             }
         }
-        let InstData::Call { args, .. } = caller.inst_data(call) else {
-            unreachable!("only direct calls reach the budget check")
+        let (InstData::Call { args, .. } | InstData::Invoke { args, .. }) = caller.inst_data(call)
+        else {
+            unreachable!("only direct calls and invokes reach the budget check")
         };
         let site = SiteCost {
             insts: cost,

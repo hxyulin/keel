@@ -614,12 +614,24 @@ Inlining decisions do not count markers.
 
 ### Admission and budgets
 
-The ordinary `inline` pass expands only private, nonrecursive definitions and
-supported direct `call` sites. Public/interposable definitions, missing
+The ordinary `inline` pass expands only private, nonrecursive definitions at
+direct `call` and `invoke` sites. Public/interposable definitions, missing
 definitions, variadics,
-`returns_twice`, exception-handling bodies/callers, dynamic-frame intrinsics,
+`returns_twice`, exception-handling bodies, dynamic-frame intrinsics,
 tail-call sites, and other preexisting unsupported operations
 remain excluded. By-value parameters larger than 128 bytes remain unsupported.
+
+A caller may have a personality. At a `call` site the copy keeps its calls: an
+exception from one passes through the caller's frame as it passed through the
+callee's. At an `invoke` site each copied direct call becomes an invoke of the
+site's landing pad, unless its callee is `nounwind`, and the block continues in
+a new block that only this invoke enters. The continuation jumps to the site's
+normal destination and is charged as one instruction. A callee with an
+indirect call stays out of line at an invoke (`callee_indirect_call_at_invoke`),
+because no invoke goes through a pointer. Lifetimes of copied slots end at the
+continuation only, so a slot keeps its bytes on the unwind path. Required
+inlining of `alwaysinline` callees and the passes that specialize, guard or
+share regions still skip a caller with a personality.
 
 A callee with inline assembly follows the ordinary cost rules when every copy
 of the template assembles and allocates as it does in the callee. Each copy
