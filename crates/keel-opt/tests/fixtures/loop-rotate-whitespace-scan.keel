@@ -1,0 +1,73 @@
+; The whitespace scan of a Rust `split_whitespace` iterator after inlining,
+; reduced: the index of the first whitespace character of a UTF-8 string, or
+; its length. A byte below 128 is a character. Any other byte starts a
+; sequence that `@wide` decodes, so the call is in the loop but not on the
+; path of an ASCII character. Both back edges are conditional branches, and
+; the exit they share reads the index while they pass the next one.
+func @wide(ptr, i64, i64) -> (i32, i64) noinline {
+block0(v0: ptr, v1: i64, v2: i64):
+    v3 = ptradd v0, v2
+    v4 = load.i8 v3
+    v5 = uext.i32 v4
+    v6 = iconst.i32 31
+    v7 = and v5, v6
+    v8 = iconst.i32 6
+    v9 = shl v7, v8
+    v10 = iconst.i64 1
+    v11 = ptradd v3, v10
+    v12 = load.i8 v11
+    v13 = uext.i32 v12
+    v14 = iconst.i32 63
+    v15 = and v13, v14
+    v16 = or v9, v15
+    v17 = iconst.i64 2
+    return v16, v17
+}
+func @scan(ptr, i64) -> i64 {
+block0(v0: ptr, v1: i64):
+    v2 = iconst.i64 0
+    jump block1(v2)
+block1(v3: i64):
+    v4 = icmp.ugt v1, v3
+    brif v4, block2, block11
+block2:
+    v5 = ptradd v0, v3
+    v6 = load.i8 v5
+    v7 = iconst.i8 -128
+    v8 = icmp.ult v6, v7
+    brif v8, block4, block3
+block3:
+    v9, v10 = call @wide(v0, v1, v3)
+    jump block5(v9, v10)
+block4:
+    v11 = uext.i32 v6
+    v12 = iconst.i64 1
+    jump block5(v11, v12)
+block5(v13: i32, v14: i64):
+    v15 = iadd v14, v3
+    v16 = iconst.i32 128
+    v17 = icmp.ult v13, v16
+    brif v17, block8, block6
+block6:
+    v18 = iconst.i32 133
+    v19 = icmp.eq v13, v18
+    brif v19, block10, block7
+block7:
+    v20 = iconst.i32 160
+    v21 = icmp.eq v13, v20
+    brif v21, block10, block1(v15)
+block8:
+    v22 = iconst.i32 32
+    v23 = icmp.eq v13, v22
+    brif v23, block10, block9
+block9:
+    v24 = iconst.i32 9
+    v25 = isub v13, v24
+    v26 = iconst.i32 5
+    v27 = icmp.ult v25, v26
+    brif v27, block10, block1(v15)
+block10:
+    return v3
+block11:
+    return v1
+}

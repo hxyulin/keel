@@ -291,14 +291,7 @@ fn several_latches_meet_in_one_block_that_takes_the_test() {
 }
 
 #[test]
-fn latches_that_all_branch_or_carry_a_header_result_stay_apart() {
-    // Each back edge is already a conditional branch: a new latch would add
-    // the copied test without removing a jump.
-    let conditional = TWO_LATCHES.replace(
-        " jump block1(v6,v8)",
-        " v9 = icmp.ult v8,v0\n brif v9,block1(v6,v8),block3",
-    );
-    assert!(!rotates(&conditional));
+fn latches_that_carry_a_header_result_stay_apart() {
     // The body reads the header's sum. With one latch that loop rotates and
     // carries the sum; a merged latch would carry it through one more block.
     let carried = TWO_LATCHES
@@ -370,9 +363,213 @@ fn a_scan_with_many_exits_rotates_up_to_sixteen_body_blocks() {
             assert_eq!(support::execute(f, &[n]), n.min(10), "{tests} {n}");
         }
     }
-    // A call anywhere in the loop keeps it as it is, whatever its size.
+    // A call on every path through the body keeps the loop as it is,
+    // whatever its size.
     let call = scan(11, SCAN_HEADER, SCAN_STEP, " call @observe(v2)\n");
     assert!(!rotates(&call));
+}
+
+/// The index of the first whitespace character of `text` as `@scan` of the
+/// module finds it.
+fn first_space(m: &keel_ir::Module, text: &[u8]) -> u64 {
+    use keel_ir_interp::{Interpreter, Outcome, Val};
+    let mut interpreter = Interpreter::new(m);
+    // One byte past the end, so that a truncated sequence still reads memory.
+    let mut bytes = text.to_vec();
+    bytes.push(0);
+    let base = interpreter.memory_mut().alloc_bytes(&bytes, 1);
+    let args = [
+        Val::Ptr(base),
+        Val::int(keel_ir::Type::I64, text.len() as i128),
+    ];
+    match interpreter.call("scan", &args) {
+        Outcome::Return(values) => values[0].as_u128().unwrap() as u64,
+        other => panic!("@scan ended with {other:?}"),
+    }
+}
+
+const WHITESPACE_SCAN: &str = include_str!("fixtures/loop-rotate-whitespace-scan.keel");
+
+/// Runs `loop-rotate` on `@scan` of the whitespace scan, changed by `edit`,
+/// and returns the module if the pass changed it. Either way the scan must
+/// still find the same index.
+fn rotated_scan(edit: impl Fn(&str) -> String) -> Option<keel_ir::Module> {
+    let original = keel_ir::parse(&edit(WHITESPACE_SCAN)).unwrap();
+    keel_ir::verify_module(&original).unwrap();
+    let mut m = original.clone();
+    let pass = keel_opt::find_pass("loop-rotate").unwrap();
+    let scan = m.functions.iter().position(|f| f.name == "scan").unwrap();
+    let changed = pass.run(&mut m.functions[scan], &Default::default());
+    keel_ir::verify_module(&m).unwrap();
+    assert!(
+        !pass.run(&mut m.functions[scan], &Default::default()),
+        "{m}"
+    );
+    for text in [
+        "",
+        "word",
+        "two words",
+        "\tstart",
+        "caf\u{e9} au lait",
+        "\u{e9}\u{e9}\u{a0}x",
+        "a\u{85}",
+        "\u{e9}",
+    ] {
+        assert_eq!(
+            first_space(&m, text.as_bytes()),
+            first_space(&original, text.as_bytes()),
+            "{text:?} {m}"
+        );
+    }
+    changed.then_some(m)
+}
+
+#[test]
+fn a_scan_that_calls_on_a_rare_path_rotates_around_a_new_latch() {
+    let m = rotated_scan(str::to_owned).expect("the scan rotates");
+    assert_eq!(first_space(&m, b"two words"), 3);
+    assert_eq!(first_space(&m, "caf\u{e9} au lait".as_bytes()), 5);
+    assert_eq!(first_space(&m, "\u{e9}\u{e9}\u{a0}x".as_bytes()), 4);
+    let text = m.to_string();
+    // Both conditional back edges now reach the block that holds the copied
+    // test, and only the entry still jumps to the old header.
+    assert_eq!(text.matches("block1(").count(), 2, "{text}");
+    assert_eq!(text.matches("jump block1(").count(), 1, "{text}");
+    assert_eq!(text.matches("icmp.ugt").count(), 2, "{text}");
+    assert_eq!(text.matches("call @wide").count(), 1, "{text}");
+    // The next index is computed there too, after the exits that read the
+    // index, so it can take the register of the index.
+    let latch = text.rsplit_once("icmp.ugt").unwrap().0;
+    let sum = latch.rsplit_once("iadd").unwrap().1;
+    assert_eq!(sum.matches('\n').count(), 1, "{text}");
+    assert_eq!(text.matches("iadd").count(), 1, "{text}");
+    // The call alone does not decide: without it the latches still meet.
+    let quiet = |src: &str| {
+        src.replace(
+            "v9, v10 = call @wide(v0, v1, v3)",
+            "v9 = iconst.i32 200\n    v10 = iconst.i64 2",
+        )
+    };
+    assert!(rotated_scan(quiet).is_some());
+}
+
+#[test]
+fn a_call_on_every_path_of_an_iteration_prevents_rotation() {
+    // The ASCII arm calls too.
+    let both_arms = |src: &str| {
+        src.replace(
+            "    v11 = uext.i32 v6\n    v12 = iconst.i64 1",
+            "    v11, v12 = call @wide(v0, v1, v3)",
+        )
+    };
+    assert!(rotated_scan(both_arms).is_none());
+    // The call follows the join, so every character passes it.
+    let after_join = |src: &str| {
+        src.replace(
+            "    v15 = iadd v14, v3",
+            "    v28, v29 = call @wide(v0, v1, v3)\n    v15 = iadd v14, v3",
+        )
+    };
+    assert!(rotated_scan(after_join).is_none());
+    // A call that only the second back edge passes leaves the first path
+    // free of calls.
+    let one_latch = |src: &str| {
+        src.replace(
+            "    v20 = iconst.i32 160",
+            "    v28, v29 = call @wide(v0, v1, v3)\n    v20 = iconst.i32 160",
+        )
+    };
+    assert!(rotated_scan(one_latch).is_some());
+}
+
+#[test]
+fn back_edges_around_a_call_meet_only_when_they_pass_the_same_values() {
+    // The ASCII path ends in a jump that passes its own sum, so a new latch
+    // would need a parameter for the index.
+    let own_sum = |src: &str| {
+        src.replace(
+            "    brif v27, block10, block1(v15)\nblock10:",
+            "    brif v27, block10, block12\nblock12:\n    v28 = iconst.i64 1\n    \
+             v29 = iadd v3, v28\n    jump block1(v29)\nblock10:",
+        )
+    };
+    assert!(rotated_scan(own_sum).is_none());
+    // Without the call the index and both sums can use registers that the
+    // loop does not save, and the latch replaces the jump.
+    let quiet = |src: &str| {
+        own_sum(src).replace(
+            "v9, v10 = call @wide(v0, v1, v3)",
+            "v9 = iconst.i32 200\n    v10 = iconst.i64 2",
+        )
+    };
+    assert!(rotated_scan(quiet).is_some());
+}
+
+#[test]
+fn conditional_back_edges_meet_only_when_that_ends_a_move() {
+    let quiet = |src: &str| {
+        src.replace(
+            "v9, v10 = call @wide(v0, v1, v3)",
+            "v9 = iconst.i32 200\n    v10 = iconst.i64 2",
+        )
+    };
+    // The shared exit no longer reads the index, so the next index can take
+    // its register and each back edge stays one conditional branch. A new
+    // latch would add the copied test without removing a jump.
+    let dead_index =
+        |src: &str| quiet(src).replace("block10:\n    return v3", "block10:\n    return v1");
+    assert!(rotated_scan(dead_index).is_none());
+    // The same holds with the call in place.
+    let dead_index_call =
+        |src: &str| src.replace("block10:\n    return v3", "block10:\n    return v1");
+    assert!(rotated_scan(dead_index_call).is_none());
+    // One conditional back edge whose exit reads the index is enough.
+    let one_back_edge = |src: &str| {
+        quiet(src).replace(
+            "    brif v21, block10, block1(v15)",
+            "    brif v21, block10, block11",
+        )
+    };
+    assert!(rotated_scan(one_back_edge).is_some());
+    // A second use of the next index keeps it in its place before the
+    // exits, where the index is still live, so the move would remain.
+    let second_use = |src: &str| {
+        quiet(src).replace(
+            "    v20 = iconst.i32 160",
+            "    v28 = ptradd v0, v15\n    v29 = load.i8 v28\n    v20 = iconst.i32 160",
+        )
+    };
+    assert!(rotated_scan(second_use).is_none());
+    // Two back edges of the sum below are conditional. The exit returns the
+    // sum of the iterations before, and only the second back edge passes a
+    // new one, so no one sum can move to a latch.
+    let conditional = TWO_LATCHES.replace(
+        " jump block1(v6,v8)",
+        " v9 = icmp.ult v8,v0\n brif v9,block1(v6,v8),block3",
+    );
+    assert!(!rotates(&conditional));
+}
+
+#[test]
+fn a_sum_from_before_the_loop_stays_out_of_the_new_latch() {
+    // Every back edge passes `v10`, a sum that the entry computes and passes
+    // too. The latch takes the next number, a sum of the body, and no other.
+    let src = TWO_LATCHES
+        .replace(
+            " jump block1(v1,v1)",
+            " v9 = iconst.i64 5\n v10 = iadd v0,v9\n jump block1(v1,v10)",
+        )
+        .replace("block1(v6,v3)", "block1(v6,v10)")
+        .replace("block1(v6,v8)", "block1(v6,v10)");
+    assert!(rotates(&src));
+    let mut m = keel_ir::parse(&src).unwrap();
+    keel_opt::run_passes(&mut m, &["loop-rotate"]).unwrap();
+    let text = m.to_string();
+    let entry = text.split_once("block1(").unwrap().0;
+    assert!(entry.contains("iadd v0,"), "{text}");
+    for n in 0..7 {
+        assert_eq!(support::execute(&m.functions[0], &[n]), n + 5, "{n} {text}");
+    }
 }
 
 #[test]

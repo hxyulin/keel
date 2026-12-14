@@ -3,7 +3,7 @@
 use crate::VectorTarget;
 use crate::loop_ir::{clone_inst, has_debug, remapped};
 use keel_ir::fxhash::{FxHashMap, FxHashSet};
-use keel_ir::{Block, Function, InstData as D, Value};
+use keel_ir::{Block, Function, Inst, InstData as D, Value};
 
 const MAX_FORWARD_BLOCKS: usize = 12;
 /// Body blocks of a rotated loop. Rotation only copies the header test, so the
@@ -119,17 +119,23 @@ fn rotate(f: &mut Function, h: Block, mode: Rotation) -> bool {
             .last()
             .is_some_and(|&i| matches!(f.inst_data(i), D::Jump { dest } if dest.block == h))
     };
-    // The copied test replaces the jump of one latch. Several latches first
-    // meet in a new one, which only pays when it takes the place of a jump:
-    // a conditional back edge already ends its iteration in one branch.
+    // The copied test replaces the jump of one latch. Any other set of back
+    // edges first meets in a new latch, which pays when it takes the place of
+    // a jump: one that a latch already ends in, or the one that follows the
+    // moves of a conditional back edge. That second case is decided below.
+    let jumps = latches.iter().any(|&b| jumps_back(b));
     let merge = match latches[..] {
-        [latch] if jumps_back(latch) => false,
-        [_, _, ..]
-            if !matches!(mode, Rotation::BatchedTail) && latches.iter().any(|&b| jumps_back(b)) =>
-        {
-            true
-        }
-        _ => return false,
+        [] => return false,
+        [_] if jumps => false,
+        _ if matches!(mode, Rotation::BatchedTail) => return false,
+        _ => true,
+    };
+    // What a new latch passes on for each header parameter: the value every
+    // back edge passes, or none when they differ and the latch must merge them.
+    let passed = if merge {
+        back_edge_values(f, h, &latches)
+    } else {
+        Vec::new()
     };
     let mut region = FxHashSet::default();
     let mut work = latches.clone();
@@ -156,6 +162,7 @@ fn rotate(f: &mut Function, h: Block, mode: Rotation) -> bool {
     if !entry.args.is_empty() || !f.block_params(body).is_empty() || cfg.preds(body) != [h] {
         return false;
     }
+    let mut calls = FxHashSet::default();
     for b in region.iter().copied().chain([h]) {
         let Some(&term) = f.block_insts(b).last() else {
             return false;
@@ -163,11 +170,43 @@ fn rotate(f: &mut Function, h: Block, mode: Rotation) -> bool {
         if !matches!(f.inst_data(term), D::Jump { .. } | D::Brif { .. }) {
             return false;
         }
-        // Calls and source locations in the loop retain their original graph.
-        if f.block_insts(b).iter().any(|&i| {
-            f.inst_loc(i).is_some()
-                || matches!(f.inst_data(i), D::Call { .. } | D::CallIndirect { .. })
-        }) {
+        for &i in f.block_insts(b) {
+            // Source locations in the loop retain their original graph.
+            if f.inst_loc(i).is_some() {
+                return false;
+            }
+            if matches!(f.inst_data(i), D::Call { .. } | D::CallIndirect { .. }) {
+                calls.insert(b);
+            }
+        }
+    }
+    // An iteration that calls spends far more than the jump rotation removes,
+    // so a loop with calls rotates only when some path from the top of the
+    // body to a back edge makes none, as when the call handles a rare input.
+    if !calls.is_empty() {
+        let mut seen = FxHashSet::default();
+        let mut work = vec![body];
+        let mut quiet = false;
+        while let Some(b) = work.pop() {
+            if calls.contains(&b) || !seen.insert(b) {
+                continue;
+            }
+            for &succ in cfg.succs(b) {
+                quiet |= succ == h;
+                if region.contains(&succ) {
+                    work.push(succ);
+                }
+            }
+        }
+        if !quiet {
+            return false;
+        }
+        // A value that a new latch merges lives only in that latch, so it
+        // gets a register that calls clobber, while the header parameter it
+        // feeds crosses the call in one that they preserve. Every back edge
+        // then moves, and a conditional one also jumps. Around a call the
+        // back edges therefore meet only when the latch merges nothing.
+        if passed.iter().any(Option::is_none) {
             return false;
         }
     }
@@ -199,19 +238,49 @@ fn rotate(f: &mut Function, h: Block, mode: Rotation) -> bool {
     // same scan also discovers blocks needing forwarded values.
     let mut used = 0u16;
     let mut work = Vec::new();
+    let mut reads: Vec<(Block, u16)> = Vec::new();
+    // A sum that every back edge passes and nothing else reads can move into
+    // the new latch. There the parameter it replaces ends, so the two share a
+    // register even when an exit reads the parameter after the sum's old
+    // place. Count the uses of each such sum in the same scan.
+    let mut sums: Vec<Option<(Value, Inst, usize)>> = passed
+        .iter()
+        .map(|&value| {
+            let keel_ir::ValueDef::Result(inst, 0) = f.value_def(value?) else {
+                return None;
+            };
+            let movable = matches!(
+                f.inst_data(inst),
+                D::Binary {
+                    op: keel_ir::BinaryOp::Iadd
+                        | keel_ir::BinaryOp::Isub
+                        | keel_ir::BinaryOp::Ptradd,
+                    ..
+                }
+            ) && f.inst_results(inst).len() == 1
+                && region.contains(&f.inst_block(inst));
+            movable.then_some((value?, inst, 0))
+        })
+        .collect();
     for b in analysis.possible_users(f, h) {
-        let mut uses_header = false;
+        let mut uses = 0u16;
         for &i in f.block_insts(b) {
             f.inst_data(i).for_each_operand(|v| {
                 let value = f.resolve(v);
                 if let Some(index) = carried.iter().position(|&candidate| candidate == value) {
-                    used |= 1 << index;
-                    uses_header = true;
+                    uses |= 1 << index;
+                }
+                for (sum, _, count) in sums.iter_mut().flatten() {
+                    *count += usize::from(*sum == value);
                 }
             });
         }
-        if uses_header && !region.contains(&b) {
-            work.push(b);
+        if uses != 0 {
+            used |= uses;
+            reads.push((b, uses));
+            if !region.contains(&b) {
+                work.push(b);
+            }
         }
     }
     // Walk backward through exit paths to carry the current values to their
@@ -243,6 +312,18 @@ fn rotate(f: &mut Function, h: Block, mode: Rotation) -> bool {
         index += 1;
         keep
     });
+    // Only the back edges may read a sum that moves.
+    for sum in &mut sums {
+        sum.take_if(|&mut (_, _, count)| count != back_edges);
+    }
+    if merge && !jumps {
+        // The new latch pays only if it ends every move, which takes the sum
+        // of each moved parameter being computed there.
+        let moved = conditional_latch_moves(f, cfg, h, &latches, reads);
+        if moved == 0 || (0..sums.len()).any(|k| moved & (1 << k) != 0 && sums[k].is_none()) {
+            return false;
+        }
+    }
     if (merge || region.len() > MAX_CARRY_REGION_BLOCKS)
         && carried.iter().any(|v| !f.block_params(h).contains(v))
     {
@@ -260,7 +341,8 @@ fn rotate(f: &mut Function, h: Block, mode: Rotation) -> bool {
         carried.push(cursor);
     }
     let latch = if merge {
-        merge_latches(f, h, &latches)
+        let sums: Vec<_> = sums.iter().flatten().map(|&(_, inst, _)| inst).collect();
+        merge_latches(f, h, &latches, &passed, &sums)
     } else {
         latches[0]
     };
@@ -321,25 +403,156 @@ fn rotate(f: &mut Function, h: Block, mode: Rotation) -> bool {
     true
 }
 
-/// Send every back edge of `h` through one new block that takes the header's
-/// parameters, and return it.
-fn merge_latches(f: &mut Function, h: Block, latches: &[Block]) -> Block {
+/// The header parameters of `h` for which a conditional back edge passes a
+/// new value while the branch's other successor still reads the parameter.
+/// The two values are then live together, so the edge needs a move and, being
+/// critical, a block of its own that ends in a jump to the header. `reads`
+/// lists, for every other block that reads header parameters, which ones it
+/// reads.
+fn conditional_latch_moves(
+    f: &Function,
+    cfg: &keel_ir::dominators::ControlFlowGraph,
+    h: Block,
+    latches: &[Block],
+    reads: Vec<(Block, u16)>,
+) -> u16 {
+    let params = f.block_params(h);
+    // A parameter is live into every block from which a read is reachable
+    // without passing the header. The callers bound those blocks: they are the
+    // loop's body and the exit blocks that receive forwarded values.
+    let mut live: FxHashMap<Block, u16> = FxHashMap::default();
+    let mut work = reads;
+    while let Some((b, mask)) = work.pop() {
+        if b == h {
+            continue;
+        }
+        let mask = mask & ((1 << params.len()) - 1);
+        let known = live.entry(b).or_default();
+        if mask & !*known == 0 {
+            continue;
+        }
+        *known |= mask;
+        work.extend(cfg.preds(b).iter().map(|&pred| (pred, mask)));
+    }
+    let mut moved = 0;
+    for &latch in latches {
+        let Some(D::Brif { dests, .. }) = f.block_insts(latch).last().map(|&i| f.inst_data(i))
+        else {
+            continue;
+        };
+        let (back, other) = match (dests[0].block == h, dests[1].block == h) {
+            (true, false) => (&dests[0], &dests[1]),
+            (false, true) => (&dests[1], &dests[0]),
+            _ => continue,
+        };
+        let live = live.get(&other.block).copied().unwrap_or(0);
+        for (index, (&param, &arg)) in params.iter().zip(&back.args).enumerate() {
+            if live & (1 << index) != 0 && f.resolve(arg) != param {
+                moved |= 1 << index;
+            }
+        }
+    }
+    moved
+}
+
+/// For each parameter of `h`, the value that every back edge passes, if they
+/// all pass the same one.
+fn back_edge_values(f: &Function, h: Block, latches: &[Block]) -> Vec<Option<Value>> {
+    let mut edges = latches
+        .iter()
+        .flat_map(|&latch| {
+            f.inst_data(*f.block_insts(latch).last().unwrap())
+                .branch_dests()
+        })
+        .filter(|dest| dest.block == h);
+    let Some(first) = edges.next() else {
+        return Vec::new();
+    };
+    let mut values: Vec<_> = first.args.iter().map(|&v| Some(f.resolve(v))).collect();
+    for edge in edges {
+        for (value, &arg) in values.iter_mut().zip(&edge.args) {
+            value.take_if(|v| *v != f.resolve(arg));
+        }
+    }
+    values
+}
+
+/// Send every back edge of `h` through one new block, and return it. The
+/// block takes a parameter for each header parameter that has no value in
+/// `passed`, and computes `sums` itself.
+fn merge_latches(
+    f: &mut Function,
+    h: Block,
+    latches: &[Block],
+    passed: &[Option<Value>],
+    sums: &[Inst],
+) -> Block {
     let latch = f.create_block();
     let args = f
         .block_params(h)
         .to_vec()
         .into_iter()
-        .map(|v| f.append_block_param(latch, f.value_type(v)))
+        .zip(passed)
+        .map(|(param, &value)| {
+            value.unwrap_or_else(|| f.append_block_param(latch, f.value_type(param)))
+        })
         .collect();
     for &b in latches {
         let back = *f.block_insts(b).last().unwrap();
         for dest in f.inst_data_mut(back).branch_dests_mut() {
             if dest.block == h {
                 dest.block = latch;
+                let mut merged = passed.iter().map(Option::is_none);
+                dest.args.retain(|_| merged.next().unwrap());
             }
         }
     }
     let dest = keel_ir::BlockCall { block: h, args };
-    f.append_inst(latch, D::Jump { dest });
+    let back = f.append_inst(latch, D::Jump { dest });
+    for &sum in sums {
+        f.move_inst(sum, keel_ir::InsertPoint::Before(back));
+    }
     latch
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_batched_tail_never_gets_a_new_latch() {
+        // Two back edges, one of them a jump: ordinary rotation sends both
+        // through a new latch. `loop-batch` only rotates tails with one
+        // latch, so nothing reaches this through a pass.
+        let source = "func @evens(i64) -> i64 {
+        block0(v0: i64):
+            v1 = iconst.i64 0
+            jump block1(v1, v1)
+        block1(v2: i64, v3: i64):
+            v4 = icmp.ne v2, v0
+            brif v4, block2, block3
+        block2:
+            v5 = iconst.i64 1
+            v6 = iadd v2, v5
+            v7 = and v2, v5
+            brif v7, block1(v6, v3), block4
+        block3:
+            return v3
+        block4:
+            v8 = iadd v3, v2
+            jump block1(v6, v8)
+        }";
+        let module = keel_ir::parse(source).unwrap();
+        let original = &module.functions[0];
+        let header = original.blocks().nth(1).unwrap();
+        let mut tail = original.clone();
+        assert!(!rotate_batched_tail(&mut tail, header));
+        assert_eq!(tail.to_string(), original.to_string());
+        let mut ordinary = original.clone();
+        assert!(rotate(
+            &mut ordinary,
+            header,
+            Rotation::Full(VectorTarget::Portable)
+        ));
+    }
 }

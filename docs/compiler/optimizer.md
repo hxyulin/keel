@@ -1338,10 +1338,25 @@ Every memory access stays in its original block, so an empty loop or an early
 mismatch performs no extra loads.
 
 A header with several back edges, as a `continue` or a conditional update at
-the end of the body leaves it, gets one new latch block that takes the header's
-parameters. The pass creates it only when at least one back edge is an
-unconditional jump, because the copied test then replaces that jump. A loop
-whose back edges are all conditional branches stays as it is.
+the end of the body leaves it, gets one new latch block. So does a header
+whose only back edge is a conditional branch. The pass creates the latch only
+when the copied test replaces a jump there. That is the case when a back edge
+is an unconditional jump. It is also the case when a conditional back edge
+passes a new value for a header parameter that the branch's other successor
+still reads: both values are then live, so the edge needs a move, and code
+generation gives that move a block that ends in a jump to the header. A loop
+whose back edges are all conditional branches without such a move stays as it
+is, because each already ends its iteration in one branch.
+
+The latch takes a parameter for each header parameter that the back edges
+pass different values for. A value that every back edge passes needs none.
+When that value is an integer or pointer sum that only the back edges read,
+as the next index of a scan is, the pass moves the sum into the latch. The
+header parameter ends there, so the sum takes its register, even when an exit
+between the sum's old place and the latch reads the parameter. Conditional
+back edges meet only when this ends every move: each parameter that needed one
+must get such a sum. Otherwise the move and its jump would remain after the
+copied test, and the loop stays as it is.
 
 A loop of at most four body blocks with one latch may carry a header result,
 such as the `i + 4` of `i + 4 <= n`, into its body. The carried value becomes a
@@ -1351,9 +1366,26 @@ parameters alone.
 
 The pass forwards the current header values as block arguments through up to
 twelve downstream blocks dominated by the original header. Existing edge
-arguments still reach shared tails. Calls in the loop, source locations in
-the loop, debugger variable homes and cyclic bodies reject rotation. Empty
-lexical scopes alone allow rotation.
+arguments still reach shared tails. Source locations in the loop, debugger
+variable homes and cyclic bodies reject rotation. Empty lexical scopes alone
+allow rotation.
+
+A loop that contains calls rotates only when some path from the first body
+block to a back edge passes no call, as in a scan that calls a decoder for
+rare input. No profile is consulted: the pass does not ask which path runs
+more often, only whether an iteration can finish without a call. A loop that
+calls on every path keeps its shape, because the jump that rotation removes is
+small beside the call and the copied test would only add code. The copy is at
+most the header's four instructions and its branch, whatever the size of the
+body.
+
+In a loop that contains calls, several back edges meet in a new latch only
+when they all pass the same values, so that the latch takes no parameter. A
+latch parameter would live in the latch alone and take a register that calls
+clobber, while the header parameter it feeds crosses the call in a preserved
+register. Each back edge would then need a move, and each conditional one a
+jump after it. A loop without calls has no such split, and back edges that
+include a jump may pass different values there.
 
 On x86-64, a two-block loop loading 32- or 64-byte vectors at `a[i]` and
 `a[i - k]` can carry a pointer and use a constant byte displacement. The pass
