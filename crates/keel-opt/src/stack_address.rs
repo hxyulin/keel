@@ -203,8 +203,21 @@ pub(crate) fn for_each_use<const RESOLVE_OFFSET: bool>(
 
 /// Frame observers excluded by both stack promotion passes.
 pub(crate) fn observes_frame(f: &Function, inst: Inst, allow_empty_barriers: bool) -> bool {
+    matches!(
+        f.inst_data(inst),
+        InstData::Invoke { .. } | InstData::LandingPad { .. }
+    ) || observes_frame_besides_unwinding(f, inst, allow_empty_barriers)
+}
+
+/// [`observes_frame`] for a pass that handles exception edges itself. An
+/// invoke reads a private slot no more than a call does, and a landing pad
+/// only defines its two results.
+pub(crate) fn observes_frame_besides_unwinding(
+    f: &Function,
+    inst: Inst,
+    allow_empty_barriers: bool,
+) -> bool {
     match f.inst_data(inst) {
-        InstData::Invoke { .. } | InstData::LandingPad { .. } => true,
         InstData::InlineAsm { asm, .. } => !(allow_empty_barriers && asm.is_empty_memory_barrier()),
         InstData::Intrinsic { id, .. } => matches!(
             id,
@@ -212,7 +225,7 @@ pub(crate) fn observes_frame(f: &Function, inst: Inst, allow_empty_barriers: boo
                 | keel_ir::Intrinsic::StackSave
                 | keel_ir::Intrinsic::StackRestore
         ),
-        InstData::Call { .. } | InstData::CallIndirect { .. } => {
+        InstData::Call { .. } | InstData::CallIndirect { .. } | InstData::Invoke { .. } => {
             f.call_signature(inst).is_some_and(|sig| sig.returns_twice)
         }
         _ => false,

@@ -3,7 +3,8 @@
 //! An access of an unsupported type keeps only the bytes it covers in memory.
 //! No uninitialized SSA values are invented: a dataflow walk
 //! proves every load initialized on every path, including zero-trip loops.
-//! All frame observers and exception/nonlocal continuations are excluded.
+//! All frame observers and nonlocal continuations are excluded. A field that
+//! is live into an invoke destination reaches it without a block parameter.
 //! A lifetime marker of a slot is not an escape. A start uninitializes every
 //! field of its slot, so a load after a start needs a store after that
 //! start. An end changes nothing: a load after it is undefined. Once no
@@ -153,7 +154,7 @@ fn promote_private(
     let insts: Vec<_> = f.layout_insts().map(|(_, i)| i).collect();
     if insts
         .iter()
-        .any(|&i| stack_address::observes_frame(f, i, allow_empty_barriers))
+        .any(|&i| stack_address::observes_frame_besides_unwinding(f, i, allow_empty_barriers))
     {
         return false;
     }
@@ -161,6 +162,20 @@ fn promote_private(
     if addresses.is_empty() {
         return false;
     }
+    // Each invoke's block with its normal destination and its landing pad.
+    // Neither edge takes arguments, so a field cannot reach a destination
+    // as a block parameter: see `forwarded` below.
+    let invokes: Vec<_> = blocks
+        .iter()
+        .filter_map(|&b| match f.inst_data(*f.block_insts(b).last()?) {
+            InstData::Invoke { dests, .. } => Some((b, dests[0].block, dests[1].block)),
+            _ => None,
+        })
+        .collect();
+    // The block a split normal edge of an invoke block passes through. The
+    // analyses below predate these blocks and keep seeing the invoke's own
+    // edge, which is the same path.
+    let mut normal_edges: FxHashMap<keel_ir::Block, keel_ir::Block> = FxHashMap::default();
     let mut escaped: FxHashSet<_> = f.debug_vars.iter().map(|v| v.slot).collect();
     let mut accesses: FxHashMap<_, Field> = FxHashMap::default();
     let mut fields = Vec::new();
@@ -335,9 +350,11 @@ fn promote_private(
         if !has_load {
             continue;
         }
-        if large {
+        if large || !invokes.is_empty() {
             // A read is initialized if every backward path reaches a store
             // before entry or a lifetime start, including the zero-trip path.
+            // With invokes the small policy walks this way too: it would
+            // pass the field into every landing pad, needed there or not.
             while let Some(b) = work.pop() {
                 for &p in cfg.preds(b) {
                     match exits[p.index()] {
@@ -407,16 +424,71 @@ fn promote_private(
                 }
             }
         }
+        // An invoke destination that needs the field takes it from the
+        // invoke's block when that is its only predecessor: the callee
+        // cannot write a private slot, so the field is unchanged on both
+        // edges. A normal destination with other predecessors gets the
+        // field as a parameter through a block that splits the edge. A
+        // landing pad that several invokes share has no such edge, so its
+        // field stays in memory.
+        let mut forwarded = vec![None; f.num_blocks()];
+        let mut split = Vec::new();
+        for &(b, normal, pad) in &invokes {
+            if live[pad.index()] {
+                if cfg.preds(pad) != [b] {
+                    continue 'field;
+                }
+                forwarded[pad.index()] = Some(b);
+            }
+            if live[normal.index()] {
+                if cfg.preds(normal) == [b] {
+                    forwarded[normal.index()] = Some(b);
+                } else if !normal_edges.contains_key(&b) {
+                    split.push((b, normal));
+                }
+            }
+        }
+        for (b, normal) in split {
+            let term = *f.block_insts(b).last().expect("block has a terminator");
+            let edge = f.create_block();
+            let jump = f.append_inst(
+                edge,
+                InstData::Jump {
+                    dest: keel_ir::BlockCall {
+                        block: normal,
+                        args: Vec::new(),
+                    },
+                },
+            );
+            f.set_inst_loc(jump, f.inst_loc(term));
+            f.inst_data_mut(term).branch_dests_mut()[0].block = edge;
+            let count = f.num_blocks();
+            if let Some(counts) = &mut f.profile
+                && counts.blocks.len() + 1 == count
+                && counts.edges.len() + 1 == count
+            {
+                let taken = counts.edges[b.index()].first().copied().unwrap_or(0);
+                counts.blocks.push(taken);
+                counts.edges.push(vec![taken]);
+            }
+            normal_edges.insert(b, edge);
+        }
         // Allocate parameters before splitting initializers so value IDs stay
         // stable. Reuse each incoming slot for the value passed to successors.
         let mut carried = vec![None; f.num_blocks()];
         for &b in &blocks {
-            if live[b.index()] {
+            if live[b.index()] && forwarded[b.index()].is_none() {
                 carried[b.index()] = Some(f.append_block_param(b, field.2));
             }
         }
-        for &b in &blocks {
-            let mut value = carried[b.index()];
+        // A forwarded destination needs its predecessor's final value, and
+        // reverse postorder visits that predecessor first.
+        let order: &[_] = if invokes.is_empty() { &blocks } else { rpo };
+        for &b in order {
+            let mut value = match forwarded[b.index()] {
+                Some(pred) => carried[pred.index()],
+                None => carried[b.index()],
+            };
             for &i in &relevant_insts[b.index()] {
                 if marker(&i) {
                     // A load before the next store was rejected above.
@@ -449,7 +521,16 @@ fn promote_private(
             if !cfg.succs(b).iter().any(|dest| live[dest.index()]) {
                 continue;
             }
-            let term = *f.block_insts(b).last().expect("block has a terminator");
+            let mut term = *f.block_insts(b).last().expect("block has a terminator");
+            if let InstData::Invoke { dests, .. } = f.inst_data(term) {
+                // The landing pad and an unshared normal destination were
+                // forwarded. A shared one takes the field on its split edge.
+                let Some(&edge) = normal_edges.get(&b) else {
+                    continue;
+                };
+                debug_assert_eq!(dests[0].block, edge);
+                term = *f.block_insts(edge).last().expect("an edge block jumps");
+            }
             // Include every syntactic edge, even duplicate brif/switch edges.
             for dest in f.inst_data_mut(term).branch_dests_mut() {
                 if live[dest.block.index()] {

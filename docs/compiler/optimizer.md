@@ -1061,8 +1061,19 @@ Accesses to overlapping ranges must agree in offset and type, except that a
 covering integer store of a repeated constant byte may initialize a smaller
 field. Calls, intrinsics, volatile or atomic accesses, address comparisons and
 returned or stored addresses make the slot escape. Inline assembly, frame
-observers, stack save and restore, returns-twice calls, invokes and landing
-pads exclude the function. A lifetime marker is not an escape.
+observers, stack save and restore and returns-twice calls exclude the
+function. A lifetime marker is not an escape.
+
+An invoke destination takes no block arguments. A field that a destination
+needs comes from the invoke's block when that block is the destination's only
+predecessor: the callee cannot write a private slot, so the field has the same
+value on both edges. A normal destination with other predecessors takes the
+field as a parameter through a new block that splits the invoke's normal edge.
+A field that is live into a landing pad which several invokes share stays in
+memory. A function with invokes uses the backward walk of the large policy
+under every policy, so a landing pad that does not read a field does not
+receive it. The promotion of an object passed to an entry-block initializer
+call, described below, still skips a function with an invoke or a landing pad.
 
 A must-initialization analysis requires an exact or covering store before every
 load on every path, including zero-trip paths; the pass never invents a value.

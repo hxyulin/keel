@@ -1,4 +1,6 @@
 mod support;
+#[path = "stack_promote/unwind.rs"]
+mod unwind;
 use keel_ir::{Function, InstData as D, Type};
 
 fn optimize(src: &str) -> keel_ir::Module {
@@ -407,7 +409,7 @@ fn one_arm_initialization_is_insufficient_even_when_backedge_writes() {
 }
 
 #[test]
-fn exception_flow_indirect_returns_twice_and_stack_lifetime_are_excluded() {
+fn indirect_returns_twice_and_stack_lifetime_are_excluded() {
     let src = fixture(Type::I64);
     for effect in [
         "v11 = intrinsic stack_save()",
@@ -418,21 +420,6 @@ fn exception_flow_indirect_returns_twice_and_stack_lifetime_are_excluded() {
         let before = keel_ir::parse(&candidate).unwrap();
         assert_eq!(before.to_string(), optimize(&candidate).to_string());
     }
-    let src = "decl @effect() -> i64\ndecl @personality()\nfunc @f(ptr, i64) -> i64 personality @personality {
- ss0 = stack_slot 8, align 8
-block0(v0: ptr,v1: i64):
- v2 = stack_addr ss0
- store v1,v2
- v3 = invoke @effect(),block1,block2
-block1:
- v4 = load.i64 v2
- return v4
-block2:
- v5,v6 = landingpad cleanup
- trap
-}";
-    let before = keel_ir::parse(src).unwrap();
-    assert_eq!(before.to_string(), optimize(src).to_string());
     let src = "func @f(ptr, i64) -> i64 {
  ss0 = stack_slot 8, align 8
 block0(v0: ptr,v1: i64):
