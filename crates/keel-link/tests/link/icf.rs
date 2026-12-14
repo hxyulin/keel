@@ -49,6 +49,43 @@ fn section(exe: &Executable, name: &str) -> Vec<u8> {
 fn same(exe: &Executable, a: &str, b: &str) -> bool {
     symbol(exe, a) == symbol(exe, b)
 }
+/// The addresses in `LC_FUNCTION_STARTS`.
+fn function_starts(exe: &Executable) -> Vec<u64> {
+    let file = object::File::parse(exe.bytes.as_slice()).unwrap();
+    let object::File::MachO64(macho) = &file else {
+        panic!("not a Mach-O image");
+    };
+    use object::read::macho::{LoadCommandVariant, MachHeader};
+    let endian = macho.endian();
+    let mut commands = macho
+        .macho_header()
+        .load_commands(endian, exe.bytes.as_slice(), 0)
+        .unwrap();
+    let mut starts = Vec::new();
+    while let Some(command) = commands.next().unwrap() {
+        if let LoadCommandVariant::LinkeditData(data) = command.variant().unwrap()
+            && command.cmd() == object::macho::LC_FUNCTION_STARTS
+        {
+            let at = data.dataoff.get(endian) as usize;
+            let table = &exe.bytes[at..at + data.datasize.get(endian) as usize];
+            let mut address = 0x1_0000_0000u64;
+            let (mut delta, mut shift) = (0u64, 0);
+            for &byte in table {
+                delta |= u64::from(byte & 127) << shift;
+                shift += 7;
+                if byte & 128 == 0 {
+                    if delta == 0 {
+                        break;
+                    }
+                    address += delta;
+                    starts.push(address);
+                    (delta, shift) = (0, 0);
+                }
+            }
+        }
+    }
+    starts
+}
 /// `_main` calls every function in `names`, so that each is live.
 fn main_calling(names: &[&str]) -> String {
     let calls: String = names.iter().map(|n| format!("bl {n}\n")).collect();
@@ -294,40 +331,30 @@ fn offsets_and_function_starts_follow_the_copy() {
         u64::from_le_bytes(inner[..8].try_into().unwrap()) & 0xffff_ffff,
         symbol(&exe, "_host1") + 4 - 0x1_0000_0000
     );
-    let file = object::File::parse(exe.bytes.as_slice()).unwrap();
-    let object::File::MachO64(macho) = &file else {
-        panic!("not a Mach-O image");
-    };
-    use object::read::macho::{LoadCommandVariant, MachHeader};
-    let endian = macho.endian();
-    let mut commands = macho
-        .macho_header()
-        .load_commands(endian, exe.bytes.as_slice(), 0)
-        .unwrap();
-    let mut starts = Vec::new();
-    while let Some(command) = commands.next().unwrap() {
-        if let LoadCommandVariant::LinkeditData(data) = command.variant().unwrap()
-            && command.cmd() == object::macho::LC_FUNCTION_STARTS
-        {
-            let at = data.dataoff.get(endian) as usize;
-            let table = &exe.bytes[at..at + data.datasize.get(endian) as usize];
-            let mut address = 0x1_0000_0000u64;
-            let (mut delta, mut shift) = (0u64, 0);
-            for &byte in table {
-                delta |= u64::from(byte & 127) << shift;
-                shift += 7;
-                if byte & 128 == 0 {
-                    if delta == 0 {
-                        break;
-                    }
-                    address += delta;
-                    starts.push(address);
-                    (delta, shift) = (0, 0);
-                }
-            }
-        }
+    assert_eq!(
+        function_starts(&exe),
+        [symbol(&exe, "_main"), symbol(&exe, "_host1")]
+    );
+    // The copy that stays has a linker-private name, which starts no
+    // function. The public name of the folded copy does.
+    let body = |name: &str| format!("{name}:\nmov w0,#7\nadd w0,w0,#1\nret\n");
+    let source = format!(
+        "{}{}{}",
+        main_calling(&["l_private", "_public"]),
+        body("l_private"),
+        body("_public")
+    );
+    for icf in [false, true] {
+        let exe = link_with(&[&source], options(icf, false));
+        // `_main` is 24 bytes and each copy 12.
+        let folded = symbol(&exe, "_public") - symbol(&exe, "_main") == 24;
+        assert_eq!(folded, icf);
+        assert_eq!(section(&exe, "__text").len(), if icf { 36 } else { 48 });
+        assert_eq!(
+            function_starts(&exe),
+            [symbol(&exe, "_main"), symbol(&exe, "_public")]
+        );
     }
-    assert_eq!(starts, [symbol(&exe, "_main"), symbol(&exe, "_host1")]);
 }
 
 /// Owned units fold like the Mach-O objects made from the same assembly.

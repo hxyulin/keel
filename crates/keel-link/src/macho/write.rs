@@ -1050,8 +1050,10 @@ impl<'data> Linker<'data> {
                     continue;
                 }
                 let section = &object.sections[symbol.section - 1];
+                // A folded function's names start the copy that stays, which
+                // may have no name of its own that counts here.
                 if section.output.is_some_and(code)
-                    && section.live_at((symbol.value - section.address) as usize)
+                    && section.placed_at((symbol.value - section.address) as usize)
                 {
                     starts.push(self.address(Target::Definition(oi, si))?);
                 }
