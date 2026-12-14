@@ -647,10 +647,12 @@ from Apple arm64 that matter to a frontend:
 - **Call frame information** is emitted for every function, with or without
   locations: C++ exceptions and debuggers unwind through keel frames with
   it. Darwin frames save registers in Apple's pairing, so the system
-  assembler and keel's both turn it into compact unwind info. They keep
-  `__eh_frame` entries for layouts with no compact encoding: the direct
-  emitter's `sp`-based frames, a function with a frameless entry shortcut
-  ahead of its frame, and explicit assembly CFI.
+  assembler and keel's both turn it into compact unwind info. A function
+  keeps an `__eh_frame` entry when its CFI has no compact encoding, as with
+  the `sp`-based frames of functions the direct emitter compiles. For a
+  function with a frameless entry shortcut ahead of its frame the two
+  assemblers differ: keel's keeps the entry, and the system assembler writes
+  a frame-mode record that also covers the shortcut.
 - **Variables and types.** The module has a table of source-level types
   (`dtype dt0 = base "int" signed 4`, pointers, structs and unions with
   byte or bit-field members, arrays, typedefs, `const` and `volatile`,

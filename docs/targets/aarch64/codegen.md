@@ -400,6 +400,9 @@ That is the Darwin form. Compact unwind names x19/x20 to x27/x28 and d8/d9 to
 d14/d15 as pairs, general pairs first, each with its lower-numbered register at
 the higher address. A Darwin frame therefore saves the partner of every saved
 register, which gives the frame a compact encoding and no `__eh_frame` entry.
+An odd register of the last pair already had 16 bytes, so most frames keep
+their size. A frame that saves halves of two or more pairs, such as x28 for a
+far spill area beside x19, gains 16 bytes and one store and load per pair.
 The `.cfi_offset` rules of a pair run from the higher address down, the order
 from which the system assembler derives the same encoding.
 Linux unwinds from `.eh_frame` alone: it pairs the used registers in ascending
