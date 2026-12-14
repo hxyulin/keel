@@ -168,25 +168,49 @@ pub(super) fn caught_types(f: &Function) -> Vec<Option<&str>> {
 /// The most caught types code generation puts in one function's type table.
 const MAX_CAUGHT_TYPES: usize = 63;
 
+/// What [`exception_site_reason`] reads from a callee with a personality.
+/// A template's body does not change, so the scheduler keeps one per template.
+pub(super) struct ExceptionUse {
+    /// Whether the callee has an invoke, a landing pad or an `eh_typeid`. A
+    /// personality alone can outlive them.
+    handles: bool,
+    /// Its [`caught_types`].
+    caught: Vec<Option<Box<str>>>,
+}
+
+impl ExceptionUse {
+    pub(super) fn of(callee: &Function) -> Self {
+        let caught = caught_types(callee).into_iter();
+        Self {
+            handles: handles_exceptions(callee),
+            caught: caught.map(|name| name.map(Box::from)).collect(),
+        }
+    }
+}
+
 /// Why a callee with exception handling of its own cannot be copied into
 /// `caller` at a plain call. The copy keeps the callee's invokes and landing
 /// pads, and the caller's frame takes over the callee's personality, so the
 /// two must agree. A pad that resumes then leaves the caller's frame as it
 /// left the callee's: the copied `_Unwind_Resume` is a plain call.
-pub(super) fn exception_site_reason(caller: &Function, callee: &Function) -> Option<&'static str> {
+pub(super) fn exception_site_reason(
+    caller: &Function,
+    callee: &Function,
+    uses: &ExceptionUse,
+) -> Option<&'static str> {
     let personality = callee.personality.as_ref()?;
     if caller
         .personality
         .as_ref()
         .is_some_and(|own| own != personality)
-        && handles_exceptions(callee)
+        && uses.handles
     {
         return Some("personality_mismatch");
     }
-    let added = caught_types(callee);
-    if !added.is_empty() {
+    if !uses.caught.is_empty() {
         let mut types = caught_types(caller);
-        for name in added {
+        for name in &uses.caught {
+            let name = name.as_deref();
             if !types.contains(&name) {
                 types.push(name);
             }
@@ -201,15 +225,13 @@ pub(super) fn exception_site_reason(caller: &Function, callee: &Function) -> Opt
 /// Why an eligible `callee` cannot be copied at an invoke. There, each copied
 /// call that can unwind becomes an invoke of the site's landing pad, and the
 /// IR has no invoke through a pointer. A direct call to a `nounwind` callee
-/// stays a call. A tail call would leave the caller's frame before an
-/// exception from it could reach the pad.
+/// stays a call. An eligible callee has no tail call.
 pub(super) fn invoke_site_reason(callee: &Function) -> Option<&'static str> {
     use keel_ir::InstCloneClass;
     callee
         .layout_insts()
         .find_map(|(_, i)| match callee.inst_data(i).clone_class() {
             InstCloneClass::IndirectCall(_) => Some("callee_indirect_call_at_invoke"),
-            InstCloneClass::TailCall => Some("callee_tail_call"),
             // The search for a handler reads one landing pad per call
             // site. A copied invoke names the copied pad, so the clauses of
             // the site's pad would have to be joined to it.

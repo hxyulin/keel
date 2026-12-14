@@ -8,7 +8,9 @@ use super::cost::{
     cheap_helper, code_insts, code_size, inline_cost, merged_callee_fits, profitability_reason,
     small_scc_wrapper, tiny_priority_leaf,
 };
-use super::eligibility::{eligibility_reason, exception_site_reason, invoke_site_reason};
+use super::eligibility::{
+    ExceptionUse, eligibility_reason, exception_site_reason, invoke_site_reason,
+};
 use super::guard;
 use super::{
     InlineBudget, InlineCost, InlinePolicy, InlineReport, InlineSkip, definition_indices,
@@ -303,6 +305,9 @@ pub(super) fn run_observed_policy_budgeted(
     let mut template_costs: Vec<Option<(usize, u64)>> = vec![None; module.functions.len()];
     // Invoke sites are ordinary sites, so they only see frozen templates.
     let mut invoke_reasons: Vec<Option<Option<&'static str>>> = vec![None; module.functions.len()];
+    // A callee with a personality is never specialized, so it is a template.
+    let mut exception_uses: Vec<Option<ExceptionUse>> = Vec::new();
+    exception_uses.resize_with(module.functions.len(), || None);
     let mut report = InlineReport::default();
     if admit_noninterposable {
         // A body needs a priority cost only if some caller requests it.
@@ -610,7 +615,10 @@ pub(super) fn run_observed_policy_budgeted(
                 .flatten()
             {
                 Some(("unsupported callee at an invoke", detail))
-            } else if let Some(detail) = exception_site_reason(caller, callee) {
+            } else if let Some(detail) = callee.personality.as_ref().and_then(|_| {
+                let uses = exception_uses[t].get_or_insert_with(|| ExceptionUse::of(callee));
+                exception_site_reason(caller, callee, uses)
+            }) {
                 Some(("exception handling mismatch", detail))
             } else if merged
                 && !requested
