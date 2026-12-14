@@ -457,6 +457,61 @@ block0(v0: i64):
 }
 
 #[test]
+fn a_selector_test_outlives_the_landing_pad_that_inlining_strands() {
+    // `@h` cannot unwind, so its copy leaves block4 without a predecessor.
+    // block4 is the only pad that catches `@B`, and block5 still asks for
+    // the selector of `@B`.
+    let source = format!(
+        "{DECLS}decl data @A
+decl data @B
+func @h(i64) -> i64 local {{
+block0(v0: i64):
+ v1 = iconst.i64 1
+ v2 = iadd v0, v1
+ return v2
+}}
+func @f(i64) -> i64 personality @personality {{
+block0(v0: i64):
+ v1 = invoke @may(v0), block1, block3
+block1:
+ v2 = invoke @h(v1), block2, block4
+block2:
+ return v2
+block3:
+ v3, v4 = landingpad catch @A, catch null
+ jump block5(v4)
+block4:
+ v5, v6 = landingpad catch @B, catch null
+ jump block5(v6)
+block5(v7: i32):
+ v8 = eh_typeid @B
+ v9 = icmp.eq v7, v8
+ brif v9, block6, block7
+block6:
+ v10 = iconst.i64 100
+ return v10
+block7:
+ v11 = iconst.i64 200
+ return v11
+}}
+"
+    );
+    let mut m = keel_ir::parse(&source).unwrap();
+    keel_ir::verify_module(&m).unwrap();
+    keel_opt::Pipeline::named(&["inline", "simplify-cfg"])
+        .unwrap()
+        .run(&mut m)
+        .unwrap();
+    keel_ir::verify_module(&m).unwrap();
+    let text = function(&m, "f").to_string();
+    assert!(!text.contains("@h("), "{text}");
+    assert_eq!(landing_pads(function(&m, "f")), 1, "{text}");
+    assert!(text.contains("landingpad catch @A, catch null"), "{text}");
+    assert!(!text.contains("eh_typeid"), "{text}");
+    assert!(text.contains("iconst.i32 -1"), "{text}");
+}
+
+#[test]
 fn one_function_catches_at_most_63_types() {
     // Code generation rejects a longer type table, so the inliner must not
     // build one from two functions that each fit.
