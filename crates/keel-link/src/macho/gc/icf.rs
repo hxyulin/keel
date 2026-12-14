@@ -16,6 +16,8 @@
 //! Anything this module cannot compare exactly stays in a class of its own.
 use super::*;
 use crate::fx::Map;
+use std::hash::Hasher as _;
+use std::ops::Range;
 
 /// A node that folding leaves alone.
 pub(super) const UNFOLDED: u32 = u32::MAX;
@@ -36,30 +38,59 @@ const NAME: u8 = 32;
 const ABSOLUTE: u8 = 33;
 const NODE: u8 = 34;
 
-/// What decides whether two nodes are interchangeable.
+/// What decides whether two nodes are interchangeable, apart from the
+/// classes of the nodes they refer to.
 struct Signature<'a> {
-    node: usize,
+    node: u32,
     /// Whether the node is code that may fold, not only compare.
     folds: bool,
+    /// Of `shape` and `bytes`. It sorts signatures into candidates for one
+    /// class; the shapes and bytes themselves decide.
+    hash: u64,
     /// Section attributes, record fields, and each fixup's form, place and
-    /// addend. A target outside the graph is here by name or value.
-    shape: Vec<u8>,
+    /// addend, in [`Signatures::shapes`]. A target outside the graph is here
+    /// by name or value.
+    shape: Range<usize>,
     /// The node's own bytes, when `shape` does not already hold them.
     bytes: &'a [u8],
-    /// The nodes that fixups and unwind records refer to, in `shape` order.
-    edges: Vec<NodeId>,
+    /// The nodes that fixups and unwind records refer to, in `shape` order,
+    /// in [`Signatures::edges`].
+    edges: Range<usize>,
 }
 
-struct Builder<'g, 'a, 'data> {
-    g: &'g Graph<'a, 'data>,
-    shape: Vec<u8>,
+/// The signatures that one worker built, with the storage they point into.
+#[derive(Default)]
+struct Signatures<'a> {
+    list: Vec<Signature<'a>>,
+    shapes: Vec<u8>,
     edges: Vec<NodeId>,
     /// The atoms that unwind records name as LSDAs. They compare, so that
     /// functions with equal exception tables fold, but never fold themselves.
     lsdas: Vec<NodeId>,
 }
 
-impl<'a> Builder<'_, 'a, '_> {
+impl Signatures<'_> {
+    fn shape(&self, signature: &Signature) -> &[u8] {
+        &self.shapes[signature.shape.clone()]
+    }
+}
+
+struct Builder<'g, 'a, 'data> {
+    g: &'g Graph<'a, 'data>,
+    list: Vec<Signature<'a>>,
+    /// The shape and edges of the signature being built, after those of the
+    /// finished ones.
+    shape: Vec<u8>,
+    edges: Vec<NodeId>,
+    lsdas: Vec<NodeId>,
+    // Reused from node to node.
+    fixups: Vec<Fixup>,
+    ignored: Vec<usize>,
+    body: Vec<u8>,
+    records: Vec<NodeId>,
+}
+
+impl<'g, 'a, 'data> Builder<'g, 'a, 'data> {
     fn u32(&mut self, n: u32) {
         self.shape.extend_from_slice(&n.to_le_bytes());
     }
@@ -76,11 +107,52 @@ impl<'a> Builder<'_, 'a, '_> {
         self.shape.extend_from_slice(&[r.kind, r.pc as u8, r.width]);
     }
 
-    fn take(&mut self) -> (Vec<u8>, Vec<NodeId>) {
-        (
-            std::mem::take(&mut self.shape),
-            std::mem::take(&mut self.edges),
-        )
+    fn new(g: &'g Graph<'a, 'data>) -> Self {
+        Self {
+            g,
+            list: Vec::new(),
+            shape: Vec::new(),
+            edges: Vec::new(),
+            lsdas: Vec::new(),
+            fixups: Vec::new(),
+            ignored: Vec::new(),
+            body: Vec::new(),
+            records: Vec::new(),
+        }
+    }
+
+    fn finish(self) -> Signatures<'a> {
+        Signatures {
+            list: self.list,
+            shapes: self.shape,
+            edges: self.edges,
+            lsdas: self.lsdas,
+        }
+    }
+
+    /// Adds the signature that `build` writes for `node`, or nothing when
+    /// it finds something it cannot compare. `build` returns the bytes to
+    /// compare besides the shape.
+    fn add(&mut self, node: usize, folds: bool, build: impl FnOnce(&mut Self) -> Option<&'a [u8]>) {
+        let (shape, edges, lsdas) = (self.shape.len(), self.edges.len(), self.lsdas.len());
+        let Some(bytes) = build(self) else {
+            self.shape.truncate(shape);
+            self.edges.truncate(edges);
+            self.lsdas.truncate(lsdas);
+            return;
+        };
+        let mut hasher = keel_util::fxhash::FxHasher::<26, true, false>::default();
+        hasher.write(&self.shape[shape..]);
+        hasher.write(bytes);
+        self.list.push(Signature {
+            // The graph has at most `u32::MAX` nodes.
+            node: node as u32,
+            folds,
+            hash: hasher.finish(),
+            shape: shape..self.shape.len(),
+            bytes,
+            edges: edges..self.edges.len(),
+        });
     }
 
     /// What a fixup against symbol `si` of object `oi` resolves to.
@@ -146,20 +218,23 @@ impl<'a> Builder<'_, 'a, '_> {
         self.edges.push(g.id(Node::Unit(oi, si, ui)));
         Some(())
     }
-    /// The decoded fixups of a unit, in input order.
-    fn fixups(&self, oi: usize, si: usize, ui: usize) -> Option<Vec<Fixup>> {
+    /// Decodes the fixups of a unit into `self.fixups`, in input order.
+    fn fixups(&mut self, oi: usize, si: usize, ui: usize) -> Option<()> {
         let g = self.g;
         let s = &g.linker.objects[oi].sections[si];
         let p = &g.parts[oi][si];
+        self.fixups.clear();
         if let Buckets::Ordered(ranges) = &p.buckets {
             let relocs = &s.relocs[ranges.get(ui)?.clone()];
-            return Some(relocs.iter().cloned().map(Fixup::Native).collect());
+            self.fixups
+                .extend(relocs.iter().cloned().map(Fixup::Native));
+            return Some(());
         }
-        let mut fixups = Vec::new();
-        while let Some(at) = p.buckets.fixup(ui, fixups.len()) {
-            fixups.push(read::fixups(&s.relocs[at..], 0..usize::MAX).next()?.ok()?);
+        while let Some(at) = p.buckets.fixup(ui, self.fixups.len()) {
+            self.fixups
+                .push(read::fixups(&s.relocs[at..], 0..usize::MAX).next()?.ok()?);
         }
-        Some(fixups)
+        Some(())
     }
 
     /// An atom of read-only bytes in a section that splits at symbols.
@@ -189,15 +264,17 @@ impl<'a> Builder<'_, 'a, '_> {
         self.u64((unit.start & (alignment - 1)) as u64);
         // POINTER_TO_GOT fields, whose bytes the linker ignores. Assemblers
         // leave placeholders there that vary with the field's position.
-        let mut ignored = Vec::new();
-        for fixup in self.fixups(oi, si, ui)? {
-            match fixup {
+        self.ignored.clear();
+        self.fixups(oi, si, ui)?;
+        for i in 0..self.fixups.len() {
+            match self.fixups[i].clone() {
                 Fixup::Single { reloc, addend } => {
                     if !reloc.external || reloc.kind > 9 {
                         return None;
                     }
                     if reloc.kind == 7 {
-                        ignored.push((reloc.offset as usize).checked_sub(unit.start)?);
+                        self.ignored
+                            .push((reloc.offset as usize).checked_sub(unit.start)?);
                     }
                     self.shape.push(SINGLE);
                     self.field(&reloc, unit.start);
@@ -231,16 +308,46 @@ impl<'a> Builder<'_, 'a, '_> {
             }
         }
         let bytes = s.data.get(unit.start..unit.end)?;
-        if ignored.is_empty() {
+        if self.ignored.is_empty() {
             return Some(bytes);
         }
-        let mut masked = bytes.to_vec();
-        for field in ignored {
-            masked.get_mut(field..field + 4)?.fill(0);
+        self.u32(bytes.len() as u32);
+        let masked = self.shape.len();
+        self.shape.extend_from_slice(bytes);
+        for &field in &self.ignored {
+            self.shape
+                .get_mut(masked + field..masked + field + 4)?
+                .fill(0);
         }
-        self.u32(masked.len() as u32);
-        self.shape.extend_from_slice(&masked);
         Some(&[])
+    }
+
+    /// A code atom: its own signature, then its unwind records by where
+    /// each one's range starts in it. `first` is the node of the section's
+    /// first unit.
+    fn code(
+        &mut self,
+        oi: usize,
+        si: usize,
+        id: usize,
+        first: usize,
+        function_offsets: &[u32],
+    ) -> Option<&'a [u8]> {
+        let g = self.g;
+        let bytes = self.atom(oi, si, id - first)?;
+        let mut records = std::mem::take(&mut self.records);
+        records.clear();
+        records.extend_from_slice(
+            &g.owners[g.owner_starts[id] as usize..g.owner_starts[id + 1] as usize],
+        );
+        records.sort_by_key(|record| function_offsets[record.index()]);
+        for &record in &records {
+            self.shape.push(RECORD);
+            self.u32(function_offsets[record.index()]);
+            self.edges.push(record);
+        }
+        self.records = records;
+        Some(bytes)
     }
 
     /// A compact unwind record, apart from the function it describes: its
@@ -255,8 +362,9 @@ impl<'a> Builder<'_, 'a, '_> {
         self.shape.push(COMPACT);
         self.shape.extend_from_slice(&record[8..16]);
         let mut pointers = <[u8; 16]>::try_from(&record[16..]).ok()?;
-        for fixup in self.fixups(oi, si, ri)? {
-            let (r, native) = match fixup {
+        self.fixups(oi, si, ri)?;
+        for i in 0..self.fixups.len() {
+            let (r, native) = match self.fixups[i].clone() {
                 Fixup::Single { reloc, addend: 0 } => (reloc, false),
                 Fixup::Native(reloc) if reloc.operation == Operation::Single => (reloc, true),
                 _ => return None,
@@ -302,12 +410,20 @@ impl<'a> Builder<'_, 'a, '_> {
     /// pointers are relative to their own position, so each compares by
     /// what it points to.
     fn frame(&mut self, oi: usize, si: usize, ri: usize) -> Option<()> {
+        let mut body = std::mem::take(&mut self.body);
+        let compared = self.frame_in(oi, si, ri, &mut body);
+        self.body = body;
+        compared
+    }
+    /// [`Builder::frame`], with `body` to hold the record's bytes.
+    fn frame_in(&mut self, oi: usize, si: usize, ri: usize, body: &mut Vec<u8>) -> Option<()> {
         let g = self.g;
         let linker = g.linker;
         let s = &linker.objects[oi].sections[si];
         let p = &g.parts[oi][si];
         let unit = &p.units[ri];
-        let mut body = s.data.get(unit.start..unit.end)?.to_vec();
+        body.clear();
+        body.extend_from_slice(s.data.get(unit.start..unit.end)?);
         // The length counts padding, which is removed below.
         body.get_mut(..4)?.fill(0);
         if let Some(cie) = unit.cie {
@@ -319,8 +435,9 @@ impl<'a> Builder<'_, 'a, '_> {
         } else {
             self.shape.push(CIE);
         }
-        for fixup in self.fixups(oi, si, ri)? {
-            let (anchor, plus, addend) = match fixup {
+        self.fixups(oi, si, ri)?;
+        for i in 0..self.fixups.len() {
+            let (anchor, plus, addend) = match self.fixups[i].clone() {
                 // POINTER_TO_GOT ignores the bytes of its field.
                 Fixup::Single { reloc, addend: 0 }
                     if reloc.kind == 7 && reloc.external && reloc.pc && reloc.width == 4 =>
@@ -415,97 +532,132 @@ impl<'a> Builder<'_, 'a, '_> {
 pub(super) fn fold(g: &Graph<'_, '_>, live: &[bool], function_offsets: &[u32]) -> Vec<u32> {
     let linker = g.linker;
     let count = g.nodes.len();
-    let mut b = Builder {
-        g,
-        shape: Vec::new(),
-        edges: Vec::new(),
-        lsdas: Vec::new(),
-    };
-    let mut signatures: Vec<Signature> = Vec::new();
-    // Unwind records first: they say which atoms are LSDAs.
-    for (id, node) in g.nodes.iter().enumerate().filter(|&(id, _)| live[id]) {
-        let compared = match *node {
-            Node::Unit(oi, si, ri) if g.records(oi, si) => {
-                if linker.objects[oi].sections[si].is_compact_unwind() {
-                    b.compact(oi, si, ri)
-                } else {
-                    b.frame(oi, si, ri)
+    // Each object's unwind records and code, on the linker's workers.
+    let mut built = crate::parallel::map(
+        (0..linker.objects.len()).collect(),
+        |&oi| object_cost(&linker.objects[oi]),
+        32768,
+        |oi| {
+            let o = &linker.objects[oi];
+            let mut b = Builder::new(g);
+            for (si, s) in o.sections.iter().enumerate() {
+                let first = g.first[oi][si];
+                let units = first..first + g.parts[oi][si].units.len();
+                let alive = units.filter(|&id| live[id]);
+                if g.records(oi, si) {
+                    let compact = s.is_compact_unwind();
+                    for id in alive {
+                        b.add(id, false, |b| {
+                            if compact {
+                                b.compact(oi, si, id - first)?;
+                            } else {
+                                b.frame(oi, si, id - first)?;
+                            }
+                            Some(&[][..])
+                        });
+                    }
+                } else if s.flags & 0x8000_0400 != 0 {
+                    for id in alive {
+                        b.add(id, true, |b| b.code(oi, si, id, first, function_offsets));
+                    }
                 }
             }
-            Node::Unwind(oi, ui) => b.native(oi, ui),
-            _ => continue,
-        };
-        let (shape, edges) = b.take();
-        if compared.is_some() {
-            signatures.push(Signature {
-                node: id,
-                folds: false,
-                shape,
-                bytes: &[],
-                edges,
-            });
-        }
-    }
-    let mut lsda = vec![false; count];
-    for node in std::mem::take(&mut b.lsdas) {
-        lsda[node.index()] = true;
-    }
-    for (id, node) in g.nodes.iter().enumerate().filter(|&(id, _)| live[id]) {
-        let Node::Unit(oi, si, ui) = *node else {
-            continue;
-        };
-        let code = linker.objects[oi].sections[si].flags & 0x8000_0400 != 0;
-        if g.records(oi, si) || !(code || lsda[id]) {
-            continue;
-        }
-        let bytes = b.atom(oi, si, ui);
-        if bytes.is_some() && code {
-            // A function's unwind records, by where each one's range starts.
-            let mut records =
-                g.owners[g.owner_starts[id] as usize..g.owner_starts[id + 1] as usize].to_vec();
-            records.sort_by_key(|record| function_offsets[record.index()]);
-            for record in records {
-                b.shape.push(RECORD);
-                b.u32(function_offsets[record.index()]);
-                b.edges.push(record);
+            let first = g.unwind_first[oi];
+            for id in (first..first + o.unwind.len()).filter(|&id| live[id]) {
+                b.add(id, false, |b| b.native(oi, id - first).map(|()| &[][..]));
+            }
+            b.finish()
+        },
+    );
+    // The records say which atoms are LSDAs. Those outside code compare too.
+    let mut lsdas: Vec<Vec<usize>> = vec![Vec::new(); linker.objects.len()];
+    for signatures in &built {
+        for lsda in &signatures.lsdas {
+            if let Node::Unit(oi, si, _) = g.nodes[lsda.index()]
+                && live[lsda.index()]
+                && !g.records(oi, si)
+                && linker.objects[oi].sections[si].flags & 0x8000_0400 == 0
+            {
+                lsdas[oi].push(lsda.index());
             }
         }
-        let (shape, edges) = b.take();
-        if let Some(bytes) = bytes {
-            signatures.push(Signature {
-                node: id,
-                folds: code,
-                shape,
-                bytes,
-                edges,
-            });
-        }
     }
+    lsdas.retain_mut(|nodes| {
+        nodes.sort_unstable();
+        nodes.dedup();
+        !nodes.is_empty()
+    });
+    built.extend(crate::parallel::map(lsdas, Vec::len, 1024, |nodes| {
+        let mut b = Builder::new(g);
+        for id in nodes {
+            if let Node::Unit(oi, si, ui) = g.nodes[id] {
+                b.add(id, false, |b| b.atom(oi, si, ui));
+            }
+        }
+        b.finish()
+    }));
     // One class per node, then one per signature. A class number above
     // every node number names a class of signatures.
+    let total: usize = built.iter().map(|signatures| signatures.list.len()).sum();
     let Some(base) = u32::try_from(count)
         .ok()
-        .filter(|base| base.checked_add(signatures.len() as u32).is_some())
+        .filter(|&base| u32::try_from(total).is_ok_and(|total| base.checked_add(total).is_some()))
     else {
         // Unreachable below two billion nodes. Nothing folds.
         return Vec::new();
     };
     let mut class: Vec<u32> = (0..base).collect();
-    let mut of = Vec::with_capacity(signatures.len());
-    let mut shapes: Map<(&[u8], &[u8]), u32> = Map::default();
-    for signature in &signatures {
-        let fresh = shapes.len() as u32;
-        let local = *shapes
-            .entry((&signature.shape, signature.bytes))
-            .or_insert(fresh);
-        class[signature.node] = base + local;
-        of.push(local);
+    let mut graph = Edges {
+        nodes: Vec::with_capacity(total),
+        folds: Vec::with_capacity(total),
+        starts: Vec::with_capacity(total + 1),
+        edges: Vec::with_capacity(built.iter().map(|s| s.edges.len()).sum()),
+    };
+    // Signatures with one hash are candidates for one class. `heads` has the
+    // first class of each hash, `chain` the next class with the same hash,
+    // and `first` the signature that started each class.
+    const NONE: u32 = u32::MAX;
+    let mut heads: Map<u64, u32> = Map::default();
+    heads.reserve(total);
+    let mut chain: Vec<u32> = Vec::new();
+    let mut first: Vec<(&Signatures, &Signature)> = Vec::new();
+    let mut of = Vec::with_capacity(total);
+    for signatures in &built {
+        for signature in &signatures.list {
+            let fresh = first.len() as u32;
+            let mut local = *heads.entry(signature.hash).or_insert(fresh);
+            while local != fresh {
+                let (others, other) = first[local as usize];
+                if other.bytes == signature.bytes
+                    && others.shape(other) == signatures.shape(signature)
+                {
+                    break;
+                }
+                if chain[local as usize] == NONE {
+                    chain[local as usize] = fresh;
+                }
+                local = chain[local as usize];
+            }
+            if local == fresh {
+                first.push((signatures, signature));
+                chain.push(NONE);
+            }
+            class[signature.node as usize] = base + local;
+            of.push(local);
+            graph.nodes.push(signature.node);
+            graph.folds.push(signature.folds);
+            graph.starts.push(graph.edges.len());
+            graph
+                .edges
+                .extend_from_slice(&signatures.edges[signature.edges.clone()]);
+        }
     }
-    let classes = shapes.len();
-    drop(shapes);
-
-    let mut partition = Partition::new(&signatures, of, classes, base, count);
-    partition.refine(&signatures, &mut class);
+    graph.starts.push(graph.edges.len());
+    let classes = first.len();
+    drop((heads, chain, first));
+    drop(built);
+    let mut partition = Partition::new(&graph, of, classes, base, count);
+    partition.refine(&graph, &mut class);
 
     // The first copy in input order stays.
     let mut keepers = vec![UNFOLDED; count];
@@ -515,9 +667,8 @@ pub(super) fn fold(g: &Graph<'_, '_>, live: &[bool], function_offsets: &[u32]) -
         let folding = || {
             members
                 .iter()
-                .map(|&member| &signatures[member as usize])
-                .filter(|signature| signature.folds)
-                .map(|signature| signature.node as u32)
+                .filter(|&&member| graph.folds[member as usize])
+                .map(|&member| graph.nodes[member as usize])
         };
         let Some(keeper) = folding().min() else {
             continue;
@@ -528,6 +679,22 @@ pub(super) fn fold(g: &Graph<'_, '_>, live: &[bool], function_offsets: &[u32]) -
         }
     }
     if any { keepers } else { Vec::new() }
+}
+
+/// What refinement reads of the signatures: each one's node and the nodes
+/// it refers to, `edges[starts[s]..starts[s + 1]]`.
+struct Edges {
+    nodes: Vec<u32>,
+    folds: Vec<bool>,
+    starts: Vec<usize>,
+    edges: Vec<NodeId>,
+}
+
+impl Edges {
+    fn of(&self, signature: u32) -> &[NodeId] {
+        let signature = signature as usize;
+        &self.edges[self.starts[signature]..self.starts[signature + 1]]
+    }
 }
 
 /// The classes of the signatures, as ranges of one array, so that a class
@@ -559,13 +726,7 @@ struct Partition {
 impl Partition {
     /// `of` gives each signature's class out of `classes`, and `count` is
     /// the number of nodes.
-    fn new(
-        signatures: &[Signature],
-        of: Vec<u32>,
-        classes: usize,
-        base: u32,
-        count: usize,
-    ) -> Self {
+    fn new(graph: &Edges, of: Vec<u32>, classes: usize, base: u32, count: usize) -> Self {
         let mut ranges = vec![(0u32, 0u32); classes];
         for &class in &of {
             ranges[class as usize].1 += 1;
@@ -594,39 +755,33 @@ impl Partition {
             }
         }
         const NONE: u32 = u32::MAX;
+        let splits = |signature: usize| waiting[of[signature] as usize] != 0;
         let mut signature_of = vec![NONE; count];
-        for (signature, s) in signatures.iter().enumerate() {
-            if waiting[of[signature] as usize] != 0 {
-                signature_of[s.node] = signature as u32;
+        for (signature, &node) in graph.nodes.iter().enumerate() {
+            if splits(signature) {
+                signature_of[node as usize] = signature as u32;
             }
         }
-        let splits = |signature: usize| waiting[of[signature] as usize] != 0;
+        // The edges between signatures that can split, found once.
+        let mut found: Vec<(u32, u32)> = Vec::new();
         let mut referrer_starts = vec![0usize; of.len() + 1];
-        for (signature, s) in signatures.iter().enumerate() {
-            if splits(signature) {
-                for edge in &s.edges {
-                    let target = signature_of[edge.index()];
-                    if target != NONE {
-                        referrer_starts[target as usize + 1] += 1;
-                    }
+        for signature in (0..of.len()).filter(|&signature| splits(signature)) {
+            for edge in graph.of(signature as u32) {
+                let target = signature_of[edge.index()];
+                if target != NONE {
+                    found.push((target, signature as u32));
+                    referrer_starts[target as usize + 1] += 1;
                 }
             }
         }
         for signature in 0..of.len() {
             referrer_starts[signature + 1] += referrer_starts[signature];
         }
-        let mut referrers = vec![0; referrer_starts[of.len()]];
+        let mut referrers = vec![0; found.len()];
         let mut next = referrer_starts.clone();
-        for (signature, s) in signatures.iter().enumerate() {
-            if splits(signature) {
-                for edge in &s.edges {
-                    let target = signature_of[edge.index()];
-                    if target != NONE {
-                        referrers[next[target as usize]] = signature as u32;
-                        next[target as usize] += 1;
-                    }
-                }
-            }
+        for (target, signature) in found {
+            referrers[next[target as usize]] = signature;
+            next[target as usize] += 1;
         }
         Self {
             members,
@@ -649,30 +804,22 @@ impl Partition {
     /// When a class splits, its largest part keeps the class number, so a
     /// node changes class at most log2(nodes) times and the work is bounded
     /// without a limit on rounds.
-    fn refine(&mut self, signatures: &[Signature], class: &mut [u32]) {
+    fn refine(&mut self, graph: &Edges, class: &mut [u32]) {
         let hash = |signature: u32, class: &[u32]| {
-            signatures[signature as usize]
-                .edges
-                .iter()
-                .fold(0u64, |hash, edge| {
-                    (hash.rotate_left(5) ^ u64::from(class[edge.index()]))
-                        .wrapping_mul(0x517c_c1b7_2722_0a95)
-                })
+            graph.of(signature).iter().fold(0u64, |hash, edge| {
+                (hash.rotate_left(5) ^ u64::from(class[edge.index()]))
+                    .wrapping_mul(0x517c_c1b7_2722_0a95)
+            })
         };
         let same = |a: u32, b: u32, class: &[u32]| {
-            let (a, b) = (&signatures[a as usize].edges, &signatures[b as usize].edges);
+            let (a, b) = (graph.of(a), graph.of(b));
             a.len() == b.len()
                 && a.iter()
                     .zip(b)
                     .all(|(a, b)| class[a.index()] == class[b.index()])
         };
         let order = |a: u32, b: u32, class: &[u32]| {
-            let key = |s: u32| {
-                signatures[s as usize]
-                    .edges
-                    .iter()
-                    .map(|edge| class[edge.index()])
-            };
+            let key = |s: u32| graph.of(s).iter().map(|edge| class[edge.index()]);
             key(a).cmp(key(b))
         };
         // The waiting members of the class at hand, by the hash of the
@@ -738,7 +885,7 @@ impl Partition {
                 self.waiting.push(0);
                 for &member in &self.members[begin as usize..end as usize] {
                     self.of[member as usize] = new;
-                    class[signatures[member as usize].node] = self.base + new;
+                    class[graph.nodes[member as usize] as usize] = self.base + new;
                     moved.push(member);
                 }
             }

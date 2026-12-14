@@ -131,6 +131,7 @@ pub(crate) const ADDEND: u8 = object::macho::ARM64_RELOC_ADDEND;
 
 /// One relocation after ARM64_RELOC_ADDEND prefixes and
 /// SUBTRACTOR/UNSIGNED pairs are decoded and validated.
+#[derive(Clone)]
 pub(crate) enum Fixup {
     Native(Reloc),
     /// `addend` is the signed 24-bit value of a preceding ADDEND, or 0.
