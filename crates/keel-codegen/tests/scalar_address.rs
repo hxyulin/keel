@@ -93,21 +93,83 @@ fn displacement_limits_and_selection_tiers() {
     }
 }
 #[test]
-fn x86_folds_shared_and_cross_block_displacements() {
+fn shared_displacements_fold_and_x86_also_folds_across_blocks() {
     let shared = source("i8", 8, "v4 = load.i8 v2\n v5 = iadd v3, v4\n return v5");
     let cross =
         source("i8", 8, "return v3").replace("v3 = load", "jump block1\nblock1:\n v3 = load");
     for target in [Target::Aarch64AppleDarwin, Target::X86_64LinuxGnu] {
-        for src in [&shared, &cross] {
+        for (src, arm_matches) in [(&shared, true), (&cross, false)] {
             let selected = output(src, target, SelectionOptions::ALL);
             let baseline = output(src, target, SelectionOptions::default());
+            let matches = target == Target::X86_64LinuxGnu || arm_matches;
             assert_eq!(
-                instruction_count(&selected, "add") + usize::from(target == Target::X86_64LinuxGnu),
+                instruction_count(&selected, "add") + usize::from(matches),
                 instruction_count(&baseline, "add"),
                 "{selected}"
             );
         }
     }
+}
+
+#[test]
+fn aarch64_folds_a_shared_displacement_only_when_every_use_encodes_it() {
+    let update = |offset: i64, tail: &str| {
+        format!(
+            "decl @sink(ptr)
+func @f(ptr, f64) {{
+ ss0 = stack_slot 32, align 8
+block0(v0: ptr, v1: f64):
+ v2 = iconst.i64 {offset}
+ v3 = ptradd v0, v2
+ v4 = load.f64 v3
+ v5 = fmul v4, v1
+ store v5, v3
+{tail} return
+}}"
+        )
+    };
+    let adds = |src: &str| {
+        let selected = output(src, Target::Aarch64AppleDarwin, SelectionOptions::ALL);
+        let baseline = output(src, Target::Aarch64AppleDarwin, SelectionOptions::default());
+        let count = |asm: &str| instruction_count(asm, "add");
+        (count(&baseline) - count(&selected), selected)
+    };
+    // The load and the store both address the element from the base.
+    let (folded, text) = adds(&update(8, ""));
+    assert_eq!(folded, 1, "{text}");
+    assert_eq!(text.matches(", #8]").count(), 2, "{text}");
+    // A call takes the address as a value, so it needs a register anyway.
+    let (folded, text) = adds(&update(8, " call @sink(v3)\n"));
+    assert_eq!(folded, 0, "{text}");
+    // A byte access reaches offset 260. A doubleword access does not: 260
+    // is neither a multiple of eight nor within the unscaled range.
+    let (folded, text) = adds(&update(260, " v6 = load.i8 v3\n store v6, v0\n"));
+    assert_eq!(folded, 0, "{text}");
+    // The scaled form ends at 4,095 doublewords and the unscaled one at
+    // -256. One step past either, a register takes the address.
+    for (offset, folds) in [(32760, true), (32768, false), (-256, true), (-257, false)] {
+        let text = output(
+            &update(offset, ""),
+            Target::Aarch64AppleDarwin,
+            SelectionOptions::ALL,
+        );
+        let named = text.matches(&format!(", #{offset}]")).count();
+        assert_eq!(named, if folds { 2 } else { 0 }, "{offset}\n{text}");
+        let computed = text
+            .lines()
+            .map(str::trim_start)
+            .filter(|l| (l.starts_with("add\t") || l.starts_with("sub\t")) && !l.contains("sp"))
+            .count();
+        assert_eq!(computed, usize::from(!folds), "{offset}\n{text}");
+    }
+    // Three uses, and a stack slot as the base.
+    let (folded, text) = adds(&update(16, " v6 = load.i64 v3\n store v6, v0\n"));
+    assert_eq!(folded, 1, "{text}");
+    let slot = update(16, "")
+        .replace("ptradd v0, v2", "ptradd v9, v2")
+        .replace(" v2 = iconst", " v9 = stack_addr ss0\n v2 = iconst");
+    let (folded, text) = adds(&slot);
+    assert_eq!(folded, 1, "{text}");
 }
 
 #[test]

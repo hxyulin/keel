@@ -470,7 +470,10 @@ the index load, address adjustment and padding.
 
 Loads and stores consume a single-use, same-block `ptradd` of a constant that
 is a multiple of the access size up to 4,095 units, or any offset from -256 to
-255 (`ldur` and `stur`).
+255 (`ldur` and `stur`). An address with several uses folds the same way when
+every use is a load or a store in its block that can encode the offset. Each
+access then addresses from the base, and the sum takes no register. An address
+that is also a value, such as a call argument, stays in a register.
 
 Scalar loads and stores can consume a single-use, same-block `ptradd` with an
 i64 register offset. A single-use i64 shift is absorbed when its masked count

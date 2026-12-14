@@ -1288,8 +1288,11 @@ impl Selection {
             Some(uses) => std::borrow::Cow::Borrowed(uses),
             None => std::borrow::Cow::Owned(crate::fold::use_counts(func)),
         };
-        if options.trees && target == Target::Aarch64 && plan.enabled(Cover::IndexedAddress) {
-            crate::aarch64::indexed_address::select(func, &mut plan);
+        if options.trees
+            && target == Target::Aarch64
+            && (plan.enabled(Cover::IndexedAddress) || plan.enabled(Cover::OffsetAddress))
+        {
+            crate::aarch64::indexed_address::select(func, &mut plan, &uses);
         }
         let facts = crate::value_bits::ValueBits::new(func);
         let opaque_flags = std::cell::OnceCell::new();

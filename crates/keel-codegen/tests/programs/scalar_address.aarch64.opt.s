@@ -24,7 +24,7 @@ Lscalar_read8_end:
 	.p2align	2
 _scalar_signed:
 Lscalar_signed_begin:
-	; regalloc: v0=x9 v2=x10 v4=x11 v5=x10 v6=x10 v8=x9 v10=x11 v13=x9 v14=x9 v15=x9
+	; regalloc: v0=x9 v2=x10 v4=x11 v5=x10 v6=x10 v10=x11 v13=x9 v14=x9 v15=x9
 	.cfi_startproc
 	.cfi_def_cfa_offset 0
 	mov	x9, x0
@@ -40,13 +40,12 @@ Lscalar_signed_block0:
 	; v6 = uext.i64 v5
 	; v7 = iconst.i64 2
 	; v8 = ptradd v0, v7
-	add	x9, x9, #2
 	; v9 = load.i16 v8
 	; v10 = sext.i64 v9
-	ldrsh	x11, [x9]
+	ldrsh	x11, [x9, #2]
 	; v12 = load.i32 align 2 v8
 	; v13 = sext.i64 v12
-	ldrsw	x9, [x9]
+	ldrsw	x9, [x9, #2]
 	; v14 = isub v10, v13
 	sub	x9, x11, x9
 	; v15 = iadd v6, v14
