@@ -169,3 +169,158 @@ pad:
   call void @__cxa_end_catch()
   ret i32 -5
 }
+
+; Promotion paths that need a real throw. In @eh_spin the invoke's block is
+; its own normal destination, so both locals cross a split normal edge until
+; the throw that ends the loop. The pad of @eh_retry stores to a local and
+; enters the loop header again. In @eh_carry the first invoke's result is
+; used in a loop header that a second invoke also enters.
+define i32 @eh_spin(i32 %x) personality ptr @__gxx_personality_v0 {
+entry:
+  %n = alloca i32
+  %sum = alloca i32
+  store i32 0, ptr %n
+  store i32 0, ptr %sum
+  br label %body
+body:
+  %nv = load i32, ptr %n
+  %sv = load i32, ptr %sum
+  %n1 = add i32 %nv, 1
+  store i32 %n1, ptr %n
+  %p = mul i32 %nv, %x
+  %s1 = add i32 %sv, %p
+  store i32 %s1, ptr %sum
+  %arg = sub i32 %x, %nv
+  %r = invoke i32 @eh_throw(i32 %arg) to label %body unwind label %pad
+pad:
+  %lp = landingpad {ptr, i32} catch ptr null
+  %ex = extractvalue {ptr, i32} %lp, 0
+  %obj = call ptr @__cxa_begin_catch(ptr %ex)
+  call void @__cxa_end_catch()
+  %pn = load i32, ptr %n
+  %ps = load i32, ptr %sum
+  %m = mul i32 %pn, 100
+  %s = add i32 %m, %ps
+  ret i32 %s
+}
+define i32 @eh_retry(i32 %x) personality ptr @__gxx_personality_v0 {
+entry:
+  %acc = alloca i32
+  %i = alloca i32
+  store i32 7, ptr %acc
+  store i32 0, ptr %i
+  br label %head
+head:
+  %iv = load i32, ptr %i
+  %more = icmp slt i32 %iv, 6
+  br i1 %more, label %body, label %done
+body:
+  %a0 = load i32, ptr %acc
+  %v = add i32 %x, %iv
+  %i1 = add i32 %iv, 1
+  store i32 %i1, ptr %i
+  %a1 = add i32 %a0, %v
+  store i32 %a1, ptr %acc
+  %r = invoke i32 @eh_throw(i32 %v) to label %head unwind label %pad
+done:
+  %res = load i32, ptr %acc
+  ret i32 %res
+pad:
+  %lp = landingpad {ptr, i32} catch ptr null
+  %ex = extractvalue {ptr, i32} %lp, 0
+  %obj = call ptr @__cxa_begin_catch(ptr %ex)
+  call void @__cxa_end_catch()
+  %pa = load i32, ptr %acc
+  %pb = add i32 %pa, 1000
+  store i32 %pb, ptr %acc
+  %pi = load i32, ptr %i
+  call void @eh_cleanup(i32 %pi)
+  br label %head
+}
+define i32 @eh_carry(i32 %x) personality ptr @__gxx_personality_v0 {
+entry:
+  %n = alloca i32
+  %sum = alloca i32
+  store i32 0, ptr %n
+  store i32 %x, ptr %sum
+  %first = invoke i32 @eh_throw(i32 %x) to label %head unwind label %early
+head:
+  %nv = load i32, ptr %n
+  %more = icmp slt i32 %nv, 3
+  br i1 %more, label %body, label %done
+body:
+  %n1 = add i32 %nv, 1
+  store i32 %n1, ptr %n
+  %sv = load i32, ptr %sum
+  %s1 = add i32 %sv, %first
+  %s2 = add i32 %s1, %nv
+  store i32 %s2, ptr %sum
+  %t = sub i32 %first, 20
+  %arg = add i32 %t, %nv
+  %again = invoke i32 @eh_throw(i32 %arg) to label %head unwind label %late
+done:
+  %res = load i32, ptr %sum
+  ret i32 %res
+early:
+  %lp0 = landingpad {ptr, i32} catch ptr null
+  %ex0 = extractvalue {ptr, i32} %lp0, 0
+  %obj0 = call ptr @__cxa_begin_catch(ptr %ex0)
+  call void @__cxa_end_catch()
+  ret i32 -1
+late:
+  %lp1 = landingpad {ptr, i32} catch ptr null
+  %ex1 = extractvalue {ptr, i32} %lp1, 0
+  %obj1 = call ptr @__cxa_begin_catch(ptr %ex1)
+  call void @__cxa_end_catch()
+  %ps = load i32, ptr %sum
+  %pn = load i32, ptr %n
+  %m = mul i32 %pn, 10000
+  %s = add i32 %ps, %m
+  %s3 = add i32 %s, 500
+  ret i32 %s3
+}
+; @eh_pick tells an int from another exception by its selector. Its copy in
+; @eh_select names the same type, whose position in the type table of
+; @eh_select differs: the pad of @eh_select lists double first.
+@_ZTIi = external constant ptr
+@_ZTId = external constant ptr
+declare i32 @llvm.eh.typeid.for.p0(ptr)
+define internal i32 @eh_pick(i32 %v) personality ptr @__gxx_personality_v0 {
+entry:
+  %r = invoke i32 @eh_throw(i32 %v) to label %ok unwind label %pad
+ok:
+  ret i32 %r
+pad:
+  %lp = landingpad {ptr, i32} cleanup catch ptr @_ZTIi
+  %ex = extractvalue {ptr, i32} %lp, 0
+  %sel = extractvalue {ptr, i32} %lp, 1
+  %tid = call i32 @llvm.eh.typeid.for.p0(ptr @_ZTIi)
+  %is = icmp eq i32 %sel, %tid
+  br i1 %is, label %caught, label %other
+caught:
+  %obj = call ptr @__cxa_begin_catch(ptr %ex)
+  call void @__cxa_end_catch()
+  ret i32 111
+other:
+  call void @eh_cleanup(i32 %v)
+  resume {ptr, i32} %lp
+}
+define i32 @eh_select(i32 %x) personality ptr @__gxx_personality_v0 {
+entry:
+  %x1 = add i32 %x, 1
+  %a = invoke i32 @eh_throw(i32 %x1) to label %ok unwind label %pad
+ok:
+  %b = call i32 @eh_pick(i32 %x)
+  %c = add i32 %a, %b
+  ret i32 %c
+pad:
+  %lp = landingpad {ptr, i32} catch ptr @_ZTId catch ptr @_ZTIi
+  %ex = extractvalue {ptr, i32} %lp, 0
+  %sel = extractvalue {ptr, i32} %lp, 1
+  %tid = call i32 @llvm.eh.typeid.for.p0(ptr @_ZTId)
+  %is = icmp eq i32 %sel, %tid
+  %obj = call ptr @__cxa_begin_catch(ptr %ex)
+  call void @__cxa_end_catch()
+  %res = select i1 %is, i32 2222, i32 3333
+  ret i32 %res
+}

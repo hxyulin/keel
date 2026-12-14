@@ -11,6 +11,10 @@ extern "C" int eh_loop(int);
 extern "C" int eh_pass(int);
 extern "C" int eh_outer(int);
 extern "C" int eh_mixed(int);
+extern "C" int eh_spin(int);
+extern "C" int eh_retry(int);
+extern "C" int eh_carry(int);
+extern "C" int eh_select(int);
 static int cleaned, last;
 extern "C" void eh_cleanup(int x) noexcept { ++cleaned; last = x; }
 extern "C" int eh_throw(int x) {
@@ -55,6 +59,41 @@ static int pass_model(int x) {
   int a = step(5, x);
   return throws(a) ? -9 : 2 * a;
 }
+// The loop of eh_spin ends at the first argument that throws.
+static int spin_model(int x) {
+  int sum = 0;
+  for (int n = 0;; ++n) {
+    sum += n * x;
+    if (throws(x - n)) return (n + 1) * 100 + sum;
+  }
+}
+// The pad of eh_retry adds 1000, reports the next index and continues.
+static int retry_model(int x, int *pads, int *reported) {
+  int acc = 7;
+  *pads = *reported = 0;
+  for (int i = 0; i < 6; ++i) {
+    acc += x + i;
+    if (throws(x + i)) { acc += 1000; ++*pads; *reported = i + 1; }
+  }
+  return acc;
+}
+static int carry_model(int x) {
+  if (throws(x)) return -1;
+  int first = 2 * x, sum = x;
+  for (int n = 0; n < 3; ++n) {
+    sum += first + n;
+    if (throws(first - 20 + n)) return sum + (n + 1) * 10000 + 500;
+  }
+  return sum;
+}
+// eh_select catches what its own invoke throws. eh_pick catches an int and
+// cleans up and resumes for a double, which then leaves eh_select.
+static int select_model(int x) {
+  if (throws(x + 1)) return x + 1 < 0 ? 3333 : 2222;
+  if (x < 0) return 2 * (x + 1) + 111;
+  if (x == 1000) return -702;
+  return 2 * (x + 1) + 2 * x;
+}
 int main() {
   int cases = 0;
   for (int x = -128; x <= 1001; ++x) {
@@ -86,6 +125,16 @@ int main() {
       assert(cleaned == (throws(x) ? 1 : 0));
       if (throws(x)) assert(last == x);
     }
+    assert(eh_spin(x) == spin_model(x));
+    int pads, reported;
+    cleaned = 0; last = 0;
+    assert(eh_retry(x) == retry_model(x, &pads, &reported));
+    assert(cleaned == pads && last == reported);
+    assert(eh_carry(x) == carry_model(x));
+    cleaned = 0; last = 0;
+    assert(escaped(eh_select, x) == select_model(x));
+    assert(cleaned == (x == 1000 ? 1 : 0));
+    if (x == 1000) assert(last == x);
     ++cases;
   }
   std::printf("EH: %d independently asserted inputs\n", cases);

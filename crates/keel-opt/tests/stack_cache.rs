@@ -90,6 +90,57 @@ block3:
     );
 }
 
+/// A function with an invoke is not cached. An invoke is a call, which may
+/// write the captured slot, and no cached field could reach its destinations:
+/// they take no arguments. The same loop without the invoke is cached.
+#[test]
+fn a_function_with_an_invoke_is_not_cached() {
+    let source = |step: &str, pad: &str| {
+        format!(
+            "decl @init(ptr,ptr)
+decl @may()
+decl @personality()
+func @p(i64,ptr) -> ptr personality @personality {{
+ ss0 = stack_slot 8, align 8
+block0(v0: i64,v1: ptr):
+ v2 = stack_addr ss0
+ call @init(v2,v1)
+ v3 = iconst.i64 0
+ jump block1(v3)
+block1(v4: i64):
+ v5 = icmp.ult v4,v0
+ brif v5,block2,block3
+block2:
+ v6 = load.ptr v2
+ store v1,v2
+{step}block4:
+ v7 = iconst.i64 1
+ v8 = iadd v4,v7
+ jump block1(v8)
+block3:
+ v9 = load.ptr v2
+ return v9
+{pad}}}"
+        )
+    };
+    let run = |text: &str| {
+        let mut m = keel_ir::parse(text).unwrap();
+        keel_ir::verify_module(&m).unwrap();
+        let before = m.to_string();
+        keel_opt::run_passes(&mut m, &["stack-promote", "phi-simplify", "dce"]).unwrap();
+        keel_ir::verify_module(&m).unwrap();
+        (before, m.to_string())
+    };
+    let (before, after) = run(&source(
+        " invoke @may(),block4,block5\n",
+        "block5:\n v10,v11 = landingpad cleanup\n trap\n",
+    ));
+    assert_eq!(before, after);
+    let (before, after) = run(&source(" jump block4\n", ""));
+    assert_ne!(before, after);
+    assert!(!after.contains("store"), "{after}");
+}
+
 /// A slot with lifetime markers is not cached, since the cut can come before
 /// its start. Its markers do not stop another slot from being cached.
 #[test]
