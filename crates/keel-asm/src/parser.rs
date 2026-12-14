@@ -556,12 +556,28 @@ pub(super) fn assemble(
     metrics: bool,
     features: crate::TargetFeatures,
 ) -> Result<(Assembly, Vec<InstructionLocation>), Error> {
-    match assemble_plain(program::Input::Text(source), metrics, features) {
+    assemble_text(source, metrics, features, Default::default())
+}
+
+fn assemble_text(
+    source: &str,
+    metrics: bool,
+    features: crate::TargetFeatures,
+    personalities: crate::CompactPersonalities,
+) -> Result<(Assembly, Vec<InstructionLocation>), Error> {
+    let plain = |source| {
+        assemble_plain(
+            program::Input::Text(source),
+            metrics,
+            features,
+            personalities,
+        )
+    };
+    match plain(source) {
         Err(error) if preprocess::required(&error) => {
             let expanded = preprocess::expand(source)?;
             let (assembly, mut locations) =
-                assemble_plain(program::Input::Text(&expanded.source), metrics, features)
-                    .map_err(|error| expanded.remap(error))?;
+                plain(&expanded.source).map_err(|error| expanded.remap(error))?;
             for location in &mut locations {
                 location.line = expanded.original_line(location.line);
             }
@@ -575,22 +591,31 @@ pub(super) fn assemble_program(
     source: &keel_asm_ir::Program,
     features: crate::TargetFeatures,
 ) -> Result<Assembly, Error> {
-    assemble_structured(program::Input::Program(source), features)
+    assemble_structured(
+        program::Input::Program(source),
+        features,
+        Default::default(),
+    )
 }
 
 pub(super) fn assemble_compact(source: &program::Compact) -> Result<Assembly, Error> {
-    assemble_structured(program::Input::Compact(source), source.features())
+    assemble_structured(
+        program::Input::Compact(source),
+        source.features(),
+        source.personalities,
+    )
 }
 
 fn assemble_structured(
     source: program::Input<'_>,
     features: crate::TargetFeatures,
+    personalities: crate::CompactPersonalities,
 ) -> Result<Assembly, Error> {
-    match assemble_plain(source, false, features) {
+    match assemble_plain(source, false, features, personalities) {
         Err(e) if preprocess::required(&e) => {
             // Rare inline-assembly macro fallback, explicit and fully validated.
             let text = program::materialize(source, features)?;
-            assemble(&text, false, features).map(|(assembly, _)| assembly)
+            assemble_text(&text, false, features, personalities).map(|(assembly, _)| assembly)
         }
         result => result.map(|(assembly, _)| assembly),
     }
@@ -600,6 +625,7 @@ fn assemble_plain(
     source: program::Input<'_>,
     metrics: bool,
     features: crate::TargetFeatures,
+    personalities: crate::CompactPersonalities,
 ) -> Result<(Assembly, Vec<InstructionLocation>), Error> {
     let mut previous = None;
     // Populate only on a second pass: ordinary single-pass input retains no
@@ -618,6 +644,7 @@ fn assemble_plain(
             previous.as_ref(),
             metrics,
             features,
+            personalities,
             &mut fixed_words,
             &mut leb_widths,
         )?;
@@ -868,6 +895,7 @@ fn assemble_pass(
     previous: Option<&BTreeMap<String, data::Location>>,
     metrics: bool,
     features: crate::TargetFeatures,
+    personalities: crate::CompactPersonalities,
     fixed_words: &mut Vec<u64>,
     leb_widths: &mut Vec<u8>,
 ) -> Result<(Assembly, bool, Vec<InstructionLocation>), Error> {
@@ -906,7 +934,12 @@ fn assemble_pass(
         relocations: Vec::new(),
         sections: Vec::new(),
     };
-    let mut debug = debug::Debug::new(&arena, reservations.frames, reservations.rows);
+    let mut debug = debug::Debug::new(
+        &arena,
+        reservations.frames,
+        reservations.rows,
+        personalities,
+    );
     let mut prefix = String::from("Lkeel_metadata_");
     while source.contains(&prefix) {
         prefix.push('_');
@@ -2202,6 +2235,7 @@ mod layout_replay_tests {
                 previous.as_ref(),
                 true,
                 crate::TargetFeatures::default(),
+                Default::default(),
                 &mut words,
                 &mut widths.clone(),
             )
@@ -2211,6 +2245,7 @@ mod layout_replay_tests {
                 previous.as_ref(),
                 true,
                 crate::TargetFeatures::default(),
+                Default::default(),
                 &mut Vec::new(),
                 &mut widths,
             )

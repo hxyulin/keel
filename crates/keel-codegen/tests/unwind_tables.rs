@@ -341,6 +341,55 @@ fn darwin_saved_registers_take_compact_unwind() {
     assert!(text.contains("stp\tx19, x20, "), "{text}");
 }
 
+/// A front end with its own personality routine assembles its chunks with
+/// `CompactPersonalities::Any` to keep its landing-pad frames out of
+/// `__eh_frame`. The default keeps a DWARF entry for each.
+#[test]
+fn any_personality_takes_compact_unwind_through_the_program_assembler() {
+    let source = include_str!("programs/exceptions.keel")
+        .replace("__gxx_personality_v0", "keel_test_personality");
+    let module = keel_ir::parse(&source).unwrap();
+    let pipeline = CodegenPipeline {
+        selector: &SelectionTier::Full,
+        allocator: &AllocationTier::Full,
+    };
+    let object = |personalities| {
+        let mut assembler = keel_asm::ProgramAssembler::new(Default::default())
+            .with_compact_personalities(personalities);
+        keel_codegen::Request::new(Target::Aarch64AppleDarwin, pipeline)
+            .program_chunks(&module, &mut |chunk| assembler.push(chunk))
+            .unwrap();
+        assembler.finish().unwrap()
+    };
+    let canonical = object(keel_asm::CompactPersonalities::Canonical);
+    let any = object(keel_asm::CompactPersonalities::Any);
+    let landing_pads = source.matches(" personality @").count();
+    let count = |object: &[u8], accept: fn(u32) -> bool| {
+        let encodings = compact_encodings(object);
+        encodings.into_iter().filter(|&e| accept(e)).count()
+    };
+    assert!(has_eh_frame(&canonical));
+    assert_eq!(count(&canonical, |e| e & MODE == DWARF), landing_pads);
+    assert_eq!(count(&canonical, |e| e & HAS_LSDA != 0), 0);
+    assert!(!has_eh_frame(&any));
+    assert_eq!(count(&any, |e| e & MODE == DWARF), 0);
+    assert_eq!(count(&any, |e| e & HAS_LSDA != 0), landing_pads);
+    let text = |object: &[u8]| {
+        let file = object::File::parse(object).unwrap();
+        file.section_by_name("__text")
+            .unwrap()
+            .data()
+            .unwrap()
+            .to_vec()
+    };
+    assert_eq!(text(&canonical), text(&any));
+    run_exceptions(
+        "any-personality-exceptions",
+        &any,
+        &["-DKEEL_TEST_PERSONALITY"],
+    );
+}
+
 /// The CFA is correct at each return, between the return and the next block,
 /// and between an AArch64 prologue's first two instructions.
 #[test]

@@ -30,6 +30,7 @@ pub(super) struct Debug<'a> {
     active: Option<ActiveFrame<'a>>,
     events: Vec<(u64, Event)>,
     rules: Vec<Rule>,
+    personalities: crate::CompactPersonalities,
 }
 struct Frame<'a> {
     section: usize,
@@ -96,7 +97,12 @@ pub(crate) fn dwarf_register(s: &str) -> Result<u8, String> {
     }
 }
 impl<'a> Debug<'a> {
-    pub(super) fn new(arena: &'a Bump, frames: usize, rows: usize) -> Self {
+    pub(super) fn new(
+        arena: &'a Bump,
+        frames: usize,
+        rows: usize,
+        personalities: crate::CompactPersonalities,
+    ) -> Self {
         Self {
             arena,
             files: BTreeMap::new(),
@@ -110,6 +116,7 @@ impl<'a> Debug<'a> {
             active: None,
             events: Vec::new(),
             rules: Vec::new(),
+            personalities,
         }
     }
     pub(super) fn file(&mut self, index: u32, path: Vec<u8>) -> Result<(), String> {
@@ -328,7 +335,8 @@ impl<'a> Debug<'a> {
                 if frame.saved != 0 {
                     return Err("unbalanced CFI state stack".into());
                 }
-                let encoding = compact::encoding(&self.rules, frame.personality);
+                let encoding =
+                    compact::encoding(&self.rules, frame.personality, self.personalities);
                 // Compact unwind needs no DWARF instructions. Keep only the
                 // events of procedures that will need an FDE.
                 let events: &[_] = if encoding.is_some() {

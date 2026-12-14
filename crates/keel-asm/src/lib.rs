@@ -636,6 +636,23 @@ pub fn assemble_program_object(
     assemble_program(program, features)?.to_macho()
 }
 
+/// Which personality routines a function may name and still get a compact
+/// unwind encoding in place of a DWARF frame entry.
+///
+/// A linked image has three compact personality slots. A function with a
+/// DWARF entry takes none of them, because its CIE names the personality.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CompactPersonalities {
+    /// `___gxx_personality_v0` and `___objc_personality_v0`, as the system
+    /// assembler chooses. Objects that follow this rule link together
+    /// whatever other personalities they use.
+    #[default]
+    Canonical,
+    /// Every personality. Use this when at most three distinct personalities
+    /// with compact encodings reach one image; the link fails beyond that.
+    Any,
+}
+
 /// Incremental form of [`assemble_program_object`]: programs pushed in order
 /// assemble exactly like their concatenation, including diagnostic positions.
 /// Plain instructions are encoded as they arrive and retain only their word,
@@ -645,6 +662,13 @@ pub struct ProgramAssembler(parser::Compact);
 impl ProgramAssembler {
     pub fn new(features: TargetFeatures) -> Self {
         Self(parser::Compact::new(features))
+    }
+    /// Chooses which personalities keep a function out of `__eh_frame`.
+    /// The default is [`CompactPersonalities::Canonical`].
+    #[must_use]
+    pub fn with_compact_personalities(mut self, personalities: CompactPersonalities) -> Self {
+        self.0.personalities = personalities;
+        self
     }
     pub fn push(&mut self, program: keel_asm_ir::Program) {
         self.0.push(program)

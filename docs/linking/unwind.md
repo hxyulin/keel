@@ -57,9 +57,13 @@ On Darwin, a frame built on a frame record has a compact unwind encoding. An
 object of such frames has `__compact_unwind` records and no `__eh_frame`, unless
 a function names a personality other than `___gxx_personality_v0` or
 `___objc_personality_v0`. The [compiler design](../compiler/design.md) lists
-the layouts that keep an `__eh_frame` entry.
+the layouts that keep an `__eh_frame` entry. A front end with its own
+personality routine assembles with
+`keel_asm::ProgramAssembler::with_compact_personalities(CompactPersonalities::Any)`
+to give those functions compact records too. An image holds at most three
+personalities with compact records; keel-link reports a fourth as an error.
 
 Tests cover source, typed and chunked object parity on both Linux targets and
 Darwin, explicit assembly CFI, flag ordering, `-g`, kernel-address relocations,
-native C++ exceptions through required Darwin frames and the compact encodings
-of frames with saved registers.
+native C++ exceptions through required Darwin frames, the compact encodings of
+frames with saved registers, and a personality under another name.

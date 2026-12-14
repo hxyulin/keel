@@ -162,6 +162,7 @@ pub(crate) struct Compact {
     /// [`Input::reservations`], counted as items arrive.
     reservations: Reservations,
     features: crate::TargetFeatures,
+    pub(crate) personalities: crate::CompactPersonalities,
 }
 
 impl fmt::Debug for Compact {
@@ -246,6 +247,7 @@ impl Compact {
             other: Vec::new(),
             reservations: Reservations::default(),
             features,
+            personalities: Default::default(),
         }
     }
     pub(crate) fn features(&self) -> crate::TargetFeatures {

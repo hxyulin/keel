@@ -8,10 +8,17 @@ pub(super) enum Rule {
     Offset(u64, i64),
     Other,
 }
-pub(super) fn encoding(rules: &[Rule], personality: Option<&str>) -> Option<u32> {
+pub(super) fn encoding(
+    rules: &[Rule],
+    personality: Option<&str>,
+    personalities: crate::CompactPersonalities,
+) -> Option<u32> {
     // Darwin's compact personality table has only three slots. Match the
-    // system assembler's policy; custom personalities retain their own CIE.
-    if personality.is_some_and(|p| !matches!(p, "___gxx_personality_v0" | "___objc_personality_v0"))
+    // system assembler's policy unless the caller vouches for the image:
+    // other personalities retain their own CIE.
+    if personalities == crate::CompactPersonalities::Canonical
+        && personality
+            .is_some_and(|p| !matches!(p, "___gxx_personality_v0" | "___objc_personality_v0"))
     {
         return None;
     }

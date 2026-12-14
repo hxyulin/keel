@@ -21,6 +21,19 @@ extern "C" int c_may_throw(int x) {
     return 2 * x;
 }
 
+#ifdef KEEL_TEST_PERSONALITY
+#include <unwind.h>
+/* The C++ personality under another name, as a front end with its own
+   runtime has one. The keel functions name it in place of the C++ one. */
+extern "C" _Unwind_Reason_Code __gxx_personality_v0(int, _Unwind_Action, uint64_t,
+    struct _Unwind_Exception *, struct _Unwind_Context *);
+extern "C" _Unwind_Reason_Code keel_test_personality(int version, _Unwind_Action actions,
+    uint64_t exception_class, struct _Unwind_Exception *exception,
+    struct _Unwind_Context *context) {
+    return __gxx_personality_v0(version, actions, exception_class, exception, context);
+}
+#endif
+
 static int failures;
 
 static void check(const char *what, int got, int want) {

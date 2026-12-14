@@ -181,12 +181,17 @@ pub(super) fn write(assembly: &Assembly) -> Result<Vec<u8>, Error> {
     // so no interior temporary label has to become a linker function entry.
     let section_target = |r: &super::Relocation, target: u32| {
         let symbol = &assembly.symbols[source(target)?];
+        let view = views.get(r.section);
+        // The personality of a compact unwind record stays a symbol, also
+        // when this object defines it: a linker gives it a GOT entry by
+        // name, as it does for a personality from a dylib.
+        let personality = view.is_some_and(|v| v.name == "__compact_unwind" && v.segment == "__LD")
+            && r.offset % 32 == 16;
         if r.kind != RelocationKind::Unsigned
             || r.subtract_symbol.is_some()
+            || personality
             || !((!symbol.global && symbol.name.starts_with('L'))
-                || views
-                    .get(r.section)
-                    .is_some_and(|v| v.flags & 0x0200_0000 != 0))
+                || view.is_some_and(|v| v.flags & 0x0200_0000 != 0))
         {
             return None;
         }

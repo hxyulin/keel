@@ -251,3 +251,59 @@ fn compact_exception_handlers_restore_integer_and_fp_registers() {
         assert!(common::execute(&exe).success(), "reorder={reorder}");
     }
 }
+/// `CompactPersonalities::Any` gives a frame with another personality the
+/// compact record that the default keeps for the C++ and Objective-C ones.
+/// The record names the personality by symbol even though this object
+/// defines it, which is the form keel-link takes.
+#[test]
+fn any_personality_gets_a_compact_record_on_request() {
+    let source = frame(
+        "_handler",
+        &format!("{FP}\n.cfi_personality 155,_custom_personality\n.cfi_lsda 16,Llsda"),
+    ) + "_custom_personality:\nret\n.section __TEXT,__gcc_except_tab\nLlsda:\n.byte 255,255,1,0\n";
+    let object = |personalities| {
+        let mut program = keel_asm_ir::Program::new();
+        program.text(&source);
+        let mut assembler = keel_asm::ProgramAssembler::new(Default::default())
+            .with_compact_personalities(personalities);
+        assembler.push(program);
+        assembler.finish_assembly().unwrap()
+    };
+    let canonical = object(keel_asm::CompactPersonalities::Canonical);
+    assert_eq!(encodings(&canonical), [0x0300_0000]);
+    assert!(canonical.sections.iter().any(|s| s.name == "__eh_frame"));
+
+    let any = object(keel_asm::CompactPersonalities::Any);
+    assert_eq!(encodings(&any), [0x4400_0000]);
+    assert!(!any.sections.iter().any(|s| s.name == "__eh_frame"));
+    let bytes = any.to_macho().unwrap();
+    let file = object::File::parse(bytes.as_slice()).unwrap();
+    let compact = file.section_by_name("__compact_unwind").unwrap();
+    let targets: Vec<_> = compact
+        .relocations()
+        .map(|(offset, r)| {
+            let name = match r.target() {
+                object::RelocationTarget::Symbol(index) => {
+                    use object::ObjectSymbol;
+                    Some(
+                        file.symbol_by_index(index)
+                            .unwrap()
+                            .name()
+                            .unwrap()
+                            .to_string(),
+                    )
+                }
+                _ => None,
+            };
+            (offset, name)
+        })
+        .collect();
+    // The function and the LSDA are section-relative, as from the system
+    // assembler; the personality is not.
+    assert!(targets.contains(&(0, None)), "{targets:?}");
+    assert!(targets.contains(&(24, None)), "{targets:?}");
+    assert!(
+        targets.contains(&(16, Some("_custom_personality".into()))),
+        "{targets:?}"
+    );
+}

@@ -397,7 +397,14 @@ lower-numbered register at the higher address. Frameless mode covers functions
 with no saved registers and one `.cfi_def_cfa_offset` of 0 to 65520 bytes,
 16-byte aligned. Other layouts keep DWARF. Functions with compact encodings omit
 their FDEs. Compact personalities are limited to `___gxx_personality_v0` and
-`___objc_personality_v0`; other personalities keep a CIE/FDE.
+`___objc_personality_v0`; other personalities keep a CIE/FDE, as with the
+system assembler, because a linked image has three compact personality slots.
+A library caller that knows which personalities reach its images lifts the
+limit with `ProgramAssembler::with_compact_personalities(CompactPersonalities::Any)`.
+
+A compact record names its personality by symbol, also when the object
+defines it. The system assembler writes a section-relative relocation in that
+case; both forms link with the system linker, and keel-link takes the symbol.
 
 For DWARF unwind, `.cfi_personality 155, symbol` adds a GOT-indirect,
 PC-relative personality reference, and `.cfi_lsda 16, symbol` adds a
