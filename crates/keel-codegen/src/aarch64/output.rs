@@ -86,6 +86,13 @@ impl Output {
     pub(super) fn structured(&self) -> bool {
         matches!(self, Self::Structured(_))
     }
+    /// The structured program so far, leaving this output empty.
+    pub(super) fn take_program(&mut self) -> Option<Program> {
+        match self {
+            Self::Structured(program) => Some(std::mem::take(program)),
+            Self::Text(_) | Self::ElfText(_) => None,
+        }
+    }
     pub(super) fn position(&self) -> usize {
         match self {
             Self::Text(out) | Self::ElfText(out) => out.len(),
@@ -356,7 +363,9 @@ impl Output {
     pub(super) fn flush(&mut self, sink: &mut crate::emission::Sink<'_>) {
         use crate::emission::Sink;
         match (sink, self) {
-            (Sink::Program(sink), Self::Structured(program)) => sink(std::mem::take(program)),
+            (sink @ (Sink::Program(_) | Sink::Mapped(_)), Self::Structured(program)) => {
+                sink.program(std::mem::take(program))
+            }
             (Sink::Text(sink), Self::Text(text) | Self::ElfText(text)) => {
                 sink(text);
                 text.clear();

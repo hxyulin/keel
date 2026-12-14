@@ -418,7 +418,11 @@ let object = keel_asm::assemble_program_for(target, &program)?;
   compile with it.
 - `keel_codegen::parallel::program_chunks` and `text_chunks`: the `Request`
   methods of those names, with functions compiled on worker threads that the
-  caller starts.
+  caller starts. `program_chunks_mapped` also lets an AArch64 worker run a
+  caller's function on the chunk of the function it compiled, while the
+  calling thread is behind the workers. With
+  `keel_asm::EncodedProgram::encode` as that function, the sink joins such
+  a chunk with `ProgramAssembler::push_encoded` and pushes the others.
 - `keel_asm::ObjectAssembler::for_target`: incremental objects for any native
   target; `assemble_program_for` and `assemble_source_for` assemble one input.
 

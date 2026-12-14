@@ -441,6 +441,32 @@ fn chunked(
     assembler.finish()
 }
 
+/// [`chunked`] for Mach-O with every chunk encoded apart from the assembler,
+/// as a codegen worker encodes one function.
+fn encoded(program: &Program, split: impl Fn(usize) -> bool) -> Result<Vec<u8>, keel_asm::Error> {
+    let features = TargetFeatures::default();
+    let mut assembler = keel_asm::ProgramAssembler::new(features);
+    let mut chunk = Program::new();
+    for (index, item) in program.items.iter().enumerate() {
+        chunk.items.push(item.clone());
+        if split(index) {
+            let chunk = std::mem::take(&mut chunk);
+            assembler.push_encoded(keel_asm::EncodedProgram::encode(chunk, features));
+        }
+    }
+    // Plain and encoded pushes mix: a caller encodes only some chunks.
+    assembler.push(chunk);
+    assembler.finish()
+}
+
+#[test]
+#[should_panic(expected = "feature mismatch")]
+fn encoded_programs_keep_the_features_of_their_assembler() {
+    let features = TargetFeatures::default().with_sve();
+    keel_asm::ProgramAssembler::new(TargetFeatures::default())
+        .push_encoded(keel_asm::EncodedProgram::encode(Program::new(), features));
+}
+
 #[test]
 fn incremental_assembly_matches_whole_programs_and_diagnostics() {
     let source = "static const char *names[] = {\"a\", \"bc\"};\nint counter = 3;\n\
@@ -469,12 +495,16 @@ fn incremental_assembly_matches_whole_programs_and_diagnostics() {
         let mut joined = Program::new();
         streamed.into_iter().for_each(|p| joined.append(p));
         assert_eq!(joined, program);
+        let macho = target == keel_asm::Target::Aarch64AppleDarwin;
         for every in [1, 2, 7, usize::MAX] {
             assert_eq!(
                 chunked(&program, target, |i| i % every == 0).unwrap(),
                 whole,
                 "{target:?}"
             );
+            if macho {
+                assert_eq!(encoded(&program, |i| i % every == 0).unwrap(), whole);
+            }
         }
         // An instruction after data cannot be aligned: report the same item.
         let mut bad = program;
@@ -501,6 +531,13 @@ fn incremental_assembly_matches_whole_programs_and_diagnostics() {
                 (expected.line, &expected.message),
                 "{target:?}"
             );
+            if macho {
+                let error = encoded(&bad, |i| i % every == 0).unwrap_err();
+                assert_eq!(
+                    (error.line, &error.message),
+                    (expected.line, &expected.message)
+                );
+            }
         }
     }
     let wasm = keel_asm::Target::Wasm32UnknownUnknown;
@@ -538,16 +575,22 @@ fn incremental_locations_and_literals_preserve_values_and_statement_numbers() {
         let mut invalid = p.clone();
         invalid.directive(bad);
         let expected = keel_asm::assemble_program_for(target, &invalid).unwrap_err();
-        let actual = chunked(&invalid, target, |_| true).unwrap_err();
-        assert_eq!(actual.line, 5);
-        assert_eq!(actual.message, expected.message);
+        for actual in [
+            chunked(&invalid, target, |_| true).unwrap_err(),
+            encoded(&invalid, |_| true).unwrap_err(),
+        ] {
+            assert_eq!(actual.line, 5);
+            assert_eq!(actual.message, expected.message);
+        }
     }
     p.directive(integer(4, i32::MIN.into()));
     p.directive(integer(8, u64::MAX.into()));
     let expected = keel_asm::assemble_program_for(target, &p).unwrap();
     assert_eq!(chunked(&p, target, |_| true).unwrap(), expected);
+    assert_eq!(encoded(&p, |_| true).unwrap(), expected);
     p.text(".rept 0\nnop\n.endr\n");
     assert_eq!(chunked(&p, target, |_| true).unwrap(), expected);
+    assert_eq!(encoded(&p, |_| true).unwrap(), expected);
 }
 
 #[test]

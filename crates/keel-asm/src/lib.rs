@@ -673,6 +673,15 @@ impl ProgramAssembler {
     pub fn push(&mut self, program: keel_asm_ir::Program) {
         self.0.push(program)
     }
+    /// [`Self::push`] for a program that [`EncodedProgram::encode`] encoded
+    /// on another thread. The assembly is the same as for pushing the
+    /// program itself.
+    ///
+    /// # Panics
+    /// Panics if the program was encoded for different target features.
+    pub fn push_encoded(&mut self, program: EncodedProgram) {
+        self.0.append(program.0)
+    }
     /// Finish without object-file encoding.
     ///
     /// # Errors
@@ -682,6 +691,22 @@ impl ProgramAssembler {
     }
     pub fn finish(self) -> Result<Vec<u8>, Error> {
         self.finish_assembly()?.to_macho()
+    }
+}
+
+/// A program as [`ProgramAssembler`] keeps it: plain instructions encoded,
+/// every other item retained. Encoding is the larger part of
+/// [`ProgramAssembler::push`] and depends only on the program, so workers
+/// can encode the functions of a module while one thread pushes the results
+/// in order with [`ProgramAssembler::push_encoded`].
+#[derive(Debug)]
+pub struct EncodedProgram(parser::Compact);
+impl EncodedProgram {
+    /// Encode `program` for an assembler created with the same `features`.
+    pub fn encode(program: keel_asm_ir::Program, features: TargetFeatures) -> Self {
+        let mut compact = parser::Compact::new(features);
+        compact.push(program);
+        Self(compact)
     }
 }
 

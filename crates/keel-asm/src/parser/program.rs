@@ -377,6 +377,68 @@ impl Compact {
         }
         self.gaps.push(run);
     }
+    /// Appends `other` as if its program had been pushed here after this
+    /// one's: the same items, words and statement positions.
+    ///
+    /// # Panics
+    /// Panics if `other` was encoded with different features.
+    pub(crate) fn append(&mut self, other: Self) {
+        assert_eq!(
+            self.features, other.features,
+            "encoded program feature mismatch"
+        );
+        let names = index(self.names.len());
+        let symbolic = index(self.symbolic.len());
+        let directives = index(self.directives.len());
+        let cfi = index(self.cfi.len());
+        let others = index(self.other.len());
+        // The capacity checks of `push` hold for the sum as well.
+        index(self.names.len() + other.names.len());
+        index(self.symbolic.len() + other.symbolic.len());
+        index(self.directives.len() + other.directives.len());
+        index(self.cfi.len() + other.cfi.len());
+        index(self.other.len() + other.other.len());
+        self.items
+            .extend(other.items.into_iter().map(|item| match item {
+                Stored::Label { start, len } => Stored::Label {
+                    start: start + names,
+                    len,
+                },
+                Stored::Branch { link, start, len } => Stored::Branch {
+                    link,
+                    start: start + names,
+                    len,
+                },
+                Stored::Symbolic(i) => Stored::Symbolic(i + symbolic),
+                Stored::Directive(i) => Stored::Directive(i + directives),
+                Stored::Cfi(i) => Stored::Cfi(i + cfi),
+                Stored::Other(i) => Stored::Other(i + others),
+                item @ (Stored::Loc { .. } | Stored::Integer(..)) => item,
+            }));
+        // The words that end this program run on into the first of `other`.
+        let mut gaps = other.gaps.into_iter();
+        *self.gaps.last_mut().expect("trailing word count") +=
+            gaps.next().expect("leading word count");
+        self.gaps.extend(gaps);
+        self.words.extend(other.words);
+        self.names.push_str(&other.names);
+        self.symbolic.extend(other.symbolic);
+        self.directives.extend(other.directives);
+        self.cfi.extend(other.cfi);
+        self.other.extend(other.other);
+        let Reservations {
+            labels,
+            branches,
+            frames,
+            rows,
+            fixups,
+        } = other.reservations;
+        self.reservations.labels += labels;
+        self.reservations.branches += branches;
+        self.reservations.frames += frames;
+        self.reservations.rows += rows;
+        self.reservations.fixups += fixups;
+    }
 }
 
 pub(super) struct Lines<'a> {

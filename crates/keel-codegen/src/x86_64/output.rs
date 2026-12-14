@@ -225,8 +225,8 @@ impl Output {
     pub(super) fn flush(&mut self, sink: &mut crate::emission::Sink<'_>) -> bool {
         use crate::emission::Sink;
         match (sink, self) {
-            (Sink::Program(sink), Self::Structured(program)) => {
-                sink(std::mem::take(program));
+            (sink @ (Sink::Program(_) | Sink::Mapped(_)), Self::Structured(program)) => {
+                sink.program(std::mem::take(program));
                 true
             }
             (Sink::Text(sink), Self::Text(text, _)) => {

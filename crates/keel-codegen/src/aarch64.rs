@@ -493,6 +493,11 @@ pub(crate) fn compile_output<'module>(
             calls,
         ))
     };
+    // Outlining compares the functions' programs, so it keeps them as they are.
+    let map = output
+        .parallel
+        .and_then(|parallel| Some((parallel.map.clone()?, parallel.lag())))
+        .filter(|_| !outline);
     let frames = output.emit_functions(
         module,
         *pipeline,
@@ -502,8 +507,24 @@ pub(crate) fn compile_output<'module>(
             collect_frames: debug || emission.stack_frame_warning.is_some(),
         },
         new_output,
-        compile_function,
-        |out, body, mut calls| {
+        move |function, pipeline, out| {
+            let (frame, calls) = compile_function(function, pipeline, out)?;
+            // While the calling thread keeps up, it takes the program as
+            // it is. A worker's output holds its function alone.
+            let mapped = map
+                .as_ref()
+                .filter(|(_, lag)| lag.behind())
+                .and_then(|(map, _)| Some(map(out.take_program()?)));
+            Ok((frame, (calls, mapped)))
+        },
+        |out, body, (mut calls, mapped)| {
+            if let Some(mapped) = mapped {
+                if out.position() != 0 {
+                    out.flush(&mut sink);
+                }
+                sink.mapped(mapped);
+                return Ok(());
+            }
             if let Some(body) = body {
                 if outline && parallel {
                     // Worker-local positions start at zero.

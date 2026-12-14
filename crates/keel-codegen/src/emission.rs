@@ -182,6 +182,33 @@ pub(crate) enum Sink<'a> {
     /// Give each x86-64 item to this assembler as it is emitted, without
     /// building programs. Structured emission only.
     X86Assembler(Box<x86_64::Stream>),
+    /// Give each structured chunk to the consumer: as what the caller's map
+    /// made of it where an AArch64 worker mapped the function it compiled,
+    /// and as the program otherwise.
+    Mapped(&'a mut dyn FnMut(Result<Mapped, keel_asm_ir::Program>)),
+}
+
+/// What a caller's map made of one chunk. The public entry point knows the
+/// type.
+pub(crate) type Mapped = Box<dyn std::any::Any + Send>;
+
+impl Sink<'_> {
+    /// Hand over a chunk that a worker has already mapped.
+    pub(crate) fn mapped(&mut self, chunk: Mapped) {
+        match self {
+            Sink::Mapped(consume) => consume(Ok(chunk)),
+            _ => unreachable!("only a mapping consumer receives mapped chunks"),
+        }
+    }
+
+    /// Hand over a structured chunk as it is.
+    pub(crate) fn program(&mut self, program: keel_asm_ir::Program) {
+        match self {
+            Sink::Program(consume) => consume(program),
+            Sink::Mapped(consume) => consume(Err(program)),
+            _ => unreachable!("structured chunks need a structured consumer"),
+        }
+    }
 }
 
 pub(crate) struct OutputOptions<'exec, 'a> {
@@ -289,12 +316,15 @@ pub(crate) fn chunks<'module>(
     let (structured, borrowed_sink) = match &mut sink {
         Sink::Text(consume) => (false, Sink::Text(&mut **consume)),
         Sink::Program(consume) => (true, Sink::Program(&mut **consume)),
+        Sink::Mapped(consume) => (true, Sink::Mapped(&mut **consume)),
         _ => unreachable!("chunk emission needs a consumer"),
     };
     let last = compile_with_executor(module, request, structured, borrowed_sink, parallel)?;
     match (sink, last) {
         (Sink::Text(consume), Output::Text(text)) => consume(&text),
-        (Sink::Program(consume), Output::Program(program)) => consume(program),
+        (mut sink @ (Sink::Program(_) | Sink::Mapped(_)), Output::Program(program)) => {
+            sink.program(program)
+        }
         _ => unreachable!("chunk output matches its consumer"),
     }
     Ok(())

@@ -8,7 +8,10 @@ use crate::{
 use std::{
     collections::VecDeque,
     num::NonZeroUsize,
-    sync::{Arc, Condvar, Mutex, MutexGuard},
+    sync::{
+        Arc, Condvar, Mutex, MutexGuard,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 /// One worker, borrowing the prepared module while it compiles functions.
@@ -59,7 +62,38 @@ pub(crate) struct Execution<'exec, 'a> {
     borrow: Option<&'exec dyn Fn(usize) -> usize>,
     workers: NonZeroUsize,
     budget: NonZeroUsize,
+    /// What a worker makes of its function's program for
+    /// [`program_chunks_mapped`] while the calling thread is behind.
+    pub(crate) map: Option<Map<'a>>,
+    /// Finished functions that the calling thread has not taken yet.
+    backlog: Arc<AtomicUsize>,
 }
+
+impl Execution<'_, '_> {
+    /// The view a worker has of how far the calling thread is behind.
+    pub(crate) fn lag(&self) -> Lag {
+        Lag {
+            backlog: Arc::clone(&self.backlog),
+            workers: self.workers.get(),
+        }
+    }
+}
+
+pub(crate) struct Lag {
+    backlog: Arc<AtomicUsize>,
+    workers: usize,
+}
+
+impl Lag {
+    /// Whether more finished functions wait for the calling thread than
+    /// the workers finish out of order. The calling thread then decides
+    /// the wall time, and a worker does better to take over its work.
+    pub(crate) fn behind(&self) -> bool {
+        self.backlog.load(Ordering::Relaxed) > self.workers
+    }
+}
+
+type Map<'a> = Arc<dyn Fn(keel_asm_ir::Program) -> emission::Mapped + Send + Sync + 'a>;
 
 /// Immutable policies and the worker count and budget for a whole module.
 #[derive(Clone, Copy, Debug)]
@@ -75,7 +109,11 @@ pub struct Options<'a> {
     /// Worker jobs to start, at most one per function.
     pub workers: NonZeroUsize,
     /// Maximum functions compiled ahead of the sink, including those being
-    /// compiled.
+    /// compiled. It bounds the memory of finished chunks that wait for a
+    /// slow sink. Workers stop at the budget while one large function holds
+    /// the sink back, so a budget of a few functions per worker can double
+    /// the wall time of a large module. A sink that keeps every chunk in
+    /// memory anyway loses nothing with a budget of the function count.
     pub budget: NonZeroUsize,
 }
 
@@ -147,6 +185,74 @@ pub fn program_chunks_growing<'module>(
         module,
         &request(options),
         Sink::Program(sink),
+        execution.as_ref(),
+    )
+}
+
+/// A chunk from [`program_chunks_mapped`].
+#[derive(Debug)]
+pub enum Chunk<T> {
+    /// A chunk as [`program_chunks`] gives it.
+    Program(keel_asm_ir::Program),
+    /// What `map` made of one function's program on the worker that
+    /// compiled it.
+    Mapped(T),
+}
+
+/// Like [program_chunks], but a worker can do the caller's per-chunk work,
+/// such as [`keel_asm::EncodedProgram::encode`], on the function it compiled.
+///
+/// While the calling thread keeps up with the workers, `sink` receives each
+/// chunk as a program and does that work itself, beside the workers. With
+/// many workers the calling thread falls behind, and its work decides the
+/// wall time. On AArch64 a worker therefore calls `map` on its function's
+/// program whenever more finished functions wait for the calling thread than
+/// there are workers, and `sink` receives the result. Module metadata and
+/// data, every chunk on x86-64 (see [assemble_x86]) and every chunk while
+/// call outlining holds the module's functions arrive as programs.
+///
+/// This pays only where the calling thread limits the wall time. Finished
+/// functions also wait while one large function holds the calling thread
+/// back, and a worker that maps then spends time the calling thread had to
+/// spare. On two modules of 3,780 and 11,129 functions, with encoding as
+/// `map`, code generation took up to 7% longer than [program_chunks] with 2
+/// to 11 workers and 6% to 17% less with 17. Use [program_chunks] for a
+/// small worker count.
+///
+/// The chunks are in module order, and their programs joined are the program
+/// of [`crate::Request::program`], so `sink` must treat a mapped chunk as it
+/// would treat that chunk's program. A mapped function is a chunk of its own:
+/// chunk boundaries can differ from [program_chunks] and from run to run. A
+/// `borrow` grants extra workers as in [program_chunks_growing]. The jobs
+/// borrow `map`, so it must outlive the scope that joins them.
+///
+/// # Errors
+/// As [program_chunks].
+///
+/// # Panics
+/// As [program_chunks], and propagates a panic of `map`.
+pub fn program_chunks_mapped<'module, T: Send + 'static>(
+    module: &'module keel_ir::Module,
+    options: Options<'module>,
+    spawn: &dyn Fn(Job<'module>),
+    borrow: Option<&dyn Fn(usize) -> usize>,
+    map: &'module (dyn Fn(keel_asm_ir::Program) -> T + Sync),
+    sink: &mut dyn FnMut(Chunk<T>),
+) -> Result<(), CodegenError> {
+    let map: Map<'module> = Arc::new(move |program| Box::new(map(program)));
+    let execution = (!crate::backend_profile::is_active()).then(|| Execution {
+        map: Some(map),
+        ..execution(options, spawn, borrow)
+    });
+    emission::chunks(
+        module,
+        &request(options),
+        Sink::Mapped(&mut |chunk| {
+            sink(match chunk {
+                Ok(mapped) => Chunk::Mapped(*mapped.downcast().expect("chunk of the mapped type")),
+                Err(program) => Chunk::Program(program),
+            });
+        }),
         execution.as_ref(),
     )
 }
@@ -233,6 +339,8 @@ fn execution<'exec, 'a>(
         borrow,
         workers: options.workers,
         budget: options.budget,
+        map: None,
+        backlog: Arc::default(),
     }
 }
 
@@ -261,6 +369,7 @@ pub(crate) fn ordered<'job, T: Send + 'job>(
         }),
         ready: Condvar::new(),
         room: Condvar::new(),
+        backlog: Arc::clone(&execution.backlog),
     });
     // Stops the workers however the consumer leaves, including by a panic.
     let _stop = Stop(&window);
@@ -325,6 +434,8 @@ struct Window<T> {
     ready: Condvar,
     /// Workers wait here for room in the budget.
     room: Condvar,
+    /// Results in the window that are finished.
+    backlog: Arc<AtomicUsize>,
 }
 
 struct WindowState<T> {
@@ -367,6 +478,7 @@ impl<T> Window<T> {
         let mut state = self.lock();
         let slot = index - state.base;
         state.results[slot] = Some(result);
+        self.backlog.fetch_add(1, Ordering::Relaxed);
         if slot == 0 {
             self.ready.notify_one();
         }
@@ -390,6 +502,7 @@ impl<T> Window<T> {
             .flatten()
             .expect("result is ready");
         state.base += 1;
+        self.backlog.fetch_sub(1, Ordering::Relaxed);
         self.room.notify_one();
         result
     }

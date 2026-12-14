@@ -316,6 +316,27 @@ fn compare_policy(
             );
         }
     }
+    // Chunks that workers may map join to the same program. Their
+    // boundaries may differ.
+    for (workers, budget) in [(1, 1), (4, 2), (4, 64)] {
+        let mut program = keel_asm_ir::Program::new();
+        let got = std::thread::scope(|scope| {
+            parallel::program_chunks_mapped(
+                module,
+                options(target, &selector, &allocator, emission, workers, budget),
+                &|job| {
+                    scope.spawn(move || job.run());
+                },
+                None,
+                &|p| p,
+                &mut |chunk| match chunk {
+                    parallel::Chunk::Program(p) | parallel::Chunk::Mapped(p) => program.append(p),
+                },
+            )
+        });
+        assert_eq!(got, result, "mapped error order on {target:?}");
+        assert_eq!(program, reference_program, "mapped items on {target:?}");
+    }
     if target == Target::X86_64LinuxGnu {
         let streamed = keel_codegen::Request::new(target, pipeline)
             .emission(emission)
@@ -698,6 +719,87 @@ fn workers_stay_within_the_budget_and_sinks_stay_on_the_caller() {
         chunks, 18,
         "one chunk per function and final module metadata"
     );
+}
+
+#[test]
+fn mapped_chunks_stay_within_the_budget_and_workers_map_for_a_slow_sink() {
+    const COUNT: usize = 96;
+    const BUDGET: usize = 16;
+    let source: String = (0..COUNT)
+        .map(|i| format!("func @f{i}() {{\nentry:\n return\n}}\n"))
+        .collect();
+    let module = keel_ir::parse(&source).unwrap();
+    let caller = std::thread::current().id();
+    for target in [Target::X86_64LinuxGnu, Target::Aarch64AppleDarwin] {
+        let watch = Watch::new(None);
+        let mut reference = keel_asm_ir::Program::new();
+        keel_codegen::Request::new(
+            target,
+            CodegenPipeline {
+                selector: &SelectionTier::Full,
+                allocator: &AllocationTier::Full,
+            },
+        )
+        .program_chunks(&module, &mut |p| reference.append(p))
+        .unwrap();
+        let mut program = keel_asm_ir::Program::new();
+        let mut chunks = 0;
+        let mut on_workers = 0;
+        // The jobs borrow the map, so it outlives their scope.
+        let map = |p| {
+            assert_ne!(std::thread::current().id(), caller);
+            p
+        };
+        std::thread::scope(|scope| {
+            parallel::program_chunks_mapped(
+                &module,
+                options(
+                    target,
+                    &watch,
+                    &AllocationTier::Full,
+                    Default::default(),
+                    2,
+                    BUDGET,
+                ),
+                &|job| {
+                    scope.spawn(move || job.run());
+                },
+                None,
+                &map,
+                &mut |chunk| {
+                    assert_eq!(std::thread::current().id(), caller);
+                    let (chunk, mapped) = match chunk {
+                        parallel::Chunk::Program(chunk) => (chunk, false),
+                        parallel::Chunk::Mapped(chunk) => (chunk, true),
+                    };
+                    if chunks == 0 {
+                        // Hold the first chunk until the workers have used
+                        // the whole budget: finished functions then wait.
+                        while watch.count() < BUDGET {
+                            std::thread::yield_now();
+                        }
+                    }
+                    chunks += 1;
+                    on_workers += usize::from(mapped);
+                    assert!(
+                        watch.count() <= (chunks + BUDGET).min(COUNT),
+                        "{} started after {chunks} chunks",
+                        watch.count()
+                    );
+                    program.append(chunk);
+                },
+            )
+            .unwrap();
+        });
+        assert_eq!(program, reference, "{target:?}");
+        // More functions waited than there are workers, so on AArch64 a
+        // worker mapped its own. x86-64 maps on the caller.
+        assert_eq!(
+            on_workers != 0,
+            target == Target::Aarch64AppleDarwin,
+            "{target:?}: {on_workers} of {chunks} chunks"
+        );
+    }
 }
 
 #[test]
