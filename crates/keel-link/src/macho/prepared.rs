@@ -21,7 +21,8 @@ impl<'a> PreparedObject<'a> {
         Object::parse_packed(input.name, input.bytes, true).map(Self)
     }
 
-    pub(crate) fn for_link(&self, retain_debug: bool, dead_strip: bool) -> Object<'_> {
+    /// `atoms`: the link reads relocations per atom, to dead strip or fold.
+    pub(crate) fn for_link(&self, retain_debug: bool, atoms: bool) -> Object<'_> {
         let object = &self.0;
         let mut link = Object {
             name: object.name.clone(),
@@ -32,7 +33,7 @@ impl<'a> PreparedObject<'a> {
             debug_bytes: object.debug_bytes.filter(|_| retain_debug),
             subsections: object.subsections,
         };
-        if dead_strip {
+        if atoms {
             link.decode_relocations();
         }
         link

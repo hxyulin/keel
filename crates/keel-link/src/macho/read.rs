@@ -244,8 +244,13 @@ pub(crate) struct Section<'a> {
 pub(crate) struct Atom {
     pub start: usize,
     pub end: usize,
+    /// Whether the output holds these bytes.
     pub live: bool,
-    /// Its offset in the output section, once placed.
+    /// Identical code folding replaced these bytes with a live copy in the
+    /// same output section. Labels here take that copy's addresses.
+    pub folded: bool,
+    /// Its offset in the output section, once placed. A folded atom has the
+    /// offset of the copy that stays.
     pub offset: usize,
 }
 impl Section<'_> {
@@ -272,9 +277,14 @@ impl Section<'_> {
         let i = self.atoms.partition_point(|a| a.start <= offset);
         self.atoms.get(i.checked_sub(1)?)
     }
-    /// Whether the bytes or label at `offset` survive dead stripping.
+    /// Whether the output holds the bytes at `offset`.
     pub fn live_at(&self, offset: usize) -> bool {
         self.atom(offset).is_none_or(|a| a.live)
+    }
+    /// Whether a label at `offset` has an address: its bytes are live, or
+    /// were folded into a live copy.
+    pub fn placed_at(&self, offset: usize) -> bool {
+        self.atom(offset).is_none_or(|a| a.live || a.folded)
     }
     /// One atom per NUL-terminated string of a `cstring_literals` section,
     /// live where the section's bytes are live. `None` if the section does
@@ -289,6 +299,7 @@ impl Section<'_> {
                 start,
                 end: start + string.len(),
                 live: self.live_at(start),
+                folded: false,
                 offset: 0,
             };
             start = atom.end;
@@ -303,8 +314,13 @@ impl Section<'_> {
             Some(_) => None,
         }
     }
+    /// The output-section offset of a label at input offset `offset`, in a
+    /// live atom or in the copy that a folded atom's labels moved to.
     pub(crate) fn placed_offset(&self, offset: usize) -> Option<usize> {
-        self.live_offset(self.atom(offset), offset)
+        match self.atom(offset) {
+            Some(a) if a.folded => Some(a.offset + (offset - a.start)),
+            atom => self.live_offset(atom, offset),
+        }
     }
     /// The output-section offset of input offset `offset`.
     pub fn place(&self, offset: usize) -> Result<usize> {
@@ -1206,6 +1222,7 @@ mod tests {
                     start: i * 8,
                     end: i * 8 + 8,
                     live: i == 0 || i == 3,
+                    folded: false,
                     offset: 64 - i * 8,
                 })
                 .collect(),
@@ -1218,6 +1235,33 @@ mod tests {
                 assert_eq!(locate(offset), section.place(offset).ok());
             }
         }
+    }
+
+    #[test]
+    fn a_folded_atom_places_labels_but_no_bytes() {
+        let atom = |start, live, folded, offset| Atom {
+            start,
+            end: start + 8,
+            live,
+            folded,
+            offset,
+        };
+        let section = Section {
+            atoms: vec![
+                atom(0, true, false, 32),
+                atom(8, false, true, 96),
+                atom(16, false, false, 0),
+            ],
+            ..Section::default()
+        };
+        assert_eq!(section.placed_offset(4), Some(36));
+        assert_eq!(section.placed_offset(12), Some(100));
+        assert_eq!(section.placed_offset(16), None);
+        assert!(section.placed_at(8) && !section.live_at(8));
+        assert!(!section.placed_at(16));
+        // Fixups in a folded atom are not written.
+        let mut locate = section.relocation_offsets();
+        assert_eq!([4, 12, 20].map(&mut locate), [Some(36), None, None]);
     }
 
     #[test]

@@ -36,6 +36,12 @@ pub struct Options {
     /// MH_SUBSECTIONS_VIA_SYMBOLS are removed atom by atom, an atom starting at
     /// each defined symbol; other sections only whole.
     pub dead_strip: bool,
+    /// Fold identical code: functions with equal bytes, equivalent
+    /// relocation targets and equal unwind information share one copy, and
+    /// every symbol of a folded function takes the address of the copy that
+    /// stays. Default off, and independent of `dead_strip`. Only for inputs
+    /// that never compare the addresses of two functions.
+    pub icf: bool,
     /// Selected-input definitions required by runtime DSO/dlsym consumers. These
     /// are roots, not an export filter, and do not force archive extraction.
     pub required_exports: Vec<String>,
@@ -64,6 +70,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             dead_strip: false,
+            icf: false,
             required_exports: Vec::new(),
             dylibs: Vec::new(),
             minimum_macos: 11 << 16,
@@ -147,6 +154,9 @@ pub(super) struct Linker<'a> {
     symbol_offsets: Vec<Vec<u32>>,
     /// Resolved addresses for an in-process image; `None` for a file.
     jit: Option<jit::State>,
+    /// Each folded atom, as (object, section, atom index), and the copy that
+    /// stays, as (object, section, input offset).
+    folds: Vec<([usize; 3], [usize; 3])>,
 }
 
 /// The output segment of an input section. Constant data that only dyld
@@ -456,8 +466,16 @@ fn read_inputs<'a>(
             "rpaths must be nonempty without NUL bytes",
         );
     }
+    if options.icf && jit.is_some() {
+        return fail_kind(
+            ErrorKind::InvalidOption,
+            "identical code folding is unsupported for JIT images",
+        );
+    }
     let retain_debug = options.debug_directory.is_some();
-    let packed_relocations = jit.is_some() && !options.dead_strip && !retain_debug;
+    // Dead stripping and folding both read decoded relocations per atom.
+    let atoms = options.dead_strip || options.icf;
+    let packed_relocations = jit.is_some() && !atoms && !retain_debug;
     // Objects parse in parallel; errors still surface in input order.
     let mut parsed = parallel::map(
         inputs
@@ -470,7 +488,7 @@ fn read_inputs<'a>(
         },
         1 << 20,
         |input| match input {
-            MachOInput::Prepared(object) => Ok(object.for_link(retain_debug, options.dead_strip)),
+            MachOInput::Prepared(object) => Ok(object.for_link(retain_debug, atoms)),
             MachOInput::Bytes(input) => {
                 if packed_relocations {
                     Object::parse_packed(input.name, input.bytes, false)
@@ -539,6 +557,7 @@ fn read_inputs<'a>(
             standalone,
             ..jit::State::default()
         }),
+        folds: Vec::new(),
     };
     // Embedded LLVM bitcode (`__LLVM,__bitcode` and `__LLVM,__cmdline`, as
     // in Rust's prebuilt standard library) is input for LLVM's tools, never
@@ -744,8 +763,16 @@ impl Linker<'_> {
                 ids
             },
         );
-        if self.options.dead_strip {
-            let live_commons = self.collect()?;
+        if self.options.dead_strip || self.options.icf {
+            let dead_strip = self.options.dead_strip;
+            // Folding alone still builds the atom graph, with every atom a root.
+            let live_commons = self.collect().map_err(|e| {
+                if dead_strip {
+                    e
+                } else {
+                    Error::new(e.kind(), e.message().replace("dead_strip: ", "icf: "))
+                }
+            })?;
             commons.retain(|name, _| live_commons.contains(name));
         }
         Ok(commons)
@@ -885,6 +912,17 @@ impl Linker<'_> {
         }
         for id in padded_tls {
             self.pack_tls_descriptors(id)?;
+        }
+        // A folded atom's labels take the addresses of the copy that stays.
+        for &([oi, si, ai], [ko, ks, start]) in &self.folds {
+            let keeper = &self.objects[ko].sections[ks];
+            let placed = keeper
+                .placed_offset(start)
+                .filter(|_| {
+                    keeper.output.is_some() && keeper.output == self.objects[oi].sections[si].output
+                })
+                .ok_or("internal: folded code has no placed copy in its output section")?;
+            self.objects[oi].sections[si].atoms[ai].offset = placed;
         }
         if self.options.debug_directory.is_none()
             && self.objects.iter().any(|object| {

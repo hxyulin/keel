@@ -46,6 +46,7 @@ fn system_selector(args: &[String]) -> Option<usize> {
                     a,
                     "--dead-strip"
                         | "-dead_strip"
+                        | "--icf"
                         | "-r"
                         | "--relocatable"
                         | "--gc-sections"
@@ -204,6 +205,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut debug_directory = None;
     let mut dsym: Option<PathBuf> = None;
     let mut dead_strip = false;
+    let mut icf = false;
     let mut required_exports = Vec::new();
     let mut minimum = None;
     let mut args = args.iter();
@@ -220,6 +222,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 break;
             }
             "--dead-strip" | "-dead_strip" => dead_strip = true,
+            "--icf" => icf = true,
             "--require-export" => required_exports.push(
                 args.next()
                     .ok_or("--require-export requires a symbol")?
@@ -382,6 +385,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         keel_link::Options {
             dylibs,
             dead_strip,
+            icf,
             required_exports,
             minimum_macos: minimum,
             sdk_version: sdk,

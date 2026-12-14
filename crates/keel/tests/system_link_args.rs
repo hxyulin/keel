@@ -184,6 +184,7 @@ fn native_prefix_consumes_operands_before_selecting_system() {
     for prefix in [
         "--dead-strip",
         "-dead_strip",
+        "--icf",
         "--gc-sections",
         "--no-gc-sections",
         "--relax-got",

@@ -35,6 +35,7 @@ exports it, in command-line order. Supported options:
 | `-mmacosx-version-min VERSION` | Minimum deployment version, raised to the greatest input minimum. Without it, keel uses `MACOSX_DEPLOYMENT_TARGET`, then the SDK version, as Clang does. |
 | `--dead-strip`, `-dead_strip` | Opt-in garbage collection of unreferenced functions, data and sections. |
 | `--require-export SYMBOL` | Extra dead-strip root for symbols used only at runtime. |
+| `--icf` | Opt-in [identical code folding](#identical-code-folding). |
 | `--debug-map DIR` | Retain object snapshots in `DIR` for LLDB source debugging. |
 | `--dsym PATH` | Build a dSYM with `/usr/bin/dsymutil` after signing. |
 | `--system ...` | Forward the remaining arguments to the Clang driver instead. |
@@ -562,6 +563,62 @@ must stay unchanged until linking completes. Outputs and debug snapshots are
 installed by atomic replacement, so using an input path as the output does not
 truncate a mapped inode.
 
+## Identical code folding
+
+`--icf` (or `keel_link::Options::icf = true`) keeps one copy of functions that
+are the same and gives every name of the others the address of that copy. The
+default is off, and `--dead-strip` does not turn it on. The two options work
+alone or together. JIT images reject it.
+
+Folding makes two functions compare equal by address. Use it only for programs
+that never rely on distinct functions having distinct addresses.
+
+The unit is the [dead-strip atom](#dead-stripping), so `--icf` alone has the
+same input rules as `--dead-strip` and reports the same errors with the prefix
+`icf:`. Without `--dead-strip` every atom is a root and nothing is removed for
+being unreferenced.
+
+Two atoms fold when all of these hold:
+
+- Both are non-empty atoms of a regular `__TEXT` code section with the same
+  segment and section name, attributes and alignment, in objects with
+  `MH_SUBSECTIONS_VIA_SYMBOLS`, and both start at the same offset modulo that
+  alignment.
+- Their bytes are equal and their relocations have the same places, kinds and
+  addends.
+- Each pair of relocation targets is the same. A dylib import, a public weak
+  definition and a section boundary symbol compare by name, because a public
+  weak definition is reached through a slot that dyld binds by name. An
+  absolute symbol compares by value. Any other definition compares by the atom
+  it is in and its offset there, where two atoms that fold count as the same
+  atom.
+- Their unwind information is equal: the same number of compact unwind records
+  and FDEs at the same function offsets, with equal encodings, FDE and CIE
+  bodies, personalities and LSDAs. Two LSDAs are equal under the rules of this
+  list, with their GOT-relative fields compared by target. An FDE's padding is
+  not compared.
+
+The comparison runs to a fixed point. It starts from the assumption that all
+atoms with equal bytes and relocation shapes are the same, then separates
+atoms whose targets differ until nothing changes. One pass that compares
+targets by address would miss callers that differ only in which copy of a
+folded function they call, identical recursive functions and identical
+cycles. If the comparison does not settle in 4096 rounds, nothing folds and
+the link returns a warning.
+
+The copy that stays is the first in input order. The others contribute no
+bytes, relocations, unwind records, FDEs or function starts. Under
+`--dead-strip`, an LSDA referenced only by a removed copy goes too. Every
+symbol of a removed copy stays in the symbol table and the export trie with
+the address of the copy that stays, at the same offset inside it. Debug maps
+describe only the copy that stays.
+
+Data never folds. Functions that differ only in which public weak definition
+they call do not fold. For C++ objects, `-fvisibility=hidden` makes template
+instances private and lets their callers fold.
+
+References: [LLD ICF](https://github.com/llvm/llvm-project/blob/main/lld/MachO/ICF.cpp).
+
 ## Not supported
 
 No general ld64 compatibility is claimed. Not supported: bundle or static
@@ -571,7 +628,8 @@ dynamic_lookup` and flat namespaces; framework search; reading
 local/absolute weak definitions; symbol aliases and resolvers; general
 interposition; Objective-C metadata; legacy TLS initializer sections;
 arm64e/PAC; data-in-code synthesis;
-`__literal4`, `__literal8` and `__literal16` deduplication; ICF; relaxation
+`__literal4`, `__literal8` and `__literal16` deduplication; folding of
+identical data; relaxation
 other than GOT loads; LOH optimization; branch islands; linker
 scripts and order files. Unsupported options and forms are diagnosed.
 
@@ -588,8 +646,8 @@ cargo test -p keel --test macho_link
 The Rust tests cover signing (buffered vs streaming equivalence, independent
 SuperBlob/CodeDirectory decoding, page hashes, short reads/writes, injected I/O
 failures, re-signing rejection, overflow bounds), CLI output with an explicit
-minimal SDK and empty `PATH`, input-as-output replacement, and dead-strip graph
-rules. Portable tests run on any host; runtime and `codesign --verify --strict`
+minimal SDK and empty `PATH`, input-as-output replacement, dead-strip graph
+rules and identical code folding. Portable tests run on any host; runtime and `codesign --verify --strict`
 assertions run only on macOS arm64, where tampered fresh inodes are also checked
 to fail verification and be killed at launch.
 

@@ -4,6 +4,8 @@ mod dead_strip;
 mod dylib;
 #[path = "link/file_output.rs"]
 mod file_output;
+#[path = "link/icf.rs"]
+mod icf;
 #[path = "link/native.rs"]
 mod native;
 #[path = "link/owned.rs"]

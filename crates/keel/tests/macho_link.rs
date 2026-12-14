@@ -142,6 +142,48 @@ fn macho_dead_strip_cli_aliases_drop_dead_undefined_and_require_exports() {
 }
 
 #[test]
+fn macho_icf_cli_gives_identical_functions_one_address() {
+    use object::{Object, ObjectSymbol};
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("macho-cli-icf");
+    std::fs::create_dir_all(dir.join("sdk/usr/lib")).unwrap();
+    std::fs::write(dir.join("sdk/usr/lib/libSystem.tbd"), "--- !tapi-tbd\ntbd-version: 4\ntargets: [arm64-macos]\ninstall-name: '/usr/lib/libSystem.B.dylib'\n").unwrap();
+    std::fs::write(
+        dir.join("main.o"),
+        keel_asm::assemble_object(
+            ".globl _main, _first, _second\n_main:\nb _second\n\
+             _first:\nadd w0,w0,#1\nret\n_second:\nadd w0,w0,#1\nret\n.subsections_via_symbols\n",
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let addresses = |extra: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_keel"))
+            .current_dir(&dir)
+            .env("PATH", "")
+            .args(["link", "--target", "aarch64-apple-darwin"])
+            .args(["--sysroot", "sdk", "main.o", "-o", "program"])
+            .args(extra)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let image = std::fs::read(dir.join("program")).unwrap();
+        let image = object::File::parse(&*image).unwrap();
+        ["_first", "_second"].map(|name| {
+            let symbol = image.symbols().find(|s| s.name() == Ok(name));
+            symbol.unwrap().address()
+        })
+    };
+    let [first, second] = addresses(&[]);
+    assert_eq!(second, first + 8);
+    assert_eq!(addresses(&["--icf"]), [first, first]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn explicit_libraries_take_precedence_over_libsystem() {
     use object::Object;
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("macho-cli-library-order");

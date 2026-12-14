@@ -10,6 +10,8 @@ use super::{
     *,
 };
 
+mod icf;
+
 /// Unit `ui` of a section, or a common.
 #[derive(Clone, Copy)]
 enum Node<'a> {
@@ -18,7 +20,7 @@ enum Node<'a> {
     Unwind(usize, usize),
 }
 /// Dense graph identity; descriptors are stored once in Graph::nodes.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct NodeId(u32);
 impl NodeId {
     fn index(self) -> usize {
@@ -643,6 +645,81 @@ impl<'a, 'data> Graph<'a, 'data> {
         }
         Ok(())
     }
+    /// Mark what `pending` reaches. `keepers` names, for each folded node,
+    /// the identical copy that stays: references to the folded node reach
+    /// the copy instead, and the folded node's own unwind records die.
+    /// Returns each node's liveness and the live commons.
+    fn mark(
+        &mut self,
+        known: &[Vec<Option<Known>>],
+        mut pending: Vec<NodeId>,
+        keepers: &[u32],
+    ) -> Result<(Vec<bool>, BTreeSet<String>)> {
+        let objects = &self.linker.objects;
+        let mut live = vec![false; self.nodes.len()];
+        let mut commons = BTreeSet::new();
+        let mut edges = Vec::new();
+        while let Some(node) = pending.pop() {
+            let id = match keepers.get(node.index()) {
+                Some(&keeper) if keeper != icf::UNFOLDED => keeper as usize,
+                _ => node.index(),
+            };
+            if std::mem::replace(&mut live[id], true) {
+                continue;
+            }
+            pending.extend_from_slice(
+                &self.owners[self.owner_starts[id] as usize..self.owner_starts[id + 1] as usize],
+            );
+            match self.nodes[id] {
+                Node::Unit(oi, si, ui) => {
+                    let s = &objects[oi].sections[si];
+                    let records = self.records(oi, si);
+                    if !records && s.segment == "__DWARF" {
+                        return fail("dead_strip: live reference into debug metadata");
+                    }
+                    let successors = if let Some(known) = &known[oi][si] {
+                        for &demand in known.demands(ui) {
+                            self.demanded[oi][demand as usize] = true;
+                        }
+                        known.nodes(ui)
+                    } else {
+                        let result = self.edges(oi, si, ui, &mut edges);
+                        if records {
+                            result?;
+                        } else {
+                            result.map_err(|e| {
+                                format!("{}: {},{}: {e}", objects[oi].name, s.segment, s.name)
+                            })?;
+                        }
+                        &edges
+                    };
+                    if !records && successors
+                        .iter()
+                        .any(|n| matches!(self.nodes[n.index()], Node::Unit(o, sec, _) if self.records(o, sec)))
+                    {
+                        return fail(
+                            "dead_strip: ordinary input relocation into moving unwind metadata is unsupported",
+                        );
+                    }
+                    pending.extend_from_slice(successors);
+                    if let Some(cie) = self.parts[oi][si].units[ui].cie {
+                        let c = self.parts[oi][si].starting_at(cie).unwrap();
+                        pending.push(self.id(Node::Unit(oi, si, c)));
+                    }
+                }
+                Node::Common(name) => {
+                    commons.insert(name.to_string());
+                }
+                Node::Unwind(oi, ui) => {
+                    let u = &objects[oi].unwind[ui];
+                    for si in [u.personality, u.lsda].into_iter().flatten() {
+                        pending.extend(self.symbol(oi, si)?);
+                    }
+                }
+            }
+        }
+        Ok((live, commons))
+    }
     /// The function range that record `ri` describes: its code section and
     /// the byte range in it.
     fn owner(
@@ -1056,13 +1133,22 @@ impl Linker<'_> {
             },
         );
         g.owner_starts = vec![0; count + 1];
+        // Folding compares where each record's function starts in its atom.
+        let mut function_offsets = Vec::new();
+        if self.options.icf {
+            function_offsets.resize(count, 0u32);
+        }
         let owned: Vec<_> = owned
             .into_iter()
             .map(|(o, sec, start, record)| {
-                (
-                    g.id(Node::Unit(o, sec, g.parts[o][sec].atom(start))),
-                    g.id(record),
-                )
+                let parts = &g.parts[o][sec];
+                let atom = parts.atom(start);
+                let record = g.id(record);
+                if let Some(offset) = function_offsets.get_mut(record.index()) {
+                    // A merged section is at most 512 MiB.
+                    *offset = (start - parts.units[atom].start) as u32;
+                }
+                (g.id(Node::Unit(o, sec, atom)), record)
             })
             .collect();
         for &(owner, _) in &owned {
@@ -1083,7 +1169,27 @@ impl Linker<'_> {
         let mut pending = Vec::new();
         // A dylib's roots are its exports: public definitions and commons.
         let mut exports = Vec::new();
-        if self.options.library.is_some() {
+        if !self.options.dead_strip {
+            // Only folding was asked for, so nothing is removed for being
+            // unreferenced: every atom and common is a root. Unwind records
+            // stay with the functions that own them.
+            for (oi, o) in self.objects.iter().enumerate() {
+                for (si, s) in o.sections.iter().enumerate() {
+                    if s.segment != "__DWARF"
+                        && !g.records(oi, si)
+                        && !self.discarded.contains(&(oi, si))
+                    {
+                        let units = g.parts[oi][si].units.len();
+                        pending.extend((0..units).map(|ui| g.id(Node::Unit(oi, si, ui))));
+                    }
+                }
+            }
+            pending.extend(
+                g.common_ids
+                    .values()
+                    .map(|&id| NodeId(u32::try_from(id).expect("validated graph node count"))),
+            );
+        } else if self.options.library.is_some() {
             for (name, target) in &self.globals {
                 match *target {
                     Target::Definition(o, s) if self.objects[o].symbols[s].kind & 0x10 == 0 => {
@@ -1120,7 +1226,12 @@ impl Linker<'_> {
                 }
             }
         }
-        for name in self.options.required_exports.iter().chain(&exports) {
+        let required = self
+            .options
+            .required_exports
+            .iter()
+            .filter(|_| self.options.dead_strip);
+        for name in required.chain(&exports) {
             if name.is_empty() || name.contains('\0') {
                 return fail("required export must be a nonempty symbol name without NUL");
             }
@@ -1146,6 +1257,9 @@ impl Linker<'_> {
             pending.extend(g.symbol(o, s)?);
         }
         for (oi, o) in self.objects.iter().enumerate() {
+            if !self.options.dead_strip {
+                break;
+            }
             for (si, s) in o.sections.iter().enumerate() {
                 if s.segment == "__DWARF" {
                     continue;
@@ -1172,66 +1286,38 @@ impl Linker<'_> {
                     .collect()
             },
         );
-        let mut live = vec![false; g.nodes.len()];
-        let mut commons = BTreeSet::new();
-        let mut edges = Vec::new();
-        while let Some(node) = pending.pop() {
-            let id = node.index();
-            if std::mem::replace(&mut live[id], true) {
-                continue;
+        // Folding marks twice: once to find the live code it may fold, and
+        // again from the same roots with the folded copies redirected.
+        let again = self
+            .options
+            .icf
+            .then(|| (pending.clone(), g.demanded.clone()));
+        let (mut live, mut commons) = g.mark(&known, pending, &[])?;
+        let mut keepers = Vec::new();
+        let mut unsettled = false;
+        if let Some((roots, demanded)) = again {
+            match icf::fold(&g, &live, &function_offsets) {
+                Some(found) => keepers = found,
+                None => unsettled = true,
             }
-            pending.extend_from_slice(
-                &g.owners[g.owner_starts[id] as usize..g.owner_starts[id + 1] as usize],
-            );
-            match g.nodes[id] {
-                Node::Unit(oi, si, ui) => {
-                    let s = &self.objects[oi].sections[si];
-                    let records = g.records(oi, si);
-                    if !records && s.segment == "__DWARF" {
-                        return fail("dead_strip: live reference into debug metadata");
-                    }
-                    let successors = if let Some(known) = &known[oi][si] {
-                        for &demand in known.demands(ui) {
-                            g.demanded[oi][demand as usize] = true;
-                        }
-                        known.nodes(ui)
-                    } else {
-                        let result = g.edges(oi, si, ui, &mut edges);
-                        if records {
-                            result?;
-                        } else {
-                            result.map_err(|e| {
-                                format!("{}: {},{}: {e}", self.objects[oi].name, s.segment, s.name)
-                            })?;
-                        }
-                        &edges
-                    };
-                    if !records && successors
-                        .iter()
-                        .any(|n| matches!(g.nodes[n.index()], Node::Unit(o, sec, _) if g.records(o, sec)))
-                    {
-                        return fail(
-                            "dead_strip: ordinary input relocation into moving unwind metadata is unsupported",
-                        );
-                    }
-                    pending.extend_from_slice(successors);
-                    if let Some(cie) = g.parts[oi][si].units[ui].cie {
-                        let c = g.parts[oi][si].starting_at(cie).unwrap();
-                        pending.push(g.id(Node::Unit(oi, si, c)));
-                    }
-                }
-                Node::Common(name) => {
-                    commons.insert(name.to_string());
-                }
-                Node::Unwind(oi, ui) => {
-                    let u = &self.objects[oi].unwind[ui];
-                    for si in [u.personality, u.lsda].into_iter().flatten() {
-                        pending.extend(g.symbol(oi, si)?);
-                    }
-                }
+            if !keepers.is_empty() {
+                g.demanded = demanded;
+                (live, commons) = g.mark(&known, roots, &keepers)?;
             }
         }
         drop(known);
+        // Each folded atom, by ascending node id, and the copy that stays.
+        let kept: Vec<(usize, [usize; 3])> = keepers
+            .iter()
+            .enumerate()
+            .filter(|&(_, &keeper)| keeper != icf::UNFOLDED)
+            .map(|(id, &keeper)| {
+                let Node::Unit(o, s, u) = g.nodes[keeper as usize] else {
+                    unreachable!("only atoms fold");
+                };
+                (id, [o, s, g.parts[o][s].units[u].start])
+            })
+            .collect();
         let unwind_first = std::mem::take(&mut g.unwind_first);
         let demanded = std::mem::take(&mut g.demanded);
         let parts = std::mem::take(&mut g.parts);
@@ -1339,12 +1425,14 @@ impl Linker<'_> {
                 section.data = data.into();
             }
         }
+        let folded = |id: usize| keepers.get(id).is_some_and(|&k| k != icf::UNFOLDED);
         for (oi, o) in self.objects.iter_mut().enumerate() {
             for (si, section) in o.sections.iter_mut().enumerate() {
                 let id = first[oi][si];
                 let p = &parts[oi][si];
                 let units = &live[id..id + p.units.len()];
-                let any_live = units.contains(&true);
+                // A section whose atoms all folded away keeps its labels.
+                let any_live = units.contains(&true) || (id..id + p.units.len()).any(folded);
                 if !any_live {
                     self.discarded.insert((oi, si));
                 }
@@ -1357,13 +1445,21 @@ impl Linker<'_> {
                         .units
                         .iter()
                         .zip(units)
-                        .map(|(u, &live)| read::Atom {
+                        .enumerate()
+                        .map(|(ui, (u, &live))| read::Atom {
                             start: u.start,
                             end: u.end,
                             live,
+                            folded: folded(id + ui),
                             offset: 0,
                         })
                         .collect();
+                    for ui in (0..p.units.len()).filter(|&ui| folded(id + ui)) {
+                        let at = kept
+                            .binary_search_by_key(&(id + ui), |&(folded, _)| folded)
+                            .expect("each folded atom has a copy that stays");
+                        self.folds.push(([oi, si, ui], kept[at].1));
+                    }
                     // Native operations were validated and bucketed before
                     // marking. Remove dead writes once, so GOT planning and
                     // patching do not rescan them or search their atom again.
@@ -1386,14 +1482,21 @@ impl Linker<'_> {
                 symbol.section == 0 || {
                     let section = &self.objects[o].sections[symbol.section - 1];
                     !self.discarded.contains(&(o, symbol.section - 1))
-                        && section.live_at((symbol.value - section.address) as usize)
+                        && section.placed_at((symbol.value - section.address) as usize)
                 }
             }
             _ => true,
         });
         self.weak_names
             .retain(|name| self.globals.contains_key(name));
-        self.demanded = Some(demanded);
+        if unsettled {
+            self.warnings
+                .push("icf: comparison did not settle; no code was folded".into());
+        }
+        // Without dead stripping every undefined symbol must still resolve.
+        if self.options.dead_strip {
+            self.demanded = Some(demanded);
+        }
         Ok(commons)
     }
 }

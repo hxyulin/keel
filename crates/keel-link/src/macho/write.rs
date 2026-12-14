@@ -885,7 +885,7 @@ impl<'data> Linker<'data> {
                 let Some(out) = section.output else {
                     continue;
                 };
-                if section.live_at((symbol.value - section.address) as usize) {
+                if section.placed_at((symbol.value - section.address) as usize) {
                     let address = self.address(Target::Definition(oi, si))?;
                     let ordinal = self.outputs[out].ordinal;
                     nlist(symbols, strings, &symbol.name, 0xe, ordinal, 0, address);
