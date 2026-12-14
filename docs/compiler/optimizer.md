@@ -388,8 +388,10 @@ the same position. Functions with a switch and irreducible control flow
 keep the exact-input rule and the ordinary instruction set. All uses of a removed block's definitions
 must stay in that block, including uses in unreachable code.
 Only functions changed by merging receive the subsequent CFG and dead-code
-cleanup. Debug, special-entry, returns-twice, EH and opaque machine-state
-observers prevent merging. Balanced and Size run this after their epilogue.
+cleanup. Debug, special-entry, returns-twice, invokes, landing pads and
+opaque machine-state observers prevent merging. A personality without an
+invoke or a landing pad does not. Balanced and Size run this after their
+epilogue.
 Sharing IR can add machine-level argument copies, so it does not guarantee
 smaller code in every block or function.
 
@@ -1438,7 +1440,9 @@ successor parameter when that successor dominates its uses. This pass and
 `thread-boolean-edges` each bound the work in one run. The budget counts
 the function scan, each bypass and the arguments it forwards, including
 new successor parameters. A comparison forwards both arms. A join that
-exceeds the remaining budget stays intact.
+exceeds the remaining budget stays intact. Both passes run in a function with
+invokes. A join has parameters and an invoke destination takes no arguments,
+so no invoke edge enters a join or a successor that receives a new parameter.
 
 Cold outlining accepts a private Fast function with at most 256 laid-out
 instructions and 4096 instruction/value arena entries. It moves a terminal trap

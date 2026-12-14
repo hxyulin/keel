@@ -28,7 +28,6 @@ fn run_with_policy(f: &mut Function, policy: Policy) -> bool {
     if f.attrs.optnone
         || f.attrs.naked
         || f.attrs.interrupt
-        || f.personality.is_some()
         || f.debug_loc.is_some()
         || !f.debug_vars.is_empty()
     {

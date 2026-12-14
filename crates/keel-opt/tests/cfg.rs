@@ -931,3 +931,130 @@ block5:
         assert_eq!(execute(&optimized.functions[0], &[0]), expected_fast);
     }
 }
+
+#[test]
+fn boolean_threading_carries_a_parameter_into_a_block_with_an_invoke_and_its_landing_pad() {
+    // An invoke destination takes no arguments, so no invoke enters the join
+    // or a successor that only the join enters. The bypass moves v5 into a
+    // parameter of block3, which the invoke there and its landing pad read
+    // by dominance. The first invoke's result still dominates its uses.
+    let source = "decl @personality()
+decl @sink(i64) nounwind
+func @may(i64) -> i64 noinline {
+block0(v0: i64):
+    v1 = iconst.i64 3
+    v2 = imul v0, v1
+    return v2
+}
+func @f(i64, i64) -> i64 personality @personality {
+block0(v0: i64, v1: i64):
+    v2 = invoke @may(v0), block1, block6
+block1:
+    v3 = icmp.ult v2, v1
+    jump block2(v3, v2)
+block2(v4: i8, v5: i64):
+    brif v4, block3, block4
+block3:
+    v6 = invoke @may(v5), block5, block7
+block4:
+    return v1
+block5:
+    v7 = iadd v6, v2
+    return v7
+block6:
+    v8, v9 = landingpad cleanup
+    call @sink(v0)
+    return v0
+block7:
+    v10, v11 = landingpad cleanup
+    call @sink(v5)
+    return v5
+}";
+    let original = keel_ir::parse(source).unwrap();
+    keel_ir::verify_module(&original).unwrap();
+    let mut module = original.clone();
+    keel_opt::run_passes_for_target(
+        &mut module,
+        &["thread-boolean-edges"],
+        keel_opt::VectorTarget::Aarch64Neon,
+    )
+    .unwrap();
+    keel_ir::verify_module(&module).unwrap();
+    let f = &module.functions[1];
+    let ir = f.to_string();
+    assert!(ir.contains("brif v3,") && !ir.contains("brif v4,"), "{ir}");
+    assert_eq!(ir.matches("invoke @may(").count(), 2, "{ir}");
+    let pad_reads = |f: &keel_ir::Function| {
+        f.layout_insts()
+            .filter_map(|(_, i)| match f.inst_data(i) {
+                keel_ir::InstData::Call { args, .. } => Some(f.resolve(args[0])),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    // The second landing pad reads the new parameter of the invoke's block.
+    let reads = pad_reads(f);
+    assert_eq!(reads.len(), 2, "{ir}");
+    assert!(
+        matches!(f.value_def(reads[1]), keel_ir::ValueDef::Param(..)),
+        "{ir}"
+    );
+    use keel_ir_interp::{Interpreter, Outcome, Val};
+    for (a, b) in [(1u64, 9u64), (3, 9), (5, 0), (0, 1)] {
+        let run = |m: &keel_ir::Module| match Interpreter::new(m)
+            .call("f", &[Val::I64(a), Val::I64(b)])
+        {
+            Outcome::Return(values) => values[0].as_u128().unwrap() as u64,
+            other => panic!("{other:?}"),
+        };
+        let expected = if 3 * a < b { 12 * a } else { b };
+        assert_eq!(run(&original), expected);
+        assert_eq!(run(&module), expected);
+    }
+}
+
+#[test]
+fn terminal_merging_ignores_a_personality_but_not_an_invoke() {
+    // A personality without an invoke or a landing pad changes no edge:
+    // every call is a plain call, and an exception from one leaves the
+    // function from either copy of the block.
+    let plain = "decl @p()
+decl @g(i64) -> i64
+func @f(i64, i8) -> i64 personality @p {
+block0(v0: i64, v1: i8):
+    brif v1, block1, block2
+block1:
+    v2 = iconst.i64 1
+    v3 = iadd v0, v2
+    return v3
+block2:
+    v4 = iconst.i64 1
+    v5 = iadd v0, v4
+    return v5
+}";
+    let mut m = keel_ir::parse(plain).unwrap();
+    keel_ir::verify_module(&m).unwrap();
+    keel_opt::run_passes(&mut m, &["terminal-merge"]).unwrap();
+    keel_ir::verify_module(&m).unwrap();
+    let ir = m.functions[0].to_string();
+    assert_eq!(ir.matches("iadd").count(), 1, "{ir}");
+    assert!(ir.contains("personality @p"), "{ir}");
+    for gate in [0, 1] {
+        assert_eq!(execute(&m.functions[0], &[41, gate]), 42);
+    }
+
+    let invoked = plain
+        .replace(
+            "    brif v1, block1, block2",
+            "    v6 = invoke @g(v0), block3, block4\nblock3:\n    brif v1, block1, block2",
+        )
+        .replace(
+            "\n}",
+            "\nblock4:\n    v7, v8 = landingpad cleanup\n    return v0\n}",
+        );
+    let mut m = keel_ir::parse(&invoked).unwrap();
+    keel_ir::verify_module(&m).unwrap();
+    let before = m.to_string();
+    keel_opt::run_passes(&mut m, &["terminal-merge"]).unwrap();
+    assert_eq!(m.to_string(), before);
+}

@@ -21,7 +21,6 @@ pub fn run(f: &mut Function, merge_inputs: bool) -> bool {
         || f.attrs.naked
         || f.attrs.interrupt
         || f.sig.returns_twice
-        || f.personality.is_some()
         || f.debug_loc.is_some()
         || !f.debug_vars.is_empty()
         || f.num_values() > u32::MAX as usize / 2
