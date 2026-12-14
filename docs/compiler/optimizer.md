@@ -693,6 +693,32 @@ limits. Recursion exclusions and growth budgets still apply.
 `alwaysinline` bypasses the soft thresholds. Legality and the hard safeguards
 still apply.
 
+A call site in a cold block keeps its call (`cold_call_site`). A block is
+cold when it ends in a trap or holds a call to a `noreturn` function, or when
+every successor is cold. The rule reads the caller as it is at pass entry:
+
+- A cycle is not cold, so a loop that only a panic leaves keeps its inlining.
+- The unwind destination of an invoke is not a successor. An invoke that
+  continues to a trap is cold whatever its landing pad does.
+- A block that only a landing pad reaches is not cold, although a cleanup
+  ends in a call that resumes unwinding. It runs for every exception that
+  passes through the function.
+- When the entry block is cold, no site of the function is. The body of a
+  `noreturn` function and a `main` that ends in `exit` are such functions.
+
+Three kinds of site are inlined in a cold block all the same: an
+`alwaysinline` callee or a `flatten` caller; a callee that costs no more than
+its call, which is smaller inline; and, under Size, a private callee with one
+direct call site, whose body disappears with the call. Everywhere else the
+callee keeps its body. A private helper with one hot and one cold site is
+inlined once and emitted once, which is larger than two copies by the call
+and the helper's frame; a helper with more cold sites, or with a body that is
+emitted anyway, is smaller.
+
+A cold site tries no literal specialization either. A callee that is too
+large to copy keeps its call there, whatever literals the call passes, and the
+site reports the callee's size reason as a site without literals does.
+
 - At most 128 expanded original call sites per caller per invocation.
 - At most 2,048 estimated added IR instructions per caller per invocation.
 - At most 16,384 estimated added IR instructions across the module per invocation,

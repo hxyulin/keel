@@ -10,6 +10,7 @@
 //! Instruction growth bounds the increase in layout instructions before cleanup;
 //! the removed call pays for the jump entering the cloned body.
 mod clone;
+mod cold_site;
 mod cost;
 mod eligibility;
 mod guard;

@@ -1,5 +1,6 @@
 //! Freezes templates and call sites, orders the sites and applies budgets.
 use super::clone::{inline_call, two_functions};
+use super::cold_site::ColdBlocks;
 use super::cost::{
     CHEAP_MODULE_GROWTH, CHEAP_MODULE_SITES, CHEAP_SITE_GROWTH, CallerLedger, HARD_STACK,
     LARGE_WRAPPER_GROWTH, LARGE_WRAPPER_SITE_STACK, LARGE_WRAPPER_STACK, MAX_MODULE_GROWTH,
@@ -45,6 +46,8 @@ struct Call {
     inst: Inst,
     definition: Option<usize>,
     phase: Phase,
+    /// The site's block is cold at pass entry.
+    cold: bool,
 }
 
 // The cheap reserve gives each caller one site per sweep. Other policies
@@ -181,6 +184,7 @@ pub(super) fn run_observed_policy_budgeted(
                 inst,
                 definition,
                 phase: Phase::Ordinary,
+                cold: false,
             });
         }
         original_sites.push(sites);
@@ -334,6 +338,23 @@ pub(super) fn run_observed_policy_budgeted(
                 if required {
                     call.phase = Phase::Required;
                 }
+            }
+        }
+    }
+    // A site is cold by its place in the pass-entry body. Bodies copied in
+    // later move the site to another block and leave its paths as they were.
+    for (index, (caller, calls)) in module.functions.iter().zip(&mut original_sites).enumerate() {
+        if caller.attrs.flatten || !callers.is_none_or(|enabled| enabled[index]) {
+            continue;
+        }
+        let mut blocks = None;
+        for call in calls {
+            if call.definition.is_some_and(|i| templates[i].available())
+                && call.phase != Phase::Required
+            {
+                call.cold = blocks
+                    .get_or_insert_with(|| ColdBlocks::new(caller))
+                    .contains(caller, caller.inst_block(call.inst));
             }
         }
     }
@@ -507,6 +528,7 @@ pub(super) fn run_observed_policy_budgeted(
         let Call {
             inst: call,
             definition,
+            cold,
             ..
         } = scheduled_call;
         let body_index = definition.filter(|&i| templates[i].available());
@@ -524,8 +546,11 @@ pub(super) fn run_observed_policy_budgeted(
         let requested = decl.attrs.alwaysinline
             || body_index
                 .is_some_and(|t| template(&frozen, &module.functions, t).attrs.alwaysinline);
+        // A cold site keeps a call to a body of this size, so it tries no
+        // literal template.
         let specialization = body_index.and_then(|t| {
             (templates[t] == Template::Specialize
+                && !cold
                 && !caller.attrs.optnone
                 && !decl.attrs.noinline
                 && !decl.attrs.optnone
@@ -776,6 +801,25 @@ pub(super) fn run_observed_policy_budgeted(
                 && cheap_helper(callee, cost, stack_cost),
             requested,
         };
+        // A copy in a cold block grows the caller for a path that rarely
+        // runs. A callee no larger than its call is still smaller inline, and
+        // so is a body that Size removes once its only call is gone.
+        if cold
+            && !requested
+            && site.counts_as_call()
+            && !(cost_policy == InlineCost::Size && removable[callee_index])
+        {
+            if let Some(sites) = sites.as_deref_mut() {
+                sites.push(InlineSite::new(
+                    caller,
+                    &callee.name,
+                    call,
+                    false,
+                    "cold_call_site",
+                ));
+            }
+            continue;
+        }
         let verdict = if balanced_retry {
             if wrapper_growth[index].0 + cost > LARGE_WRAPPER_GROWTH
                 || wrapper_growth[index].1 + stack_cost > LARGE_WRAPPER_STACK

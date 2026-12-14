@@ -133,6 +133,25 @@ fn binding_math_policy_and_noinline_remain_admission_barriers() {
 }
 
 #[test]
+fn a_cold_site_tries_no_literal_template() {
+    // `@a` passes its literal on the way to a trap. `@b` and `@repeat` still
+    // get their arms.
+    let text = source("local").replace(
+        "func @a(i64)->i64 {\nblock0(v0:i64):\n v1=iconst.i32 3\n v2=call @pick(v0,v1)\n return v2",
+        "func @a(i64)->i64 {\nblock0(v0:i64):\n brif v0,block1,block2\nblock1:\n return v0\n\
+         block2:\n v1=iconst.i32 3\n v2=call @pick(v0,v1)\n trap",
+    );
+    assert_ne!(text, source("local"));
+    let mut module = parse(&text).unwrap();
+    keel_opt::run_passes(&mut module, &["inline-cheap-reserve"]).unwrap();
+    verify_module(&module).unwrap();
+    for (name, expected) in [("a", 1), ("b", 0), ("repeat", 0)] {
+        let f = module.functions.iter().find(|f| f.name == name).unwrap();
+        assert_eq!(calls(f), expected, "@{name}");
+    }
+}
+
+#[test]
 fn ordinary_and_balanced_inline_policies_keep_their_existing_admission() {
     for pass in ["inline", "inline-noninterposable"] {
         let mut module = parse(&source("local")).unwrap();
