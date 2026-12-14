@@ -30,10 +30,16 @@ pub(super) fn run_batch<'a>(
     context: OptimizationContext,
     workers: Workers,
 ) {
-    let (workers, balance) = match workers {
-        Workers::Fixed(count) => (count, false),
-        Workers::Borrowed(count) => (count, count > 1),
+    // A borrowed worker can arrive late or not at all, so it takes every
+    // shard from the queue. A fixed worker is a thread the caller reserved:
+    // it starts with a shard of its own and then also takes from the queue.
+    let (workers, own_shard) = match workers {
+        Workers::Fixed(count) => (count, true),
+        Workers::Borrowed(count) => (count, false),
     };
+    // Shards much smaller than a worker's share let the queue even out
+    // function sizes and core speeds.
+    let balance = workers > 1;
     let chunk = functions
         .len()
         .div_ceil(if balance { workers * 8 } else { workers });
@@ -80,48 +86,49 @@ pub(super) fn run_batch<'a>(
         .zip(states.bits.chunks_mut(words * chunk));
     if balance {
         // A few large bodies can dominate an otherwise even function count.
-        let mut pending: Vec<_> = shards.collect();
+        // The largest shards go first, so the small ones fill in at the end.
+        let mut pending: Vec<Shard<'_>> = shards.collect();
         pending.sort_unstable_by_key(|(functions, _)| {
             functions.iter().map(Function::num_insts).sum::<usize>()
         });
-        let pending = std::sync::Mutex::new(pending);
-        let run = || {
-            let _clear = ClearScratch;
-            let _analyses = analysis::Session::new();
-            loop {
-                let work = pending.lock().expect("optimizer queue poisoned").pop();
-                let Some((functions, bits)) = work else {
-                    break;
-                };
-                run_shard(functions, bits);
-            }
-        };
+        let mut first: Vec<Option<Shard<'_>>> = (0..if own_shard { workers } else { 0 })
+            .map(|_| pending.pop())
+            .collect();
+        let pending = &std::sync::Mutex::new(pending);
+        let run_shard = &run_shard;
         std::thread::scope(|scope| {
             let mut threads = keel_util::workers::WorkerJoins::default();
             for _ in 1..workers {
-                threads.push(scope.spawn(run));
+                let own = first.pop().flatten();
+                threads.push(scope.spawn(move || drain(own, pending, run_shard)));
             }
-            run();
+            drain(first.pop().flatten(), pending, run_shard);
         });
     } else {
-        std::thread::scope(|scope| {
-            let mut caller = None;
-            let run_shard = &run_shard;
-            for (index, (functions, bits)) in shards.enumerate() {
-                let run = move || {
-                    let _clear = ClearScratch;
-                    let _analyses = analysis::Session::new();
-                    run_shard(functions, bits);
-                };
-                if index == 0 {
-                    caller = Some(run);
-                } else {
-                    scope.spawn(run);
-                }
-            }
-            if let Some(mut run) = caller {
-                run();
-            }
-        });
+        // One worker: the calling thread runs the only shard.
+        let _clear = ClearScratch;
+        let _analyses = analysis::Session::new();
+        for (functions, bits) in shards {
+            run_shard(functions, bits);
+        }
+    }
+}
+
+/// A run of functions and their clean bits.
+type Shard<'a> = (&'a mut [Function], &'a mut [u64]);
+
+/// Runs `first`, if any, and then shards from `pending` until none are left.
+fn drain<'a>(
+    first: Option<Shard<'a>>,
+    pending: &std::sync::Mutex<Vec<Shard<'a>>>,
+    run_shard: &impl Fn(&mut [Function], &mut [u64]),
+) {
+    let _clear = ClearScratch;
+    let _analyses = analysis::Session::new();
+    let take = || pending.lock().expect("optimizer queue poisoned").pop();
+    let mut work = first.or_else(take);
+    while let Some((functions, bits)) = work {
+        run_shard(functions, bits);
+        work = take();
     }
 }

@@ -35,7 +35,7 @@ fn large_module() -> Module {
 #[test]
 fn preserves_function_results_across_module_pass_barriers() {
     let mut serial = large_module();
-    let mut parallel = serial.clone();
+    let module = serial.clone();
     let passes = [
         "const-fold",
         "instcombine",
@@ -55,14 +55,20 @@ fn preserves_function_results_across_module_pass_barriers() {
         .options(options.clone())
         .run(&mut serial)
         .unwrap();
-    Pipeline::named(&passes)
-        .unwrap()
-        .options(options)
-        .workers(FOUR)
-        .run(&mut parallel)
-        .unwrap();
-    keel_ir::verify_module(&parallel).unwrap();
-    assert_eq!(serial.to_string(), parallel.to_string());
+    let serial = serial.to_string();
+    // Two workers split the queue, five do not divide it evenly, and 64
+    // exceed the limit and leave shards of a few functions.
+    for workers in [2, 4, 5, 64] {
+        let mut parallel = module.clone();
+        Pipeline::named(&passes)
+            .unwrap()
+            .options(options.clone())
+            .workers(NonZeroUsize::new(workers).unwrap())
+            .run(&mut parallel)
+            .unwrap();
+        keel_ir::verify_module(&parallel).unwrap();
+        assert_eq!(serial, parallel.to_string(), "{workers} workers");
+    }
 }
 
 #[test]

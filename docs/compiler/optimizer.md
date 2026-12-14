@@ -82,6 +82,10 @@ analysis and scratch caches.
 
 For modules with at least 1,024 functions, the optimizer can batch consecutive
 independent function passes while keeping module passes in pipeline order.
+Each batch splits the functions into eight groups per worker. A worker takes
+the largest group left, by instruction count, when it finishes one, so a run
+of large functions does not leave the other workers idle. The result is the
+same for every worker count.
 `cc`, `compile` and `opt` default to the available parallelism capped at eight
 workers. Use `--opt-threads 1` for serial optimization. Library callers can set
 `Pipeline::workers`, which defaults to one worker. Verification, reports,
