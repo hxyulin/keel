@@ -1329,13 +1329,25 @@ Use discovery scans the function once per admitted rotation, tracking only the
 at most eight header parameters and results that can be carried. The same scan
 finds uses of those values outside the loop.
 
-`loop-rotate` copies a small header test to the unique latch while retaining the
+`loop-rotate` copies a small header test to the latch while retaining the
 original guard for up to two external predecessors. The test may enter the body
 on either outcome. A natural loop may contain
-up to four body blocks and distinct early exits. Header operations are
+up to 16 body blocks and distinct early exits. Header operations are
 restricted to integer constants, compares, and wrapping addition/subtraction.
 Every memory access stays in its original block, so an empty loop or an early
 mismatch performs no extra loads.
+
+A header with several back edges, as a `continue` or a conditional update at
+the end of the body leaves it, gets one new latch block that takes the header's
+parameters. The pass creates it only when at least one back edge is an
+unconditional jump, because the copied test then replaces that jump. A loop
+whose back edges are all conditional branches stays as it is.
+
+A loop of at most four body blocks with one latch may carry a header result,
+such as the `i + 4` of `i + 4 <= n`, into its body. The carried value becomes a
+second induction variable with its own move on the back edge. Larger loops and
+loops with a merged latch rotate only when the body and the exits read header
+parameters alone.
 
 The pass forwards the current header values as block arguments through up to
 twelve downstream blocks dominated by the original header. Existing edge

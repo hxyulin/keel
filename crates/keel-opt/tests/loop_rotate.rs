@@ -223,26 +223,165 @@ block5:
 }
 
 #[test]
-fn multiple_latches_and_body_cycles_are_unchanged() {
-    let cases = [
-        source()
-            .replace("brif v6,block3,block4", "brif v6,block3,block5")
-            .replace("block4:", "block5:\n jump block1(v2)\nblock4:"),
-        source()
-            .replace("brif v6,block3,block4", "brif v6,block5,block4")
-            .replace("block4:", "block5:\n brif v6,block5,block3\nblock4:"),
-    ];
-    for src in cases {
-        let mut m = keel_ir::parse(&src).unwrap();
-        keel_ir::verify_module(&m).unwrap();
-        let before = m.to_string();
-        assert!(
-            !keel_opt::find_pass("loop-rotate")
-                .unwrap()
-                .run(&mut m.functions[0], &Default::default()),
-            "{src}"
-        );
+fn body_cycles_are_unchanged() {
+    let src = source()
+        .replace("brif v6,block3,block4", "brif v6,block5,block4")
+        .replace("block4:", "block5:\n brif v6,block5,block3\nblock4:");
+    assert!(!rotates(&src));
+}
+
+/// Whether `loop-rotate` changes `src`. A change must verify and leave nothing
+/// for a second run. No change must leave the text alone.
+fn rotates(src: &str) -> bool {
+    let mut m = keel_ir::parse(src).unwrap();
+    keel_ir::verify_module(&m).unwrap();
+    let before = m.to_string();
+    let pass = keel_opt::find_pass("loop-rotate").unwrap();
+    let changed = pass.run(&mut m.functions[0], &Default::default());
+    keel_ir::verify_module(&m).unwrap();
+    if changed {
+        assert!(!pass.run(&mut m.functions[0], &Default::default()), "{m}");
+    } else {
         assert_eq!(before, m.to_string());
+    }
+    changed
+}
+
+/// Sums the even numbers below the argument. The odd ones go back to the
+/// header from the test itself, so the header has two back edges.
+const TWO_LATCHES: &str = "func @evens(i64) -> i64 {
+block0(v0: i64):
+ v1 = iconst.i64 0
+ jump block1(v1,v1)
+block1(v2: i64,v3: i64):
+ v4 = icmp.ne v2,v0
+ brif v4,block2,block3
+block2:
+ v5 = iconst.i64 1
+ v6 = iadd v2,v5
+ v7 = and v2,v5
+ brif v7,block1(v6,v3),block4
+block3:
+ return v3
+block4:
+ v8 = iadd v3,v2
+ jump block1(v6,v8)
+}";
+
+#[test]
+fn several_latches_meet_in_one_block_that_takes_the_test() {
+    let original = keel_ir::parse(TWO_LATCHES).unwrap();
+    let mut m = original.clone();
+    keel_opt::run_passes(&mut m, &["loop-rotate"]).unwrap();
+    keel_ir::verify_module(&m).unwrap();
+    let f = &m.functions[0];
+    assert_eq!(
+        f.blocks().count(),
+        original.functions[0].blocks().count() + 1
+    );
+    // The only jump left to the old header is the entry's.
+    let text = m.to_string();
+    assert_eq!(text.matches("jump block1(").count(), 1, "{text}");
+    assert_eq!(text.matches("icmp.ne").count(), 2, "{text}");
+    for n in 0..7 {
+        let expected = (0..n).filter(|i| i % 2 == 0).sum::<u64>();
+        assert_eq!(support::execute(f, &[n]), expected, "{n} {text}");
+    }
+    assert!(rotates(TWO_LATCHES));
+}
+
+#[test]
+fn latches_that_all_branch_or_carry_a_header_result_stay_apart() {
+    // Each back edge is already a conditional branch: a new latch would add
+    // the copied test without removing a jump.
+    let conditional = TWO_LATCHES.replace(
+        " jump block1(v6,v8)",
+        " v9 = icmp.ult v8,v0\n brif v9,block1(v6,v8),block3",
+    );
+    assert!(!rotates(&conditional));
+    // The body reads the header's sum. With one latch that loop rotates and
+    // carries the sum; a merged latch would carry it through one more block.
+    let carried = TWO_LATCHES
+        .replace(
+            " v4 = icmp.ne v2,v0",
+            " v9 = iconst.i64 1\n v10 = iadd v2,v9\n v4 = icmp.ule v10,v0",
+        )
+        .replace(
+            " v5 = iconst.i64 1\n v6 = iadd v2,v5\n",
+            " v5 = iconst.i64 1\n",
+        )
+        .replace("v6", "v10");
+    assert!(!rotates(&carried));
+    let one_latch = carried.replace("brif v7,block1(v10,v3),block4", "jump block4");
+    assert!(rotates(&one_latch), "{one_latch}");
+    // The same holds for a header constant: the second latch of this loop
+    // jumps back, but its body compares with the header's zero.
+    let constant = source()
+        .replace("brif v6,block3,block4", "brif v6,block3,block5")
+        .replace("block4:", "block5:\n jump block1(v2)\nblock4:");
+    assert!(!rotates(&constant));
+}
+
+/// A scan with `tests` exits, each in its own block, then the latch: the first
+/// number below the first argument that is one of 10, 11 and so on, or the
+/// argument itself. `header` is the loop test and `step` computes `v5`, the
+/// next number.
+fn scan(tests: usize, header: &str, step: &str, extra: &str) -> String {
+    let mut src = format!(
+        "decl @observe(i64)
+func @scan(i64) -> i64 {{
+block0(v0: i64):
+ v1 = iconst.i64 0
+ jump block1(v1)
+block1(v2: i64):
+{header}
+ brif v4,block10,block2
+block2:
+ return v2
+"
+    );
+    for test in 0..tests {
+        let (block, k, c) = (10 + test, 100 + 2 * test, 101 + 2 * test);
+        let extra = if test == 0 { extra } else { "" };
+        src += &format!(
+            "block{block}:\n{extra} v{k} = iconst.i64 {}\n v{c} = icmp.eq v2,v{k}\n brif v{c},block2,block{}\n",
+            10 + test,
+            block + 1
+        );
+    }
+    src + &format!("block{}:\n{step}\n jump block1(v5)\n}}", 10 + tests)
+}
+
+const SCAN_HEADER: &str = " v4 = icmp.ult v2,v0";
+const SCAN_STEP: &str = " v3 = iconst.i64 1\n v5 = iadd v2,v3";
+
+#[test]
+fn a_scan_with_many_exits_rotates_up_to_sixteen_body_blocks() {
+    // Eleven exits and the latch are the twelve blocks of a whitespace scan.
+    for (tests, expected) in [(4, true), (11, true), (15, true), (16, false)] {
+        let src = scan(tests, SCAN_HEADER, SCAN_STEP, "");
+        assert_eq!(rotates(&src), expected, "{tests}");
+        let mut m = keel_ir::parse(&src).unwrap();
+        keel_opt::run_passes(&mut m, &["loop-rotate"]).unwrap();
+        let f = &m.functions[0];
+        let jumps = m.to_string().matches("jump block1(").count();
+        assert_eq!(jumps, 2 - usize::from(expected), "{tests}");
+        for n in [0, 1, 9, 10, 11, 12, 30] {
+            assert_eq!(support::execute(f, &[n]), n.min(10), "{tests} {n}");
+        }
+    }
+    // A call anywhere in the loop keeps it as it is, whatever its size.
+    let call = scan(11, SCAN_HEADER, SCAN_STEP, " call @observe(v2)\n");
+    assert!(!rotates(&call));
+}
+
+#[test]
+fn only_a_small_loop_carries_a_header_result() {
+    // The header adds before it compares, and the latch passes that sum on.
+    let header = " v3 = iconst.i64 1\n v5 = iadd v2,v3\n v4 = icmp.ule v5,v0";
+    for (tests, expected) in [(3, true), (4, false), (11, false)] {
+        let src = scan(tests, header, "", "");
+        assert_eq!(rotates(&src), expected, "{tests} {src}");
     }
 }
 
@@ -280,6 +419,20 @@ done:
         assert_eq!(support::execute(&before.functions[0], &args), expected);
         assert_eq!(support::execute(&after.functions[0], &args), expected);
     }
+}
+
+#[test]
+fn a_header_with_three_external_predecessors_is_not_rotated() {
+    // The entry reaches the header itself and through `extra` more blocks.
+    let entries = |extra: usize| {
+        let mut entry = String::from(" v9 = iconst.i64 8\n v10 = icmp.ult v1,v9\n");
+        for block in (5..).take(extra) {
+            entry += &format!(" brif v10,block1(v1),block{block}\nblock{block}:\n");
+        }
+        source().replace(" jump block1(v1)", &format!("{entry} jump block1(v9)"))
+    };
+    assert!(rotates(&entries(1)));
+    assert!(!rotates(&entries(2)));
 }
 
 #[test]

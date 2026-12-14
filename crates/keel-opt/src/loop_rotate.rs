@@ -6,6 +6,16 @@ use keel_ir::fxhash::{FxHashMap, FxHashSet};
 use keel_ir::{Block, Function, InstData as D, Value};
 
 const MAX_FORWARD_BLOCKS: usize = 12;
+/// Body blocks of a rotated loop. Rotation only copies the header test, so the
+/// bound limits the scans and not the growth. Of the loops over four blocks
+/// that pass every other check in the application corpus, 156 of 163 have at
+/// most 16; the largest has 35.
+const MAX_REGION_BLOCKS: usize = 16;
+/// The largest body, with one latch, that may carry a header result. A carried
+/// sum such as the `i + 4` of `i + 4 <= n` becomes a second induction variable
+/// with its own move on the back edge. Small loops rotated with that cost
+/// before the larger shapes were admitted, and keep doing so.
+const MAX_CARRY_REGION_BLOCKS: usize = 4;
 
 pub(crate) static LOOP_ROTATE: crate::BuiltinPass = crate::BuiltinPass::serial(
     "loop-rotate",
@@ -88,32 +98,46 @@ fn rotate(f: &mut Function, h: Block, mode: Rotation) -> bool {
     let analysis = crate::analysis::get(f);
     let (cfg, dom) = (&analysis.cfg, &analysis.dom);
     let preds = cfg.preds(h);
+    // Find the natural loop from its back edges. Early returns and the common
+    // tail are exits, rather than extra blocks to absorb into the loop.
+    let mut latches: Vec<Block> = Vec::new();
+    let mut back_edges = 0;
+    for &b in preds {
+        if dom.dominates(h, b) {
+            back_edges += 1;
+            if !latches.contains(&b) {
+                latches.push(b);
+            }
+        }
+    }
     // Every external predecessor still goes through the original guard.
-    if !matches!(mode, Rotation::BatchedTail) && !(2..=3).contains(&preds.len()) {
+    if !matches!(mode, Rotation::BatchedTail) && !(1..=2).contains(&(preds.len() - back_edges)) {
         return false;
     }
-    // Find the natural loop from its unique backedge. Early returns and the
-    // common tail are exits, rather than extra blocks to absorb into the loop.
-    let mut backedges = preds.iter().copied().filter(|&b| dom.dominates(h, b));
-    let Some(latch) = backedges.next() else {
-        return false;
+    let jumps_back = |b: Block| {
+        f.block_insts(b)
+            .last()
+            .is_some_and(|&i| matches!(f.inst_data(i), D::Jump { dest } if dest.block == h))
     };
-    if latch == h || backedges.next().is_some() {
-        return false;
-    }
-    let Some(&back) = f.block_insts(latch).last() else {
-        return false;
+    // The copied test replaces the jump of one latch. Several latches first
+    // meet in a new one, which only pays when it takes the place of a jump:
+    // a conditional back edge already ends its iteration in one branch.
+    let merge = match latches[..] {
+        [latch] if jumps_back(latch) => false,
+        [_, _, ..]
+            if !matches!(mode, Rotation::BatchedTail) && latches.iter().any(|&b| jumps_back(b)) =>
+        {
+            true
+        }
+        _ => return false,
     };
-    if !matches!(f.inst_data(back), D::Jump { dest } if dest.block == h) {
-        return false;
-    }
     let mut region = FxHashSet::default();
-    let mut work = vec![latch];
+    let mut work = latches.clone();
     while let Some(b) = work.pop() {
         if b == h || !region.insert(b) {
             continue;
         }
-        if region.len() > 4 || !dom.dominates(h, b) || f.block_insts(b).len() > 32 {
+        if region.len() > MAX_REGION_BLOCKS || !dom.dominates(h, b) || f.block_insts(b).len() > 32 {
             return false;
         }
         work.extend(cfg.preds(b).iter().copied());
@@ -219,8 +243,13 @@ fn rotate(f: &mut Function, h: Block, mode: Rotation) -> bool {
         index += 1;
         keep
     });
+    if (merge || region.len() > MAX_CARRY_REGION_BLOCKS)
+        && carried.iter().any(|v| !f.block_params(h).contains(v))
+    {
+        return false;
+    }
     let tests = tests.to_vec();
-    if body == latch
+    if latches == [body]
         && matches!(
             mode,
             Rotation::Balanced(VectorTarget::X86Sse2) | Rotation::Full(VectorTarget::X86Sse2)
@@ -230,6 +259,12 @@ fn rotate(f: &mut Function, h: Block, mode: Rotation) -> bool {
     {
         carried.push(cursor);
     }
+    let latch = if merge {
+        merge_latches(f, h, &latches)
+    } else {
+        latches[0]
+    };
+    region.insert(latch);
     let body_map: FxHashMap<_, _> = carried
         .iter()
         .map(|&v| (v, f.append_block_param(body, f.value_type(v))))
@@ -284,4 +319,27 @@ fn rotate(f: &mut Function, h: Block, mode: Rotation) -> bool {
         }
     }
     true
+}
+
+/// Send every back edge of `h` through one new block that takes the header's
+/// parameters, and return it.
+fn merge_latches(f: &mut Function, h: Block, latches: &[Block]) -> Block {
+    let latch = f.create_block();
+    let args = f
+        .block_params(h)
+        .to_vec()
+        .into_iter()
+        .map(|v| f.append_block_param(latch, f.value_type(v)))
+        .collect();
+    for &b in latches {
+        let back = *f.block_insts(b).last().unwrap();
+        for dest in f.inst_data_mut(back).branch_dests_mut() {
+            if dest.block == h {
+                dest.block = latch;
+            }
+        }
+    }
+    let dest = keel_ir::BlockCall { block: h, args };
+    f.append_inst(latch, D::Jump { dest });
+    latch
 }
