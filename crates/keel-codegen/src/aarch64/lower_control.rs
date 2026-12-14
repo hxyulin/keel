@@ -73,6 +73,21 @@ impl FunctionCompiler<'_> {
         }
     }
 
+    /// Whether `trap` needs no instruction: it follows a call that does not
+    /// return, and more code of this function follows it. The last
+    /// instruction of the function stays, so that the return address of the
+    /// call is an address inside the function.
+    fn trap_is_unreachable(&self, trap: Inst) -> bool {
+        let func = self.func;
+        let insts = func.block_insts(func.inst_block(trap));
+        let after_noreturn = insts.len() >= 2
+            && matches!(
+                *func.inst_data(insts[insts.len() - 2]),
+                InstData::Call { func: callee, .. } if func.callee(callee).attrs.noreturn
+            );
+        after_noreturn && (self.next_block.is_some() || self.uses_trap)
+    }
+
     /// Calls, invokes and landing pads, tail calls, jumps, branches, switches,
     /// traps and returns.
     pub(super) fn control_inst(&mut self, inst: Inst, result: Option<Value>) {
@@ -230,7 +245,11 @@ impl FunctionCompiler<'_> {
                 ref dests,
                 ref cases,
             } => self.switch(inst, arg, dests, cases, dispatch_tail::SwitchSite::Original),
-            InstData::Trap => self.mach("brk", [Arg::imm(1)]),
+            InstData::Trap => {
+                if !self.trap_is_unreachable(inst) {
+                    self.mach("brk", [Arg::imm(1)]);
+                }
+            }
             InstData::Return { ref args } => {
                 // A struct result in registers is loaded from where the
                 // function wrote it.

@@ -108,9 +108,17 @@ even on separate declarations. Ordinary `inline` with `noinline` is permitted;
 
 `noreturn` and `nounwind` are independent promises. Neither implies the other,
 and C syntax alone supplies no `nounwind`. A direct C `noreturn` call retains
-its existing following `trap`: if the callee unexpectedly returns, native
-execution still traps. This includes inlined bodies. Debug locations/scopes
-retain the inliner's existing lexical-subtree treatment.
+its existing following `trap` in the IR. This includes inlined bodies. Debug
+locations/scopes retain the inliner's existing lexical-subtree treatment.
+
+x86-64 emits that `trap` as `ud2`, so a callee that unexpectedly returns still
+traps. AArch64 emits no instruction for a `trap` that directly follows a
+direct call to a `noreturn` callee: a callee that returns continues into the
+code placed after the call. The exception is the last instruction of a
+function, which stays, so that the return address of the call is an address
+inside the function. An unwinder or debugger that reads the return address
+itself, without stepping back into the call, then sees the first instruction
+of the next block.
 
 Contracts apply to the named direct function, including declarations without
 bodies and named functions returning pointers. Attribute ownership is specific

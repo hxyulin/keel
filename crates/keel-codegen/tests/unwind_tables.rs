@@ -520,3 +520,94 @@ block2:
         assert_eq!(popped != 0, target == Target::Aarch64LinuxGnu, "{text}");
     }
 }
+
+/// The instructions of `name`, without labels, comments and directives.
+fn instructions<'a>(text: &'a str, name: &str) -> Vec<&'a str> {
+    let start = text.find(&format!("{name}_begin:\n")).unwrap();
+    let body = &text[start..];
+    let end = body.find(&format!("{name}_end:\n")).unwrap();
+    body[..end]
+        .lines()
+        .filter(|line| line.starts_with('\t'))
+        .map(str::trim)
+        .filter(|line| !line.starts_with([';', '/', '#', '.']))
+        .collect()
+}
+
+/// A call that does not return needs no trap behind it. The last instruction
+/// of a function stays, so that the call's return address is inside it.
+#[test]
+fn aarch64_drops_the_trap_after_a_noreturn_call_except_at_the_function_end() {
+    let source = "decl @die(i64) noreturn\n\
+        decl @log(i64)\n\
+        func @two(i64, i64) -> i64 {\n\
+        block0(v0: i64, v1: i64):\n brif v0, block1, block2\n\
+        block1:\n call @die(v0)\n trap\n\
+        block2:\n brif v1, block3, block4\n\
+        block3:\n call @die(v1)\n trap\n\
+        block4:\n return v1\n}\n\
+        func @returning(i64) -> i64 {\n\
+        block0(v0: i64):\n brif v0, block1, block2\n\
+        block1:\n call @log(v0)\n trap\n\
+        block2:\n brif v0, block3, block4\n\
+        block3:\n trap\n\
+        block4:\n return v0\n}\n\
+        func @divide(i64, i64) -> i64 {\n\
+        block0(v0: i64, v1: i64):\n v2 = udiv v0, v1\n brif v2, block1, block2\n\
+        block1:\n call @die(v2)\n trap\n\
+        block2:\n return v2\n}\n\
+        func @only(i64) {\n\
+        block0(v0: i64):\n call @die(v0)\n trap\n}\n";
+    let module = keel_ir::parse(source).unwrap();
+    keel_ir::verify_module(&module).unwrap();
+    for (target, call) in [
+        (Target::Aarch64AppleDarwin, "bl\t_die"),
+        (Target::Aarch64LinuxGnu, "bl\tdie"),
+    ] {
+        for allocation in [AllocationTier::Fast, AllocationTier::Full] {
+            let pipeline = CodegenPipeline {
+                selector: &SelectionTier::Full,
+                allocator: &allocation,
+            };
+            let text = keel_codegen::compile_with_pipeline(&module, target, &pipeline).unwrap();
+            let traps = |name: &str| {
+                let body = instructions(&text, name);
+                assert_eq!(body.last(), Some(&"brk\t#1"), "{target:?} {name}: {text}");
+                body.iter().filter(|line| **line == "brk\t#1").count()
+            };
+            let two = instructions(&text, "two");
+            assert_eq!(two.iter().filter(|line| **line == call).count(), 2);
+            // Both calls leave `two`; only the one that ends it keeps a trap.
+            assert_eq!(traps("two"), 1, "{target:?}: {text}");
+            assert_eq!(two[two.len() - 2], call, "{target:?}: {text}");
+            // A callee that may return, and a trap without a call, keep theirs.
+            assert_eq!(traps("returning"), 2, "{target:?}: {text}");
+            // The shared trap of the division already ends the function.
+            assert_eq!(traps("divide"), 1, "{target:?}: {text}");
+            assert_eq!(traps("only"), 1, "{target:?}: {text}");
+            let program = keel_codegen::Request::new(target, pipeline)
+                .program(&module)
+                .unwrap();
+            assert_eq!(
+                assemble(&program, target),
+                keel_asm::assemble_source_for(target, &text).unwrap(),
+                "{target:?}"
+            );
+        }
+    }
+    // x86-64 keeps `ud2`: its late passes read it as the end of a block.
+    let pipeline = CodegenPipeline {
+        selector: &SelectionTier::Full,
+        allocator: &AllocationTier::Full,
+    };
+    let text =
+        keel_codegen::compile_with_pipeline(&module, Target::X86_64LinuxGnu, &pipeline).unwrap();
+    assert_eq!(
+        instructions(&text, "two")
+            .iter()
+            .filter(|line| **line == "ud2")
+            .count(),
+        2,
+        "{text}"
+    );
+}
