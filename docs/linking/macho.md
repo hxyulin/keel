@@ -651,9 +651,18 @@ symbol of a removed copy stays in the symbol table and the export trie with
 the address of the copy that stays, at the same offset inside it. Debug maps
 describe only the copy that stays.
 
-Data never folds. Functions that differ only in which public weak definition
-they call do not fold. For C++ objects, `-fvisibility=hidden` makes template
-instances private and lets their callers fold.
+Limits:
+
+- Data never folds.
+- Functions that differ only in which public weak definition they call do not
+  fold. For C++ objects, `-fvisibility=hidden` makes template instances
+  private and lets their callers fold.
+- A label belongs to the atom that starts at its address, so a label that
+  marks the end of a function is a name of the next atom. When that atom
+  folds, the label takes the address of the copy that stays, which can be
+  before the function it was meant to end. A program that measures code as
+  the difference between an end label and a start label then computes a
+  wrong size. Nothing is reported, so link such a program without `--icf`.
 
 References: [LLD ICF](https://github.com/llvm/llvm-project/blob/main/lld/MachO/ICF.cpp).
 
