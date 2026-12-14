@@ -312,6 +312,12 @@ into a jump with one select per differing argument. This does not move or
 speculate instructions. It accepts at most eight canonical scalar integer or
 pointer parameters; identical arguments need no select.
 
+When `simplify-cfg` removes the last landing pad that catches a type, each
+remaining `eh_typeid` of that type becomes the constant -1. A selector is 0 for
+a cleanup or the 1-based index of a caught type, so a comparison with the
+constant fails, as the comparison with the type's selector failed for every
+remaining pad.
+
 `simplify-cfg` also removes private `x ? clz(x) : width` and
 `x ? ctz(x) : width` diamonds. Both counts already return the type width at
 zero. Each arm must contain only the matching count or literal and its jump;

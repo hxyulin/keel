@@ -443,6 +443,60 @@ block4(v4: i32):
 }
 
 #[test]
+fn removing_the_last_pad_that_catches_a_type_retires_its_eh_typeid() {
+    // block8 is behind a branch on a constant, so block4 leaves the
+    // function. block5 still asks for the selector of @B.
+    let source = |first_pad: &str| {
+        format!(
+            "decl @personality()
+decl @may(i64) -> i64
+decl data @A
+decl data @B
+func @f(i64) -> i64 personality @personality {{
+block0(v0: i64):
+    v1 = invoke @may(v0), block1, block3
+block1:
+    v20 = iconst.i8 0
+    brif v20, block8, block2
+block8:
+    v2 = invoke @may(v1), block2, block4
+block2:
+    return v1
+block3:
+    v3, v4 = landingpad {first_pad}
+    jump block5(v4)
+block4:
+    v5, v6 = landingpad catch @B, catch null
+    jump block5(v6)
+block5(v7: i32):
+    v8 = eh_typeid @B
+    v9 = icmp.eq v7, v8
+    brif v9, block6, block7
+block6:
+    v10 = iconst.i64 100
+    return v10
+block7:
+    v11 = iconst.i64 200
+    return v11
+}}"
+        )
+    };
+    // No remaining pad catches @B: no selector equals its type's any more.
+    let stranded = optimize(&source("catch @A, catch null"));
+    keel_ir::verify_module(&stranded).unwrap();
+    let ir = stranded.functions[0].to_string();
+    assert_eq!(ir.matches("landingpad").count(), 1, "{ir}");
+    assert!(!ir.contains("eh_typeid"), "{ir}");
+    assert!(ir.contains("iconst.i32 -1"), "{ir}");
+    // The other pad catches @B too, so the instruction stays.
+    let caught = optimize(&source("catch @A, catch @B"));
+    keel_ir::verify_module(&caught).unwrap();
+    let ir = caught.functions[0].to_string();
+    assert_eq!(ir.matches("landingpad").count(), 1, "{ir}");
+    assert!(ir.contains("eh_typeid @B"), "{ir}");
+}
+
+#[test]
 fn same_destination_arguments_become_parallel_selects_in_default_pipeline() {
     let src = "func @f(i64, i64) -> i64 {
 block0(v0: i64, v1: i64):

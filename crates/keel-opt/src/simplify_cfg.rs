@@ -11,7 +11,10 @@
 
 use crate::const_fold::constant;
 use crate::scratch::Scratch;
-use keel_ir::{BinaryOp, Block, BlockCall, EntityRef, Function, Inst, InstData, IntCC, ValueDef};
+use keel_ir::{
+    BinaryOp, Block, BlockCall, Clause, DataRef, EntityRef, Function, Inst, InstData, IntCC, Type,
+    ValueDef,
+};
 
 pub fn run(func: &mut Function) -> bool {
     let mut changed = false;
@@ -370,8 +373,49 @@ fn remove_unreachable(func: &mut Function) -> (bool, Scratch<u32>) {
     }
     let mut dead: Scratch<Block> = Scratch::new();
     dead.extend(func.blocks().filter(|&b| edges[b.index()] == 0));
+    let mut lost = Vec::new();
+    for &block in &dead {
+        if let Some(&first) = func.block_insts(block).first()
+            && let InstData::LandingPad { clauses } = func.inst_data(first)
+        {
+            lost.extend(clauses.iter().filter_map(|clause| match clause {
+                Clause::Catch(typeinfo) => *typeinfo,
+                Clause::Cleanup => None,
+            }));
+        }
+    }
     func.remove_blocks(&dead);
+    if !lost.is_empty() {
+        retire_typeids(func, lost);
+    }
     (true, edges)
+}
+
+/// Keep each `eh_typeid` valid after the landing pads that caught `lost`
+/// left the function. The instruction needs a pad that catches its type.
+/// When the last one is gone, no remaining pad gives that type's selector,
+/// so the instruction becomes a constant that no selector equals: a selector
+/// is 0 for a cleanup or the 1-based table index of a caught type, and never
+/// negative, because a landing pad has no filter clause.
+fn retire_typeids(func: &mut Function, mut lost: Vec<DataRef>) {
+    for (_, inst) in func.layout_insts() {
+        if let InstData::LandingPad { clauses } = func.inst_data(inst) {
+            lost.retain(|&typeinfo| !clauses.contains(&Clause::Catch(Some(typeinfo))));
+        }
+    }
+    if lost.is_empty() {
+        return;
+    }
+    let stranded: Vec<Inst> = func
+        .layout_insts()
+        .filter(|&(_, inst)| {
+            matches!(func.inst_data(inst), InstData::EhTypeid { typeinfo } if lost.contains(typeinfo))
+        })
+        .map(|(_, inst)| inst)
+        .collect();
+    for inst in stranded {
+        func.replace_inst(inst, InstData::iconst(Type::I32, -1));
+    }
 }
 
 fn merge_blocks(func: &mut Function) -> bool {
