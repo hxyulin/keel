@@ -155,6 +155,114 @@ int main(void) {
     }
 }
 
+/// Eight functions with one call and one eight-instruction sequence in
+/// `block1` and the same again in `block2`. `latch` ends `block1` and `tail`
+/// holds any further blocks.
+fn repeated_sequences(latch: &str, tail: &str) -> keel_ir::Module {
+    use std::fmt::Write;
+
+    let sequence = |first: usize| {
+        let v = |n: usize| format!("v{}", first + n);
+        let mut text = format!(" {} = load.i64 v0\n", v(0));
+        for (step, op) in ["iadd", "xor", "isub"].into_iter().enumerate() {
+            let at = 1 + 4 * step;
+            writeln!(
+                text,
+                " {offset} = iconst.i64 {bytes}\n {address} = ptradd v0, {offset}\n {word} = load.i64 {address}\n {sum} = {op} {previous}, {word}",
+                offset = v(at),
+                bytes = 8 * (step + 1),
+                address = v(at + 1),
+                word = v(at + 2),
+                sum = v(at + 3),
+                previous = v(if step == 0 { 0 } else { at - 1 }),
+            )
+            .unwrap();
+        }
+        writeln!(
+            text,
+            " {offset} = iconst.i64 32\n {address} = ptradd v0, {offset}\n store {sum}, {address}",
+            offset = v(13),
+            address = v(14),
+            sum = v(12),
+        )
+        .unwrap();
+        text
+    };
+    let mut source = String::from("decl @callee(i64, i64, i64) -> i64 cc(c)\n");
+    for i in 0..8 {
+        writeln!(
+            source,
+            "func @f{i}(ptr, i64, i64) -> i64 cc(c) frame_pointer {{
+block0(v0:ptr, v1:i64, v2:i64):
+ jump block1(v1)
+block1(v3:i64):
+ v4 = iconst.i64 24301
+ v5 = call @callee(v3, v2, v4)
+{} v6 = isub v3, v5
+ {latch}
+block2:
+ v7 = iconst.i64 24301
+ v8 = call @callee(v2, v1, v7)
+{} v9 = iconst.i64 {}
+ v60 = iadd v8, v9
+ return v60
+{tail}}}",
+            sequence(10),
+            sequence(40),
+            i + 1,
+        )
+        .unwrap();
+    }
+    let module = keel_ir::parse(&source).unwrap();
+    keel_ir::verify_module(&module).unwrap();
+    module
+}
+
+#[test]
+fn size_keeps_sequences_inside_loops_inline() {
+    use keel_codegen::CodegenGoal;
+
+    let target = Target::Aarch64AppleDarwin;
+    let mut emission = EmissionOptions::default();
+    emission.goal = CodegenGoal::Size;
+    let request = Request::new(
+        target,
+        CodegenPipeline {
+            selector: &SelectionTier::Full,
+            allocator: &AllocationTier::Full,
+        },
+    )
+    .emission(emission);
+    let shared = |text: &str, helper: &str| text.matches(&format!("\tbl\t_keel${helper}_")).count();
+
+    let module = repeated_sequences("brif v6, block1(v6), block2", "");
+    let text = request.text(&module).unwrap();
+    // Only the eight sequences after the loops are shared.
+    assert_eq!(shared(&text, "sequence"), 8, "{text}");
+    for i in 0..8 {
+        let (_, body) = text.split_once(&format!("\nLf{i}_block1:\n")).unwrap();
+        let (body, exit) = body.split_once(&format!("\nLf{i}_block2:\n")).unwrap();
+        assert!(!body.contains("keel$sequence"), "{body}");
+        assert_eq!(body.matches("\teor\t").count(), 1, "{body}");
+        let (exit, _) = exit.split_once(&format!("\nLf{i}_end:\n")).unwrap();
+        assert_eq!(shared(exit, "sequence"), 1, "{exit}");
+        assert!(!exit.contains("\teor\t"), "{exit}");
+    }
+    // The setup of a call adds one branch, so it is shared in loops too.
+    assert_eq!(shared(&text, "call_setup"), 16, "{text}");
+    let program = request.program(&module).unwrap();
+    assert_eq!(
+        keel_asm::assemble_program_for(target, &program).unwrap(),
+        keel_asm::assemble_source_for(target, &text).unwrap()
+    );
+
+    // Without the back edge the same block is shared like any other.
+    let straight = repeated_sequences("brif v6, block3, block2", "block3:\n return v6\n");
+    let straight = request.text(&straight).unwrap();
+    assert_eq!(shared(&straight, "sequence"), 16, "{straight}");
+    assert_eq!(shared(&straight, "call_setup"), 16, "{straight}");
+}
+
 #[test]
 fn text_and_objects_share_setup_that_ends_before_the_call() {
     use keel_codegen::CodegenGoal;

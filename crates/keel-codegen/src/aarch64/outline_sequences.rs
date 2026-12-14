@@ -23,8 +23,6 @@ const LENGTHS: [usize; 13] = [2, 3, 4, 5, 6, 7, 8, 10, 12, 14, 16, 20, 24];
 // Each Darwin helper keeps its own unwind record and linker atom.
 const MIN_TEXT_SAVINGS: usize = 4;
 const MIN_MODULE_SAVINGS: usize = 32;
-const MIN_LOOP_SAVINGS: usize = 24;
-const MIN_LOOP_PAIR_SAVINGS: usize = 64;
 
 pub(super) fn eligible(func: &Function) -> bool {
     !func.attrs.preserve_memory_faults
@@ -266,17 +264,7 @@ impl Group {
         &units[site.unit as usize].1.instructions[start..start + self.len]
     }
 
-    fn retain_profitable_sites(&mut self, units: &[Unit]) -> bool {
-        let loop_savings = if self.len == 2 {
-            MIN_LOOP_PAIR_SAVINGS
-        } else {
-            MIN_LOOP_SAVINGS
-        };
-        if self.savings() < loop_savings {
-            self.sites.retain(|site| {
-                !units[site.unit as usize].1.instructions[site.start as usize].in_loop
-            });
-        }
+    fn profitable(&self) -> bool {
         self.savings() >= MIN_TEXT_SAVINGS
     }
 }
@@ -326,7 +314,7 @@ pub(super) fn select(
             },
             |unit, range| outlining::overlaps(&used[unit], range, |&end| end),
         );
-        if !group.retain_profitable_sites(units) {
+        if !group.profitable() {
             return false;
         }
         for site in &group.sites {
@@ -346,7 +334,7 @@ pub(super) fn select(
                     .sites
                     .retain(|site| site_counts[site.unit as usize] < DENSE_FUNCTION_SITES);
             }
-            group.retain_profitable_sites(units)
+            group.profitable()
         });
     }
     let total_savings: usize = groups.iter().map(Group::savings).sum();
@@ -390,7 +378,9 @@ fn collect(units: &[Unit]) -> Vec<Group> {
     let mut groups: Groups<_, Group, u32> = Groups::default();
     for (unit, (_, sites)) in units.iter().enumerate() {
         for (start, step) in sites.instructions.iter().enumerate() {
-            if !step.can_enter {
+            // A site in a loop would pay the call and the return on every
+            // iteration.
+            if !step.can_enter || step.in_loop {
                 continue;
             }
             let mut prefix = u32::MAX;

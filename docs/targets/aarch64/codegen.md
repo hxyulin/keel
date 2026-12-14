@@ -275,8 +275,10 @@ a large dense switch keep their inline call setup.
 
 Size mode can also share repeated straight-line sequences of two or more
 instructions in framed functions. A group must save four text bytes, and the
-translation unit must save 32 in total. Groups that include loop sites must
-save 24 bytes, or 64 bytes for two-instruction sequences. A new call enters
+translation unit must save 32 in total. A sequence in a block inside a loop
+stays inline, because its call and return would run on every iteration. A
+sequence that ends at a direct call can still move into that call's shared
+setup, which adds one branch. A new call enters
 only when x16 and x17 are dead and the original code needs no incoming NZCV
 flags. A linker veneer can clobber those registers and flags. Each helper
 keeps SP, FP, and LR intact and has a compact unwind record. Labels, control
