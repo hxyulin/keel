@@ -788,7 +788,9 @@ value in their callee-saved SIMD registers.
 `EmissionOptions::pressure_schedule` controls bounded integer scheduling before
 target selection. The CLI enables it at `-O2` and `-O3` (`-O`);
 `--schedule-pressure` and `--no-schedule-pressure` override the preset in either
-order. Library callers opt in. At each position it examines at most
+order. Library callers opt in. On AArch64 the Size goal runs two of its parts
+without it: steps sink below the last use of their input, and long constants
+move before call-free loops. At each position it examines at most
 64 instructions and moves only ready wrapping i32/i64 operations that strictly
 reduce live-value pressure. An input does not count as ending at an operation
 when a back edge carries it into the next iteration, or when a later load or

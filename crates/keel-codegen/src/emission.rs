@@ -104,6 +104,7 @@ pub struct EmissionOptions {
     /// Bounded integer scheduling before target selection. Library callers opt in;
     /// the CLI enables it at -O2/-O3. Debug functions, inline assembly and exceptional control flow
     /// retain their original order. Does not change memory operation order.
+    /// On AArch64 the size goal sinks steps and places loop constants without it.
     pub pressure_schedule: bool,
     /// Report static frames larger than this limit in module order.
     pub stack_frame_warning: Option<StackFrameWarning>,

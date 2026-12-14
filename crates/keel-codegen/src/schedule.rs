@@ -27,6 +27,17 @@ pub(crate) fn prepare(func: &Function, enabled: bool) -> Cow<'_, Function> {
     result
 }
 
+/// The second phase of [`prepare`] alone: steps sink below the last use of
+/// their input, and nothing moves earlier.
+pub(crate) fn sink(func: &Function) -> Cow<'_, Function> {
+    if !eligible(func) {
+        return Cow::Borrowed(func);
+    }
+    let mut result = Cow::Borrowed(func);
+    sink_steps(func.blocks(), &mut result, &Uses::new(func));
+    result
+}
+
 /// Each value's operand uses, and the block that holds all of them.
 struct Uses {
     count: Vec<u32>,

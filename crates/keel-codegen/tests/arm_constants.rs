@@ -491,3 +491,56 @@ fn float_constants_execute_with_exact_bits() {
     assert!(status.success());
     assert!(Command::new(&exe).status().unwrap().success());
 }
+
+#[test]
+fn size_goal_builds_a_long_constant_before_the_loop_and_steps_in_place() {
+    use keel_codegen::{CodegenGoal, CodegenPipeline, EmissionOptions, Request, Target};
+
+    let module = codegen::parse(
+        "func @f(ptr, i64) -> i64 {
+block0(v0: ptr, v1: i64):
+ v2 = iconst.i64 0
+ jump block1(v0, v1, v2)
+block1(v3: ptr, v4: i64, v5: i64):
+ v6 = iconst.i64 8
+ v7 = ptradd v3, v6
+ v8 = load.i64 v3
+ v9 = iconst.i64 1311768467463790320
+ v10 = imul v8, v9
+ v11 = iadd v5, v10
+ v12 = iconst.i64 1
+ v13 = isub v4, v12
+ brif v13, block1(v7, v13, v11), block2
+block2:
+ return v11
+}",
+    );
+    let body = |goal, pressure_schedule| {
+        let mut emission = EmissionOptions::default();
+        emission.goal = goal;
+        emission.pressure_schedule = pressure_schedule;
+        let pipeline = CodegenPipeline {
+            selector: &SelectionTier::Full,
+            allocator: &AllocationTier::Full,
+        };
+        let text = Request::new(Target::Aarch64AppleDarwin, pipeline)
+            .emission(emission)
+            .text(&module)
+            .unwrap();
+        let (_, body) = text.split_once("\nLf_block1:\n").unwrap();
+        let (body, _) = body.split_once("\nLf_block2:\n").unwrap();
+        body.to_owned()
+    };
+    // The size goal needs no pressure schedule for either: the constant's
+    // four instructions leave the loop, and the pointer steps in its own
+    // register, with no copy on the back edge.
+    for (goal, pressure_schedule) in [(CodegenGoal::Size, false), (CodegenGoal::Speed, true)] {
+        let body = body(goal, pressure_schedule);
+        assert!(!body.contains("\tmovk\t"), "{goal:?}\n{body}");
+        assert!(!body.contains("\tmov\t"), "{goal:?}\n{body}");
+    }
+    // The speed goal still asks for the schedule.
+    let unscheduled = body(CodegenGoal::Speed, false);
+    assert_eq!(unscheduled.matches("\tmovk\t").count(), 3, "{unscheduled}");
+    assert!(unscheduled.contains("\tmov\t"), "{unscheduled}");
+}

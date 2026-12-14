@@ -279,10 +279,17 @@ pub fn compile_program_with_pipeline(
     request(pools, pipeline).program(module)
 }
 
-/// Orders instructions and places long constants before allocation.
+/// Orders instructions and places long constants before allocation. The size
+/// goal sinks steps and places constants without the pressure schedule: both
+/// take instructions out of loops, and together they do not grow the code.
 fn schedule(func: &Function, emission: crate::EmissionOptions) -> std::borrow::Cow<'_, Function> {
-    let func = crate::schedule::prepare(func, emission.pressure_schedule);
-    loop_constants::hoist(func, emission.pressure_schedule)
+    let size = emission.goal == crate::CodegenGoal::Size;
+    let func = if size && !emission.pressure_schedule {
+        crate::schedule::sink(func)
+    } else {
+        crate::schedule::prepare(func, emission.pressure_schedule)
+    };
+    loop_constants::hoist(func, size || emission.pressure_schedule)
 }
 
 pub(crate) fn compile_output<'module>(
