@@ -162,6 +162,129 @@ fn tls_zero_fill_is_accepted_and_branch_overflow_is_explicit() {
     );
 }
 
+/// A file that keeps only its 64 KiB pages that are not all zero.
+#[derive(Default)]
+struct SparseFile {
+    pages: std::collections::BTreeMap<u64, Vec<u8>>,
+    at: u64,
+    len: u64,
+}
+impl SparseFile {
+    const PAGE: u64 = 1 << 16;
+    /// The stretch of one page that starts at the cursor, at most `len` long.
+    fn stretch(&self, len: usize) -> (u64, usize, usize) {
+        let within = (self.at % Self::PAGE) as usize;
+        let len = len.min(Self::PAGE as usize - within);
+        (self.at / Self::PAGE, within, len)
+    }
+}
+impl std::io::Write for SparseFile {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        let (page, within, len) = self.stretch(data.len());
+        let data = &data[..len];
+        if self.pages.contains_key(&page) || data.iter().any(|&b| b != 0) {
+            let page = self.pages.entry(page);
+            page.or_insert_with(|| vec![0; Self::PAGE as usize])[within..within + len]
+                .copy_from_slice(data);
+        }
+        self.at += len as u64;
+        self.len = self.len.max(self.at);
+        Ok(len)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+impl std::io::Read for SparseFile {
+    fn read(&mut self, data: &mut [u8]) -> std::io::Result<usize> {
+        let (page, within, len) = self.stretch(data.len());
+        let len = len.min(self.len.saturating_sub(self.at) as usize);
+        match self.pages.get(&page) {
+            Some(page) => data[..len].copy_from_slice(&page[within..within + len]),
+            None => data[..len].fill(0),
+        }
+        self.at += len as u64;
+        Ok(len)
+    }
+}
+impl std::io::Seek for SparseFile {
+    fn seek(&mut self, to: std::io::SeekFrom) -> std::io::Result<u64> {
+        self.at = match to {
+            std::io::SeekFrom::Start(at) => at,
+            std::io::SeekFrom::End(by) => self.len.checked_add_signed(by).unwrap(),
+            std::io::SeekFrom::Current(by) => self.at.checked_add_signed(by).unwrap(),
+        };
+        Ok(self.at)
+    }
+}
+
+/// This links a 136 MiB image, because `__TEXT` cannot hold zero-fill
+/// sections. It is the one test of that size. The output goes to a file that
+/// drops zero pages and nothing goes to disk; the input and the linker's
+/// copy of it make the test peak near 300 MiB of memory.
+#[test]
+fn branches_past_128_mib_go_through_islands() {
+    use object::{Object, ObjectSection, ObjectSymbol};
+    const GAP: usize = 136 << 20;
+    let near = object(
+        ".subsections_via_symbols\n.globl _main, _near\n_main:\nstp x29,x30,[sp,#-16]!\n\
+         bl _far\nbl _puts\nldp x29,x30,[sp],#16\nret\n_near:\nret\n",
+    );
+    let far = object(".subsections_via_symbols\n.globl _far\n_far:\nadd w0,w0,#1\nb _near\n");
+    // An object whose `__text` is `GAP` zero bytes after the file's end.
+    let small = object(".text\n.space 4\n");
+    let field = |at: usize| u32::from_le_bytes(small[at..at + 4].try_into().unwrap());
+    // The segment command follows the header, and its one section follows it.
+    assert_eq!([field(32), field(96)], [0x19, 1]);
+    let start = small.len().next_multiple_of(16);
+    let mut gap = vec![0; start + GAP];
+    gap[..small.len()].copy_from_slice(&small);
+    let segment_start = u64::from_le_bytes(small[72..80].try_into().unwrap()) as usize;
+    gap[64..72].copy_from_slice(&(GAP as u64).to_le_bytes());
+    gap[80..88].copy_from_slice(&((start + GAP - segment_start) as u64).to_le_bytes());
+    gap[144..152].copy_from_slice(&(GAP as u64).to_le_bytes());
+    gap[152..156].copy_from_slice(&(start as u32).to_le_bytes());
+
+    let inputs = [("near.o", &near), ("gap.o", &gap), ("far.o", &far)]
+        .map(|(name, bytes)| Input { name, bytes });
+    let mut image = SparseFile::default();
+    keel_link::link_to(&inputs, options(), &mut image).unwrap();
+    let image = object::ReadCache::new(image);
+    let file = object::File::parse(&image).unwrap();
+    let symbol = |name: &str| {
+        let symbol = file.symbols().find(|s| s.name() == Ok(name));
+        symbol.unwrap().address()
+    };
+    let text = file.section_by_name("__text").unwrap();
+    let word = |address: u64| {
+        let bytes = text.data_range(address, 4).unwrap().unwrap();
+        u32::from_le_bytes(bytes.try_into().unwrap())
+    };
+    // Where the `b` or `bl` at `address` leads through its island.
+    let lands = |address: u64| {
+        let branch = word(address);
+        assert_eq!(branch & 0x7c00_0000, 0x1400_0000);
+        let island = address.wrapping_add_signed(i64::from((branch << 6) as i32 >> 4));
+        let [adrp, add, br] = [0, 4, 8].map(|at| word(island + at));
+        assert_eq!(
+            [adrp & 0x9f00_001f, add & 0xffc0_03ff, br],
+            [0x9000_0010, 0x9100_0210, 0xd61f_0200]
+        );
+        let pages = (((adrp >> 5) & 0x7ffff) << 2 | (adrp >> 29) & 3) as i32;
+        (island & !4095).wrapping_add_signed(i64::from(pages << 11 >> 11) << 12)
+            + u64::from((add >> 10) & 4095)
+    };
+    let [main, near, far] = ["_main", "_near", "_far"].map(symbol);
+    assert!(far - main > 128 << 20);
+    assert_eq!(word(far), 0x1100_0400);
+    assert_eq!(lands(main + 4), far);
+    assert_eq!(
+        lands(main + 8),
+        file.section_by_name("__stubs").unwrap().address()
+    );
+    assert_eq!(lands(far + 4), near);
+}
+
 fn archive(members: &[(&str, Vec<u8>)]) -> Vec<u8> {
     let mut a = b"!<arch>\n".to_vec();
     for (name, bytes) in members {

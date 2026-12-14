@@ -124,7 +124,7 @@ struct Tables {
     entry: u64,
 }
 
-struct Segment {
+pub(super) struct Segment {
     name: &'static str,
     address: u64,
     vm: usize,
@@ -253,6 +253,7 @@ impl<'data> Linker<'data> {
         // with a bounded fallback for unusual address-dependent inputs.
         let (bound, personalities) = self.unwind_bound()?;
         self.outputs[self.unwind_section].size = bound;
+        self.plan_islands()?;
         let standalone = self.jit.as_ref().is_some_and(|state| state.standalone);
         let parallel_image = standalone
             && self.options.debug_directory.is_none()
@@ -293,6 +294,7 @@ impl<'data> Linker<'data> {
             self.outputs[self.unwind_section].size = bound;
         }
         let (mut segments, file, address) = self.layout()?;
+        self.islands.settle(&self.outputs);
         if self.jit.as_ref().is_some_and(|state| state.standalone) && !self.options.dead_strip {
             let generated = [self.got_section, self.stub_section, self.unwind_section];
             for (id, section) in self.outputs.iter_mut().enumerate() {
@@ -305,6 +307,7 @@ impl<'data> Linker<'data> {
         }
         let prepared = self.relocate(parallel_image)?;
         self.make_got_stubs()?;
+        self.write_islands()?;
         let (unwind, prepared_starts, prepared_tables) = if parallel_image {
             let PreparedJitTables {
                 unwind,
@@ -1054,6 +1057,7 @@ impl<'data> Linker<'data> {
                 }
             }
         }
+        starts.extend(self.islands.starts());
         starts.sort_unstable();
         starts.dedup();
         let mut table = Vec::new();
@@ -1236,7 +1240,7 @@ impl<'data> Linker<'data> {
         32 + commands.len() + 16 + HEADER_PAD
     }
 
-    fn layout(&mut self) -> Result<(Vec<Segment>, usize, u64)> {
+    pub(super) fn layout(&mut self) -> Result<(Vec<Segment>, usize, u64)> {
         let mut segments = Vec::new();
         if self.options.library.is_none() {
             segments.push(Segment {
@@ -1824,12 +1828,25 @@ impl<'data> Linker<'data> {
                                 let delta =
                                     i128::from(value) + i128::from(extra) + i128::from(encoded)
                                         - i128::from(location);
-                                aarch64_fields::branch26(word, delta).ok_or_else(|| {
-                                    Error::new(
-                                        ErrorKind::RelocationOverflow,
-                                        "BRANCH26 out of range (no branch islands yet)",
-                                    )
-                                })?
+                                let branch = |delta: i128| {
+                                    aarch64_fields::branch26(word, delta)
+                                        .filter(|_| self.reaches(delta))
+                                };
+                                branch(delta)
+                                    .or_else(|| {
+                                        // An island near the branch reaches the target.
+                                        let island = self.islands.island(
+                                            location,
+                                            u64::try_from(delta + i128::from(location)).ok()?,
+                                        )?;
+                                        branch(i128::from(island) - i128::from(location))
+                                    })
+                                    .ok_or_else(|| {
+                                        Error::new(
+                                            ErrorKind::RelocationOverflow,
+                                            "BRANCH26 out of range: no branch island reaches",
+                                        )
+                                    })?
                             }
                             3 | 5 | 8 => {
                                 if word & 0x9f000000 != 0x90000000 {

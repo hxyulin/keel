@@ -219,8 +219,9 @@ signatures leave the destination unchanged and remove the temporary file.
   `__DATA,__const`, every input `__DATA_CONST` section, initializer pointers
   and the GOT. It carries `SG_READ_ONLY`, so dyld write-protects it after
   applying fixups. File-backed data precedes zero-fill data. Section alignment up
-  to 64 KiB is retained. Individual and merged sections are limited to 512 MiB;
-  out-of-range branches are diagnosed rather than given branch islands.
+  to 64 KiB is retained. Individual and merged sections are limited to 512 MiB.
+  A `b` or `bl` that cannot reach its destination goes through a
+  [branch island](#branch-islands).
 - `__TEXT` sections follow ld64's order: `__text`, other code, `__stubs`, the
   rest in input order, then `__unwind_info` and `__eh_frame`. Linker-made
   `__got`, `__stubs` and `__common` sections are omitted when empty.
@@ -563,6 +564,36 @@ must stay unchanged until linking completes. Outputs and debug snapshots are
 installed by atomic replacement, so using an input path as the output does not
 truncate a mapped inode.
 
+## Branch islands
+
+A `b` or `bl` reaches 128 MiB either way. In an image larger than that, a
+branch that cannot reach its destination goes to an island: `adrp x16`,
+`add x16, x16` and `br x16`, which reach 4 GiB either way. The destination is
+the branch's target, or the stub of an imported or public weak one. No option
+controls this, and an image in which every branch reaches is laid out as
+before.
+
+Islands stand in groups between the contributions of code sections in
+`__TEXT`: after one input section's bytes and before the next one's. A group
+may follow the first contribution and each later one that ends 32 MiB or more
+past the previous group. A branch uses the group nearest to it, and the
+branches that use a group share one island per destination. ld64 spaces its
+island regions further apart and chains `b` instructions through them; the
+single jump through x16 is LLD's form.
+
+Limits:
+
+- A branch needs a group within 128 MiB, and no group stands inside one
+  input section. An input section of more than 224 MiB can leave a branch in
+  its middle without a group, and that branch is still reported as
+  `BRANCH26 out of range`.
+- Islands have no symbols and no unwind information. `LC_FUNCTION_STARTS`
+  marks where each group starts.
+- JIT images get no islands.
+
+References: [ld64 branch islands](https://github.com/apple-oss-distributions/ld64/blob/main/src/ld/passes/branch_island.cpp),
+[LLD thunks](https://github.com/llvm/llvm-project/blob/main/lld/MachO/ConcatOutputSection.cpp).
+
 ## Identical code folding
 
 `--icf` (or `keel_link::Options::icf = true`) keeps one copy of functions that
@@ -630,7 +661,7 @@ interposition; Objective-C metadata; legacy TLS initializer sections;
 arm64e/PAC; data-in-code synthesis;
 `__literal4`, `__literal8` and `__literal16` deduplication; folding of
 identical data; relaxation
-other than GOT loads; LOH optimization; branch islands; linker
+other than GOT loads; LOH optimization; linker
 scripts and order files. Unsupported options and forms are diagnosed.
 
 Only macOS 27 with the macOS 27 SDK has been tested; an older minimum version in
@@ -647,7 +678,7 @@ The Rust tests cover signing (buffered vs streaming equivalence, independent
 SuperBlob/CodeDirectory decoding, page hashes, short reads/writes, injected I/O
 failures, re-signing rejection, overflow bounds), CLI output with an explicit
 minimal SDK and empty `PATH`, input-as-output replacement, dead-strip graph
-rules and identical code folding. Portable tests run on any host; runtime and `codesign --verify --strict`
+rules, identical code folding and branch islands. Portable tests run on any host; runtime and `codesign --verify --strict`
 assertions run only on macOS arm64, where tampered fresh inodes are also checked
 to fail verification and be killed at launch.
 

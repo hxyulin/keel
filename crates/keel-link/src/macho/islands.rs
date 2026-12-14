@@ -1,0 +1,461 @@
+//! Branch islands for arm64 `b` and `bl`.
+//!
+//! A `b` or `bl` reaches 128 MiB either way. In a larger image, a branch
+//! that cannot reach its destination goes to an island instead: three
+//! instructions that load the destination into x16 and jump to it, which
+//! reaches 4 GiB either way. The procedure call standard lets a linker use
+//! x16 between a branch and its destination; import stubs use it the same
+//! way.
+//!
+//! Islands stand in groups between the contributions of code sections, as
+//! ld64 puts its island regions between atoms. A group may follow the first
+//! contribution, and each later one that ends a quarter of the reach or
+//! more past the previous group. A branch uses the group nearest to it, and
+//! the branches that share a group share one island per destination. ld64
+//! instead spaces its regions almost a full reach apart and chains `b`
+//! instructions through them.
+//!
+//! Adding islands moves the code after them, which can put more branches
+//! out of reach. Planning repeats until a round asks for no more room than
+//! the groups already have. A group never shrinks, so this ends.
+use super::*;
+use crate::aarch64_fields;
+use read::{Fixup, Operation, Reader, Reloc};
+
+/// How far a `b` or `bl` reaches either way.
+pub(super) const REACH: u64 = 1 << 27;
+/// Two groups are at least the reach divided by this apart. A branch is
+/// then at most that far, plus one contribution, from a group.
+const STEP: u64 = 4;
+/// `adrp x16`, `add x16, x16`, `br x16`.
+const ISLAND: usize = 12;
+const ROUNDS: usize = 64;
+
+#[derive(Default)]
+pub(super) struct Islands {
+    /// In address order.
+    groups: Vec<Group>,
+    /// Each island's index in its group, by group and destination.
+    islands: crate::fx::Map<(usize, u64), usize>,
+}
+
+struct Group {
+    output: usize,
+    /// The contribution that the group follows, as (object, section).
+    after: (usize, usize),
+    /// Where that contribution ends in the output section.
+    end: usize,
+    /// How far the group has moved what follows it.
+    room: usize,
+    /// Islands in the group.
+    count: usize,
+    address: u64,
+}
+
+impl Group {
+    /// Where the first island starts in the output section.
+    fn offset(&self) -> usize {
+        align(self.end, 4)
+    }
+}
+
+impl Islands {
+    fn nearest(&self, location: u64) -> Option<usize> {
+        let after = self.groups.partition_point(|g| g.address <= location);
+        [after.checked_sub(1), Some(after)]
+            .into_iter()
+            .flatten()
+            .filter(|&g| g < self.groups.len())
+            .min_by_key(|&g| self.groups[g].address.abs_diff(location))
+    }
+
+    /// The address of the island that takes a branch at `location` to
+    /// `destination`.
+    pub(super) fn island(&self, location: u64, destination: u64) -> Option<u64> {
+        let group = self.nearest(location)?;
+        let index = *self.islands.get(&(group, destination))?;
+        Some(self.groups[group].address + (index * ISLAND) as u64)
+    }
+
+    /// The addresses at which runs of islands start.
+    pub(super) fn starts(&self) -> impl Iterator<Item = u64> + '_ {
+        self.groups
+            .iter()
+            .filter(|g| g.count != 0)
+            .map(|g| g.address)
+    }
+
+    /// Takes the group addresses from a finished layout.
+    pub(super) fn settle(&mut self, outputs: &[OutputSection]) {
+        for g in &mut self.groups {
+            g.address = outputs[g.output].address + g.offset() as u64;
+        }
+    }
+}
+
+impl<'data> Linker<'data> {
+    /// Whether a `b` or `bl` reaches `delta` bytes away.
+    pub(super) fn reaches(&self, delta: i128) -> bool {
+        let reach = i128::from(self.reach);
+        (-reach..reach).contains(&delta)
+    }
+
+    /// Where a `b` or `bl` in a file image lands: at its target, or at the
+    /// stub that reaches an imported or coalesced one. `word` is the
+    /// instruction, which holds the addend of a foreign relocation.
+    fn branch_destination(&self, oi: usize, r: &Reloc, extra: i64, word: u32) -> Result<i128> {
+        let symbol = r.symbol as usize;
+        let (target, mut value) = self.reloc_target(oi, r)?;
+        let name: &str = &self.objects[oi].symbols[symbol].name;
+        if matches!(target, Some(Target::Import(_)))
+            || target.is_some_and(|t| self.coalesces(t, name))
+        {
+            let stub = *self.stubs.get(name).ok_or("missing stub")?;
+            value = self.outputs[self.stub_section].address + stub as u64 * 12;
+        }
+        let encoded = if r.operation != Operation::Foreign {
+            0
+        } else {
+            (((word & 0x3ffffff) as i32) << 6 >> 4) as i64
+        };
+        Ok(i128::from(value) + i128::from(extra) + i128::from(encoded))
+    }
+
+    /// Every live branch that cannot reach its destination at the current
+    /// addresses, as (location, destination), in input order.
+    fn far_branches(&self) -> Result<Vec<(u64, u64)>> {
+        let mut far = Vec::new();
+        for (oi, o) in self.objects.iter().enumerate() {
+            for (si, s) in o.sections.iter().enumerate() {
+                let Some(output) = s.output else { continue };
+                if self.discarded.contains(&(oi, si)) || s.name == "__eh_frame" {
+                    continue;
+                }
+                let base = self.outputs[output].address;
+                let mut offset_for = s.relocation_offsets();
+                for fixup in read::fixups_from(s.relocations(), 0..usize::MAX) {
+                    let (r, extra) = match fixup? {
+                        Fixup::Single { reloc, addend } => (reloc, addend),
+                        Fixup::Native(reloc) if reloc.operation == Operation::Single => {
+                            let addend = reloc.addend;
+                            (reloc, addend)
+                        }
+                        _ => continue,
+                    };
+                    if r.kind != 2 || !r.external {
+                        continue;
+                    }
+                    let Some(offset) = offset_for(r.offset as usize) else {
+                        continue;
+                    };
+                    let location = base + offset as u64;
+                    let word = if r.operation == Operation::Foreign {
+                        Reader(&s.data).u32(r.offset as usize)?
+                    } else {
+                        0
+                    };
+                    let destination = self.branch_destination(oi, &r, extra, word)?;
+                    if !self.reaches(destination - i128::from(location))
+                        && let Ok(destination) = u64::try_from(destination)
+                    {
+                        far.push((location, destination));
+                    }
+                }
+            }
+        }
+        Ok(far)
+    }
+
+    /// The places where islands may stand, at the current addresses.
+    fn island_groups(&self) -> Vec<Group> {
+        let mut ends = Vec::new();
+        for (oi, o) in self.objects.iter().enumerate() {
+            for (si, s) in o.sections.iter().enumerate() {
+                let Some(output) = s.output else { continue };
+                let out = &self.outputs[output];
+                if self.discarded.contains(&(oi, si))
+                    || out.segment != "__TEXT"
+                    || out.flags & 0x8000_0000 == 0
+                    || out.flags & 255 != 0
+                {
+                    continue;
+                }
+                let end = if s.atoms.is_empty() {
+                    s.offset + s.size
+                } else if let Some(last) = s.atoms.iter().rfind(|a| a.live) {
+                    last.offset + (last.end - last.start)
+                } else {
+                    continue;
+                };
+                ends.push((out.address + end as u64, output, (oi, si), end));
+            }
+        }
+        ends.sort_unstable();
+        let mut groups: Vec<Group> = Vec::new();
+        for (address, output, after, end) in ends {
+            if groups
+                .last()
+                .is_none_or(|g| address - g.address >= self.reach / STEP)
+            {
+                groups.push(Group {
+                    output,
+                    after,
+                    end,
+                    room: 0,
+                    count: 0,
+                    address,
+                });
+            }
+        }
+        groups
+    }
+
+    /// Gives every branch that cannot reach its destination an island, and
+    /// moves the code after each group of islands to make room. An image in
+    /// which every branch reaches is left as it is.
+    pub(super) fn plan_islands(&mut self) -> Result<()> {
+        if self.jit.is_some() {
+            return Ok(());
+        }
+        // Nothing in an image no larger than the reach is out of reach.
+        let (_, _, end) = self.layout()?;
+        if end - self.base() <= self.reach {
+            return Ok(());
+        }
+        if self.far_branches()?.is_empty() {
+            return Ok(());
+        }
+        let mut islands = Islands {
+            groups: self.island_groups(),
+            islands: Default::default(),
+        };
+        for _ in 0..ROUNDS {
+            self.layout()?;
+            islands.settle(&self.outputs);
+            islands.islands.clear();
+            for g in &mut islands.groups {
+                g.count = 0;
+            }
+            for (location, destination) in self.far_branches()? {
+                let Some(group) = islands.nearest(location) else {
+                    break;
+                };
+                let next = islands.groups[group].count;
+                if *islands.islands.entry((group, destination)).or_insert(next) == next {
+                    islands.groups[group].count += 1;
+                }
+            }
+            let mut grew = false;
+            for g in 0..islands.groups.len() {
+                let group = &islands.groups[g];
+                if group.count == 0 {
+                    continue;
+                }
+                // Code after the group keeps its alignment.
+                let out = &mut self.outputs[group.output];
+                out.alignment = out.alignment.max(2);
+                let used = group.offset() - group.end + group.count * ISLAND;
+                let room = align(used, 1 << out.alignment);
+                if room <= group.room {
+                    continue;
+                }
+                let (output, after, by) = (group.output, group.after, room - group.room);
+                out.size = out
+                    .size
+                    .checked_add(by)
+                    .filter(|&size| size <= 512 * 1024 * 1024)
+                    .ok_or("merged section exceeds 512 MiB")?;
+                for (oi, o) in self.objects.iter_mut().enumerate().skip(after.0) {
+                    for (si, s) in o.sections.iter_mut().enumerate() {
+                        if (oi, si) > after && s.output == Some(output) {
+                            s.offset += by;
+                            for a in s.atoms.iter_mut().filter(|a| a.live) {
+                                a.offset += by;
+                            }
+                        }
+                    }
+                }
+                islands.groups[g].room = room;
+                for later in &mut islands.groups[g + 1..] {
+                    if later.output == output {
+                        later.end += by;
+                    }
+                }
+                grew = true;
+            }
+            if !grew {
+                self.islands = islands;
+                return Ok(());
+            }
+            self.place_folds()?;
+            for oi in 0..self.symbol_offsets.len() {
+                if !self.symbol_offsets[oi].is_empty() {
+                    self.symbol_offsets[oi] = self.placed_symbols(oi);
+                }
+            }
+        }
+        fail("branch islands did not settle")
+    }
+
+    /// Writes the islands into their output sections.
+    pub(super) fn write_islands(&mut self) -> Result<()> {
+        for (&(group, destination), &index) in &self.islands.islands {
+            let group = &self.islands.groups[group];
+            let at = group.offset() + index * ISLAND;
+            let address = group.address + (index * ISLAND) as u64;
+            let adrp = aarch64_fields::adrp(0x9000_0010, destination.into(), address.into())
+                .ok_or("branch island ADRP out of range")?;
+            let add = aarch64_fields::imm12(0x9100_0210, destination as u32 & 4095);
+            let out = self.outputs[group.output]
+                .data
+                .get_mut(at..at + ISLAND)
+                .ok_or("internal: branch island outside its section")?;
+            for (i, word) in [adrp, add, 0xd61f_0200].into_iter().enumerate() {
+                out[i * 4..i * 4 + 4].copy_from_slice(&word.to_le_bytes());
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use object::{Object as _, ObjectSection as _, ObjectSymbol as _};
+
+    const REACH: u64 = 1 << 16;
+
+    fn link(sources: &[String], options: Options) -> Result<Vec<u8>> {
+        let objects: Vec<_> = sources
+            .iter()
+            .map(|s| keel_asm::assemble_object(&format!(".subsections_via_symbols\n{s}")).unwrap())
+            .collect();
+        let inputs: Vec<_> = objects
+            .iter()
+            .map(|bytes| Input {
+                name: "island.o",
+                bytes,
+            })
+            .collect();
+        let options = Options {
+            dylibs: vec![Dylib {
+                install_name: "/usr/lib/libSystem.B.dylib".into(),
+                exports: ["_puts"].into_iter().collect(),
+                weak_exports: Default::default(),
+            }],
+            ..options
+        };
+        let mut linker = prepare_linker(&inputs, options)?;
+        linker.reach = REACH;
+        let mut image = std::io::Cursor::new(Vec::new());
+        linker.emit_to(&mut image, |_, _, _| Ok(()))?;
+        Ok(image.into_inner())
+    }
+
+    struct Image<'a>(object::File<'a>);
+
+    impl Image<'_> {
+        fn symbol(&self, name: &str) -> u64 {
+            let symbol = self.0.symbols().find(|s| s.name() == Ok(name));
+            symbol.unwrap_or_else(|| panic!("{name} missing")).address()
+        }
+        fn word(&self, address: u64) -> u32 {
+            let bytes = self
+                .0
+                .sections()
+                .find_map(|s| s.data_range(address, 4).ok().flatten())
+                .unwrap();
+            u32::from_le_bytes(bytes.try_into().unwrap())
+        }
+        /// Where the `b` or `bl` at `address` goes first, and where control
+        /// ends up if that is an island.
+        fn branch(&self, address: u64) -> (u64, u64) {
+            let word = self.word(address);
+            assert_eq!(word & 0x7c00_0000, 0x1400_0000, "{address:#x}");
+            let delta = i64::from((word << 6) as i32 >> 4);
+            assert!(
+                (-(REACH as i64)..REACH as i64).contains(&delta),
+                "{address:#x}"
+            );
+            let first = address.wrapping_add_signed(delta);
+            let [adrp, add, br] = [0, 4, 8].map(|at| self.word(first + at));
+            if adrp & 0x9f00_001f != 0x9000_0010 {
+                return (first, first);
+            }
+            assert_eq!(add & 0xffc0_03ff, 0x9100_0210);
+            assert_eq!(br, 0xd61f_0200);
+            let pages = (((adrp >> 5) & 0x7ffff) << 2 | (adrp >> 29) & 3) as i32;
+            let page = (first & !4095).wrapping_add_signed(i64::from(pages << 11 >> 11) << 12);
+            (first, page + u64::from((add >> 10) & 4095))
+        }
+    }
+
+    #[test]
+    fn far_branches_share_islands_near_them() {
+        // Each pad differs, so that folding keeps them all.
+        let pad = |i: usize| {
+            format!(".globl _pad{i}\n.no_dead_strip _pad{i}\n_pad{i}:\nmov w0,#{i}\n.space 19996\n")
+        };
+        let sources = [
+            // 0: `_main` at 0, `_near` at 28, `_other` at 32.
+            ".globl _main, _near, _other\n_main:\nstp x29,x30,[sp,#-16]!\nbl _far\nbl _puts\n\
+             bl _near\nbl _other\nbl _twin_a\nb _far\n_near:\nret\n_other:\nbl _far\nret\n"
+                .into(),
+            pad(1),
+            pad(2),
+            ".globl _twin_a\n_twin_a:\nmov w0,#7\nret\n".into(),
+            pad(4),
+            pad(5),
+            pad(6),
+            // 7: `_far` at 0, `_twin_b` at 12.
+            ".globl _far, _twin_b\n_far:\nadd w0,w0,#1\nbl _twin_b\nb _near\n\
+             _twin_b:\nmov w0,#7\nret\n"
+                .into(),
+        ];
+        for (dead_strip, icf) in [(false, false), (true, false), (true, true)] {
+            let options = Options {
+                dead_strip,
+                icf,
+                ..Options::default()
+            };
+            let image = link(&sources, options).unwrap();
+            let image = Image(object::File::parse(&*image).unwrap());
+            let [main, near, other, far, twin_a, twin_b] =
+                ["_main", "_near", "_other", "_far", "_twin_a", "_twin_b"].map(|n| image.symbol(n));
+            assert_eq!([near - main, other - main], [28, 32]);
+            assert_eq!(image.word(far), 0x1100_0400);
+            assert_eq!(image.word(twin_a), 0x5280_00e0);
+            assert_eq!(twin_a == twin_b, icf);
+            let stubs = image.0.section_by_name("__stubs").unwrap().address();
+
+            // Forward, to code and to a stub. Two branches share an island.
+            let (island, landed) = image.branch(main + 4);
+            assert_ne!(island, far);
+            assert_eq!(landed, far);
+            assert_eq!(image.branch(main + 24), (island, far));
+            assert_eq!(image.branch(other), (island, far));
+            let (island, landed) = image.branch(main + 8);
+            assert_ne!(island, stubs);
+            assert_eq!(landed, stubs);
+            // Within reach, directly.
+            assert_eq!(image.branch(main + 12), (near, near));
+            assert_eq!(image.branch(main + 16), (other, other));
+            assert_eq!(image.branch(main + 20).1, twin_a);
+            // Backward, from past the code that the islands moved.
+            let (island, landed) = image.branch(far + 8);
+            assert_ne!(island, near);
+            assert_eq!(landed, near);
+            assert_eq!(image.branch(far + 4).1, twin_b);
+        }
+    }
+
+    #[test]
+    fn a_branch_far_from_every_island_is_an_error() {
+        let sources = [
+            ".globl _main\n_main:\n.space 100000\nbl _far\n.space 100000\nret\n".into(),
+            ".globl _far\n_far:\nret\n".into(),
+        ];
+        let error = link(&sources, Options::default()).unwrap_err();
+        assert!(error.message().contains("BRANCH26 out of range"), "{error}");
+    }
+}

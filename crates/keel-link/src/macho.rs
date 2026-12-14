@@ -3,6 +3,7 @@ mod chained;
 pub(crate) mod dylib;
 mod extract;
 mod gc;
+mod islands;
 mod jit;
 mod prepared;
 mod read;
@@ -157,6 +158,9 @@ pub(super) struct Linker<'a> {
     /// Each folded atom, as (object, section, atom index), and the copy that
     /// stays, as (object, section, input offset).
     folds: Vec<([usize; 3], [usize; 3])>,
+    islands: islands::Islands,
+    /// How far a branch reaches either way. Tests shorten it.
+    reach: u64,
 }
 
 /// The output segment of an input section. Constant data that only dyld
@@ -558,6 +562,8 @@ fn read_inputs<'a>(
             ..jit::State::default()
         }),
         folds: Vec::new(),
+        islands: Default::default(),
+        reach: islands::REACH,
     };
     // Embedded LLVM bitcode (`__LLVM,__bitcode` and `__LLVM,__cmdline`, as
     // in Rust's prebuilt standard library) is input for LLVM's tools, never
@@ -913,17 +919,7 @@ impl Linker<'_> {
         for id in padded_tls {
             self.pack_tls_descriptors(id)?;
         }
-        // A folded atom's labels take the addresses of the copy that stays.
-        for &([oi, si, ai], [ko, ks, start]) in &self.folds {
-            let keeper = &self.objects[ko].sections[ks];
-            let placed = keeper
-                .placed_offset(start)
-                .filter(|_| {
-                    keeper.output.is_some() && keeper.output == self.objects[oi].sections[si].output
-                })
-                .ok_or("internal: folded code has no placed copy in its output section")?;
-            self.objects[oi].sections[si].atoms[ai].offset = placed;
-        }
+        self.place_folds()?;
         if self.options.debug_directory.is_none()
             && self.objects.iter().any(|object| {
                 object
@@ -955,6 +951,21 @@ impl Linker<'_> {
                 self.private_commons.insert(name.clone());
             }
             self.globals.insert(name.into(), Target::Common(off))?;
+        }
+        Ok(())
+    }
+
+    /// Gives a folded atom's labels the addresses of the copy that stays.
+    fn place_folds(&mut self) -> Result<()> {
+        for &([oi, si, ai], [ko, ks, start]) in &self.folds {
+            let keeper = &self.objects[ko].sections[ks];
+            let placed = keeper
+                .placed_offset(start)
+                .filter(|_| {
+                    keeper.output.is_some() && keeper.output == self.objects[oi].sections[si].output
+                })
+                .ok_or("internal: folded code has no placed copy in its output section")?;
+            self.objects[oi].sections[si].atoms[ai].offset = placed;
         }
         Ok(())
     }
@@ -1358,34 +1369,37 @@ impl Linker<'_> {
                 }
             }
         }
-        // Resolve atom placement once per symbol rather than once per
-        // reference. A merged section is at most 512 MiB, so u32::MAX
-        // is available for absolute, undefined and discarded symbols.
-        let offsets = if o.sections.iter().any(|s| !s.atoms.is_empty()) {
-            o.symbols
-                .iter()
-                .map(|sym| {
-                    if sym.kind & 0xe != 0xe {
-                        return u32::MAX;
-                    }
-                    let section = &o.sections[sym.section - 1];
-                    if section.output.is_none() {
-                        return u32::MAX;
-                    }
-                    section
-                        .placed_offset((sym.value - section.address) as usize)
-                        .and_then(|offset| u32::try_from(offset).ok())
-                        .unwrap_or(u32::MAX)
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
         Ok(ObjectGotUses {
             got,
             stubs,
-            offsets,
+            offsets: self.placed_symbols(oi),
         })
+    }
+
+    /// Resolve atom placement once per symbol rather than once per
+    /// reference. A merged section is at most 512 MiB, so u32::MAX
+    /// is available for absolute, undefined and discarded symbols.
+    fn placed_symbols(&self, oi: usize) -> Vec<u32> {
+        let o = &self.objects[oi];
+        if o.sections.iter().all(|s| s.atoms.is_empty()) {
+            return Vec::new();
+        }
+        o.symbols
+            .iter()
+            .map(|sym| {
+                if sym.kind & 0xe != 0xe {
+                    return u32::MAX;
+                }
+                let section = &o.sections[sym.section - 1];
+                if section.output.is_none() {
+                    return u32::MAX;
+                }
+                section
+                    .placed_offset((sym.value - section.address) as usize)
+                    .and_then(|offset| u32::try_from(offset).ok())
+                    .unwrap_or(u32::MAX)
+            })
+            .collect()
     }
 
     /// Like ld64, a GOT load of an address fixed at link time becomes
