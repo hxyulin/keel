@@ -79,8 +79,11 @@ boundaries; balanced contributions, foreign relocation pairs and unwind payloads
 stay whole. Workers read shared metadata and
 return private results in input order, preserving layout and diagnostic order.
 Page hashing reads immutable output spans, including zero-filled gaps, without
-assembling another complete image buffer. Archive selection, global symbol
-selection, the GC reachability walk and final layout remain ordered and serial.
+assembling another complete image buffer. `write_signed` hashes a large image
+from memory on workers while it writes the file, and `link_signed` reuses the
+hashes from emission, so signing reads back only the header page. Archive
+selection, global symbol selection, the GC reachability walk and final layout
+remain ordered and serial.
 
 GC walks validated native fixup ranges directly. After atom boundaries are
 final, ordinary local definitions map to cached graph nodes independently per
@@ -201,10 +204,10 @@ from those page hashes and then patches it into the header page. The signer
 finalizes the signature load command and `__LINKEDIT` sizes, then rehashes the
 16 KiB header page it rewrote. `link_signed` reuses the writer's hashes for
 every other page, which costs 32 bytes of memory per page. `write_signed`
-instead reads the image back, at most 64 KiB at a time, keeping at most 16 page
-hashes in memory. The code limit excludes the signature itself. Signed files
-are limited to 32-bit Mach-O file bounds, with overflow rejected before
-patching.
+does the same for an image of 2 MiB or more, hashing it from memory. It reads
+a smaller image back, at most 64 KiB at a time, keeping at most 16 page hashes
+in memory. The code limit excludes the signature itself. Signed files are
+limited to 32-bit Mach-O file bounds, with overflow rejected before patching.
 
 Output is never memory mapped while being written or signed. A fresh temporary
 inode is closed before atomic replacement, avoiding premature Darwin signature

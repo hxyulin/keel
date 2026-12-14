@@ -1578,11 +1578,27 @@ fn link_signed_inputs<'a>(
 /// The image must be an unsigned Keel executable as returned by `link`.
 /// This supplies local integrity checking, not Developer ID or notarization.
 pub fn write_signed(executable: &Executable, path: &Path) -> Result<()> {
-    use std::io::Write;
     write_debug_objects(&executable.debug_objects)?;
-    install_output(path, true, |file| {
-        file.write_all(&executable.bytes)?;
-        Ok(None)
+    install_output(path, true, |file| write_hashed(file, &executable.bytes))
+}
+
+/// Write `image` and return its page hashes. Workers hash a large image
+/// from memory while this thread writes it, so signing does not read the
+/// file back. A small image returns `None` and is hashed as it is read back.
+fn write_hashed(file: &mut std::fs::File, image: &[u8]) -> Result<Option<Vec<[u8; 32]>>> {
+    use std::io::Write;
+    let workers = parallel::workers(image.len(), 1024 * 1024);
+    if workers <= 1 {
+        file.write_all(image)?;
+        return Ok(None);
+    }
+    std::thread::scope(|scope| {
+        // The writing thread counts against the same limit.
+        let pages = scope.spawn(move || sign::hash_spans(&[(0, image)], image.len(), workers - 1));
+        let written = file.write_all(image);
+        let pages = pages.join().expect("page hash worker panicked");
+        written?;
+        Ok(pages)
     })
 }
 

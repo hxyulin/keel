@@ -14,6 +14,7 @@ fn fail<T>(s: impl Into<String>) -> Result<T> {
     Err(s.into())
 }
 // The benchmark signs by reading back, so the page-hash writer is unused.
+#[allow(dead_code)]
 #[path = "../src/parallel.rs"]
 mod parallel;
 #[allow(dead_code)]

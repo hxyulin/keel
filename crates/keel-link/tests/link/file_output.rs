@@ -104,6 +104,34 @@ fn file_output_rejects_nonempty_sinks_and_propagates_write_errors() {
     }
 }
 
+/// An image large enough that `write_signed` hashes it on workers. Every
+/// page differs, so a hash at the wrong index fails the signature check.
+#[test]
+fn large_buffered_output_signs_each_page_like_direct_output() {
+    use std::fmt::Write as _;
+    let mut source = String::from(".text\n.globl _main\n_main:\nmov w0,#0\nret\n.data\n");
+    for page in 0..800u64 {
+        writeln!(source, ".quad {}\n.space 4088", page * 0x0101_0101 + 1).unwrap();
+    }
+    let bytes = keel_asm::assemble_object(&source).unwrap();
+    let inputs = [Input {
+        name: "large.o",
+        bytes: &bytes,
+    }];
+    let root = TempDir::new("large-signed");
+    std::fs::create_dir_all(root.path().join("buffered")).unwrap();
+    std::fs::create_dir_all(root.path().join("direct")).unwrap();
+    let buffered = root.path().join("buffered/program");
+    let direct = root.path().join("direct/program");
+    let image = keel_link::link(&inputs, options(false)).unwrap();
+    assert!(image.bytes.len() > 3 * 1024 * 1024);
+    keel_link::write_signed(&image, &buffered).unwrap();
+    link_signed(&inputs, options(false), &direct).unwrap();
+    let signed = std::fs::read(&buffered).unwrap();
+    check_signature(&signed, b"program");
+    assert!(signed == std::fs::read(&direct).unwrap());
+}
+
 #[test]
 fn direct_signed_output_matches_buffered_and_failure_preserves_destination() {
     let root = std::env::temp_dir().join(format!("keel-direct-signed-{}", std::process::id()));

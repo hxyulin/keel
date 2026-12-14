@@ -79,9 +79,20 @@ impl PageHashes {
 /// Hash large output images from immutable spans without assembling another
 /// image buffer. Gaps are zero-filled, and pages retain their file order.
 pub(crate) fn parallel_hash(spans: &[(usize, &[u8])], size: usize) -> Option<Vec<[u8; 32]>> {
-    if crate::parallel::workers(size, 1024 * 1024) <= 1 {
+    let workers = crate::parallel::workers(size, 1024 * 1024);
+    if workers <= 1 {
         return None;
     }
+    hash_spans(spans, size, workers)
+}
+
+/// The page hashes of `spans` on `workers` threads, which do not change the
+/// result. `None` if the spans overlap, are out of order or exceed `size`.
+pub(crate) fn hash_spans(
+    spans: &[(usize, &[u8])],
+    size: usize,
+    workers: usize,
+) -> Option<Vec<[u8; 32]>> {
     let mut previous = 0;
     for &(offset, data) in spans {
         let end = offset.checked_add(data.len())?;
@@ -95,10 +106,10 @@ pub(crate) fn parallel_hash(spans: &[(usize, &[u8])], size: usize) -> Option<Vec
         .step_by(256)
         .map(|start| start..(start + 256).min(pages))
         .collect();
-    let chunks = crate::parallel::map(
+    let chunks = crate::parallel::map_with_workers(
         jobs,
         |r| r.len() * BLOCK,
-        1024 * 1024,
+        workers,
         |range| {
             let mut span =
                 spans.partition_point(|(offset, data)| offset + data.len() <= range.start * BLOCK);
@@ -503,8 +514,12 @@ mod tests {
         for chunk in image.chunks(777) {
             serial.update(chunk);
         }
+        let serial = serial.finish();
         if let Some(parallel) = parallel_hash(&spans, size) {
-            assert_eq!(parallel, serial.finish());
+            assert_eq!(parallel, serial);
+        }
+        for workers in [1, 2, 5, 64] {
+            assert_eq!(hash_spans(&spans, size, workers).unwrap(), serial);
         }
         assert!(parallel_hash(&[(1, &data[..99]), (50, &data[..99])], size).is_none());
         assert!(parallel_hash(&[(size - 1, &data[..2])], size).is_none());
