@@ -426,6 +426,37 @@ fn malformed_metadata_and_relocation_ranges_remain_errors() {
     );
 }
 
+/// An object may define the personality that its own frames name. keel's
+/// assembler names it by symbol in the record it derives from the CFI, and
+/// the image reaches it through a GOT slot like a personality from a dylib.
+#[test]
+fn object_defined_personality_gets_a_got_slot() {
+    let exe = link(
+        ".text\n.globl _main\n_main:\n.cfi_startproc\n\
+         .cfi_personality 155,___gxx_personality_v0\n.cfi_lsda 16,Llsda\n\
+         .cfi_def_cfa x29,16\n.cfi_offset x30,-8\n.cfi_offset x29,-16\n\
+         ret\n.cfi_endproc\n___gxx_personality_v0:\nret\n\
+         .section __TEXT,__gcc_except_tab\nLlsda:\n.byte 255,255,1,0\n",
+    )
+    .unwrap();
+    let file = object::File::parse(exe.bytes.as_slice()).unwrap();
+    let own = file
+        .symbols()
+        .find(|s| s.name() == Ok("___gxx_personality_v0"))
+        .unwrap();
+    let got = file.section_by_name("__got").unwrap();
+    assert_eq!(pointer(got.data().unwrap(), 0), own.address());
+    let unwind = file.section_by_name("__unwind_info").unwrap();
+    let b = unwind.data().unwrap();
+    assert_eq!(word(b, 16), 1);
+    assert_eq!(
+        word(b, word(b, 12)),
+        (got.address() - 0x1_0000_0000) as usize
+    );
+    let (entries, ..) = table(b);
+    assert_eq!(entries[0].1 >> 24, 0x54);
+}
+
 #[test]
 fn non_external_compact_unwind_personality_is_diagnosed_cleanly() {
     // Assemble an object with a compact unwind personality relocation at offset 16,
