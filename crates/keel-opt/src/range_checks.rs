@@ -1,18 +1,25 @@
-//! Merge two successive tests of one value against constants into one test.
+//! Merge two tests of one value against constants into one test.
 //!
 //! The values that pass a comparison with a constant form one interval on the
-//! circle of the type's bit patterns. When both tests must pass to reach a
-//! block and their intervals meet in one interval, `x - low <= size` decides
-//! both. This covers `c >= 'A' && c <= 'Z'`, its negation and the like.
+//! circle of the type's bit patterns. When both tests must pass and their
+//! intervals meet in one interval, `x - low <= size` decides both. This covers
+//! `c >= 'A' && c <= 'Z'`, its negation and the like.
 //!
-//! When either test can leave for one block and their intervals differ in one
-//! bit, as the two cases of a letter do, one test ignores that bit.
+//! When either test is enough and their intervals differ in one bit, as the
+//! two cases of a letter do, one test ignores that bit.
+//!
+//! The tests are successive branches that share an exit, or comparisons that
+//! `and` or `or` joins. Between two branches that merge there may be others
+//! with the same exit, as in `letter || digit || underscore`.
 use crate::ir_match::int_bits;
 use crate::scratch::Scratch;
 use keel_ir::{
     BinaryOp, Block, BlockCall, ConvertOp, EntityRef, Function, InsertPoint, Inst, InstData, IntCC,
     Type, Value, ValueDef,
 };
+
+/// Branches that one test is compared with, and comparisons in one join.
+const CHAIN: usize = 8;
 
 /// `len` consecutive bit patterns from `start`, wrapping at the type's width.
 /// Never empty and never the whole circle.
@@ -23,6 +30,7 @@ struct Interval {
 }
 
 pub(crate) fn run(f: &mut Function) -> bool {
+    let mut changed = merge_joins(f);
     let mut edges = Scratch::filled(f.num_blocks(), 0u32);
     for block in f.blocks() {
         if let Some(&term) = f.block_insts(block).last() {
@@ -31,7 +39,6 @@ pub(crate) fn run(f: &mut Function) -> bool {
             }
         }
     }
-    let mut changed = false;
     let mut blocks: Scratch<Block> = Scratch::new();
     blocks.extend(f.blocks());
     // Later tests first, so that an earlier one meets them already merged.
@@ -50,110 +57,298 @@ pub(crate) fn run(f: &mut Function) -> bool {
     changed
 }
 
+/// Merge comparisons of one value that a tree of `and` or of `or` joins.
+fn merge_joins(f: &mut Function) -> bool {
+    // Two tests meet in a join whose sides are each a test or a smaller join.
+    let is_side = |op: BinaryOp, v: Value| {
+        let v = f.resolve(v);
+        f.value_type(v) == Type::I8
+            && match f.value_def(v) {
+                ValueDef::Result(i, 0) => match *f.inst_data(i) {
+                    InstData::Icmp { args, .. } => int_bits(f, args[1]).is_some(),
+                    InstData::Binary { op: same, .. } => same == op,
+                    _ => false,
+                },
+                _ => false,
+            }
+    };
+    let is_join = |&(_, i): &(Block, Inst)| {
+        matches!(
+            *f.inst_data(i),
+            InstData::Binary { op: op @ (BinaryOp::And | BinaryOp::Or), args }
+                if args.iter().all(|&v| is_side(op, v))
+        )
+    };
+    let mut joins: Scratch<Inst> = Scratch::new();
+    joins.extend(f.layout_insts().filter(is_join).map(|(_, i)| i));
+    if joins.is_empty() {
+        return false;
+    }
+    let mut uses = Scratch::filled(f.num_values(), 0u32);
+    for (_, i) in f.layout_insts() {
+        f.inst_data(i).for_each_operand(|v| {
+            uses[f.resolve(v).index()] += 1;
+        });
+    }
+    let mut changed = false;
+    // The root of a tree comes after its parts in most layouts.
+    for &root in joins.iter().rev() {
+        changed |= merge_join(f, root, &mut uses);
+    }
+    changed
+}
+
+/// `uses` counts the operands that read each value. The result of a join that
+/// was taken apart has none, and neither has one that nothing reads.
+fn merge_join(f: &mut Function, root: Inst, uses: &mut [u32]) -> bool {
+    let InstData::Binary { op, args } = *f.inst_data(root) else {
+        return false;
+    };
+    let result = f.first_result(root);
+    // A value that an earlier merge made has no count.
+    let count = |uses: &[u32], value: Value| uses.get(value.index()).copied();
+    if f.resolve(result) != result || count(uses, result) == Some(0) {
+        return false;
+    }
+    // Comparisons, and other values that the tree joins.
+    let (mut tests, mut rest, mut inner) = (Vec::new(), Vec::new(), Vec::new());
+    let mut pending = vec![args[1], args[0]];
+    while let Some(value) = pending.pop() {
+        if tests.len() + rest.len() + pending.len() >= CHAIN {
+            return false;
+        }
+        let value = f.resolve(value);
+        let own = count(uses, value) == Some(1);
+        match f.value_def(value) {
+            ValueDef::Result(i, 0) if own => match *f.inst_data(i) {
+                InstData::Binary { op: same, args } if same == op => {
+                    inner.push(value);
+                    pending.extend([args[1], args[0]]);
+                }
+                InstData::Icmp { .. } => match test(f, value) {
+                    Some(test) => tests.push((value, test)),
+                    None => rest.push(value),
+                },
+                _ => rest.push(value),
+            },
+            _ => rest.push(value),
+        }
+    }
+    let mut changed = false;
+    let mut at = 0;
+    while at < tests.len() {
+        let found = (at + 1..tests.len()).find_map(|other| {
+            let [a, b] = [&tests[at].1, &tests[other].1];
+            let merged = match op {
+                BinaryOp::Or => either(f, a, b),
+                _ => both(f, [(a, 0), (b, 0)]),
+            };
+            merged.map(|merged| (other, merged))
+        });
+        let Some((other, merged)) = found else {
+            at += 1;
+            continue;
+        };
+        changed = true;
+        tests.remove(other);
+        let value = merged.emit(f, root);
+        match test(f, value) {
+            // The result may merge again.
+            Some(test) => tests[at] = (value, test),
+            None => {
+                tests.remove(at);
+                rest.push(value);
+            }
+        }
+    }
+    if !changed {
+        return false;
+    }
+    for value in inner {
+        uses[value.index()] = 0;
+    }
+    let mut values = tests.iter().map(|&(value, _)| value).chain(rest);
+    let mut joined = values.next().expect("a merged test");
+    for value in values {
+        joined = f.ins(InsertPoint::Before(root)).binary(op, joined, value);
+    }
+    f.replace_all_uses(result, joined);
+    f.remove_inst(root);
+    true
+}
+
 struct Merged {
     block: Block,
     exit: Block,
 }
 
-/// Merge `head`'s branch with the branch of the successor that only tests the
-/// same value again.
+/// Merge `head`'s branch with a later branch that tests the same value and
+/// shares an exit with it. Every branch between them must have that exit too.
+/// A value then takes the exit whichever of the tests sends it there first.
 fn merge(f: &mut Function, head: Block, edges: &[u32]) -> Option<Merged> {
     let &term = f.block_insts(head).last()?;
-    let Test {
-        value,
-        set: first,
-        dests,
-        sum: first_sum,
-    } = test(f, term)?;
+    let InstData::Brif { cond, dests } = f.inst_data(term) else {
+        return None;
+    };
+    let (first, dests) = (test(f, *cond)?, dests.clone());
     for taken in 0..2 {
-        let (block, exit) = (dests[taken].block, &dests[1 - taken]);
-        if edges[block.index()] != 1
-            || block == head
-            || !dests[taken].args.is_empty()
-            || Some(block) == f.entry_block()
-        {
-            continue;
+        let exit = &dests[1 - taken];
+        // The last branch of the chain and its edge that stays in the chain.
+        let (mut from, mut edge) = (term, taken);
+        for _ in 0..CHAIN {
+            let next = &f.inst_data(from).branch_dests()[edge];
+            let block = next.block;
+            if edges[block.index()] != 1
+                || block == head
+                || !next.args.is_empty()
+                || Some(block) == f.entry_block()
+            {
+                break;
+            }
+            let Some((&last, body)) = f.block_insts(block).split_last() else {
+                break;
+            };
+            if !body.iter().all(|&i| movable(f, i)) {
+                break;
+            }
+            let InstData::Brif { cond, dests: inner } = f.inst_data(last) else {
+                break;
+            };
+            let Some(out) = (0..2).find(|&i| same_call(f, &inner[i], exit)) else {
+                break;
+            };
+            if inner[1 - out].block == block || exit.block == block {
+                break;
+            }
+            let found =
+                test(f, *cond).and_then(|second| both(f, [(&first, taken), (&second, 1 - out)]));
+            let Some(mut merged) = found else {
+                (from, edge) = (last, 1 - out);
+                continue;
+            };
+            if from != term {
+                // The later test may compute its sum after `term`.
+                merged.sums[1] = None;
+            }
+            let through = inner[1 - out].clone();
+            let exit = exit.clone();
+            let exit_block = exit.block;
+            let body = body.to_vec();
+            for i in body {
+                f.move_inst(i, InsertPoint::Before(from));
+            }
+            let stay = if from == term {
+                through
+            } else {
+                f.replace_branch_dest(from, edge, through);
+                dests[taken].clone()
+            };
+            let (cond, inverted) = merged.emit_branch(f, term);
+            let mut dests = Box::new([stay, exit]);
+            if inverted {
+                dests.swap(0, 1);
+            }
+            f.replace_inst(term, InstData::Brif { cond, dests });
+            return Some(Merged {
+                block,
+                exit: exit_block,
+            });
         }
-        let Some((&next, body)) = f.block_insts(block).split_last() else {
-            continue;
-        };
-        if !body.iter().all(|&i| movable(f, i)) {
-            continue;
+    }
+    None
+}
+
+/// One comparison that decides two tests.
+struct Union {
+    value: Value,
+    /// A bit of `value` that the comparison ignores.
+    ignored: Option<u128>,
+    /// What the rest of `value` is compared with.
+    set: Interval,
+    /// The tests hold when the comparison does not.
+    inverted: bool,
+    /// Sums that the tests compute, with the constant that each adds.
+    sums: [Option<(Value, u128)>; 2],
+}
+
+/// The comparison that holds when both tests do. A test counts as held when a
+/// branch on it takes the given edge.
+fn both(f: &Function, [(first, taken), (second, then)]: [(&Test, usize); 2]) -> Option<Union> {
+    // C promotes a byte to `int` before it tests it. Two such tests can
+    // share only the byte.
+    let (value, a, b, sums) = if first.value == second.value {
+        (first.value, first.set, second.set, [first.sum, second.sum])
+    } else {
+        let (value, a) = narrow(f, first.value, first.set)?;
+        let (other, b) = narrow(f, second.value, second.set)?;
+        if other != value {
+            return None;
         }
-        let Some(Test {
-            value: other,
-            set: second,
-            dests: inner,
-            sum: second_sum,
-        }) = test(f, next)
-        else {
-            continue;
-        };
-        let Some(out) = (0..2).find(|&i| same_call(f, &inner[i], exit)) else {
-            continue;
-        };
-        if inner[1 - out].block == block || exit.block == block {
-            continue;
+        (value, a, b, [None; 2])
+    };
+    let circle = size(f.value_type(value))?;
+    let pass = |set: Interval, edge| if edge == 0 { set } else { inverse(set, circle) };
+    let (a, b) = (pass(a, taken), pass(b, then));
+    let (ignored, set) = match intersect(a, b, circle) {
+        Some(both) => (None, both),
+        None => {
+            let (bit, failing) = one_bit_apart(inverse(a, circle), inverse(b, circle))?;
+            (Some(bit), failing)
         }
-        // C promotes a byte to `int` before it tests it. Two such tests can
-        // share only the byte.
-        let (value, first, second, sums) = if other == value {
-            (value, first, second, [first_sum, second_sum])
-        } else if let Some((value, first)) = narrow(f, value, first)
-            && let Some((other, second)) = narrow(f, other, second)
-            && other == value
-        {
-            (value, first, second, [None; 2])
-        } else {
-            continue;
-        };
-        let ty = f.value_type(value);
-        let circle = size(ty)?;
-        let pass = |set: Interval, edge| if edge == 0 { set } else { inverse(set, circle) };
-        let (first, second) = (pass(first, taken), pass(second, 1 - out));
-        let merged = match intersect(first, second, circle) {
-            Some(both) => (None, both),
-            None => match one_bit_apart(inverse(first, circle), inverse(second, circle)) {
-                Some((bit, leaving)) => (Some(bit), leaving),
-                None => continue,
-            },
-        };
-        let through = inner[1 - out].clone();
-        let exit = exit.clone();
-        let exit_block = exit.block;
-        let body = body.to_vec();
-        for i in body {
-            f.move_inst(i, InsertPoint::Before(term));
+    };
+    Some(Union {
+        value,
+        ignored,
+        set,
+        inverted: ignored.is_some(),
+        sums,
+    })
+}
+
+/// The comparison that holds when at least one of the tests does.
+fn either(f: &Function, first: &Test, second: &Test) -> Option<Union> {
+    let union = both(f, [(first, 1), (second, 1)])?;
+    Some(Union {
+        inverted: !union.inverted,
+        ..union
+    })
+}
+
+impl Union {
+    /// Emit the comparison before `at`.
+    fn emit(mut self, f: &mut Function, at: Inst) -> Value {
+        if self.inverted {
+            let circle = size(f.value_type(self.value)).expect("a tested type");
+            self.set = inverse(self.set, circle);
+            self.inverted = false;
         }
-        let (ignored, mut set) = merged;
-        let mut dests = Box::new([through, exit]);
-        let mut value = value;
-        if let Some(bit) = ignored {
+        self.emit_branch(f, at).0
+    }
+
+    /// Emit the comparison before `at` and return whether it is inverted.
+    fn emit_branch(mut self, f: &mut Function, at: Inst) -> (Value, bool) {
+        let ty = f.value_type(self.value);
+        let circle = size(ty).expect("a tested type");
+        if let Some(bit) = self.ignored {
             let mask = !(bit as i64);
-            let mask = f.ins(InsertPoint::Before(term)).iconst(ty, mask);
-            value = f
-                .ins(InsertPoint::Before(term))
-                .binary(BinaryOp::And, value, mask);
-            dests.swap(0, 1);
-        } else if bound(set, circle).is_none()
-            && let Some((sum, _)) = sums
+            let mask = f.ins(InsertPoint::Before(at)).iconst(ty, mask);
+            self.value = f
+                .ins(InsertPoint::Before(at))
+                .binary(BinaryOp::And, self.value, mask);
+        } else if bound(self.set, circle).is_none()
+            && let Some((sum, _)) = self
+                .sums
                 .into_iter()
                 .flatten()
-                .find(|&(_, offset)| (set.start + offset) % circle == 0)
+                .find(|&(_, offset)| (self.set.start + offset).is_multiple_of(circle))
         {
             // The test needs a subtraction, and the range starts where a
             // tested sum is zero. That sum can have other uses, as the digit
             // of `c - '0'` has: compare it rather than subtract again.
-            (value, set.start) = (sum, 0);
+            (self.value, self.set.start) = (sum, 0);
         }
-        let cond = contains(f, term, value, set);
-        f.replace_inst(term, InstData::Brif { cond, dests });
-        return Some(Merged {
-            block,
-            exit: exit_block,
-        });
+        (contains(f, at, self.value, self.set), self.inverted)
     }
-    None
 }
 
 fn movable(f: &Function, i: Inst) -> bool {
@@ -231,22 +426,20 @@ fn size(ty: Type) -> Option<u128> {
         .then(|| 1 << (8 * ty.bytes().unwrap()))
 }
 
-/// A conditional branch on the comparison of a value with a constant.
+/// A comparison of a value with a constant.
+#[derive(Clone, Copy)]
 struct Test {
     /// The compared value, without the constant that it adds or subtracts.
     value: Value,
-    /// The values that take the first edge.
+    /// The values for which the comparison holds.
     set: Interval,
-    dests: [BlockCall; 2],
     /// The compared value and what it adds to `value`, when it is such a sum.
     sum: Option<(Value, u128)>,
 }
 
-fn test(f: &Function, term: Inst) -> Option<Test> {
-    let InstData::Brif { cond, dests } = f.inst_data(term) else {
-        return None;
-    };
-    let cond = f.resolve(*cond);
+/// The test that decides whether `cond` is zero.
+fn test(f: &Function, cond: Value) -> Option<Test> {
+    let cond = f.resolve(cond);
     let (value, set, sum) = if let ValueDef::Result(i, 0) = f.value_def(cond)
         && let InstData::Icmp { cond: cc, args } = *f.inst_data(i)
     {
@@ -266,12 +459,7 @@ fn test(f: &Function, term: Inst) -> Option<Test> {
         let set = interval(IntCC::Ne, 0, size(f.value_type(cond))?)?;
         (cond, set, None)
     };
-    Some(Test {
-        value,
-        set,
-        dests: (**dests).clone(),
-        sum,
-    })
+    Some(Test { value, set, sum })
 }
 
 /// The values `x` for which `x cc k` holds.
@@ -755,6 +943,30 @@ mod tests {
             assert_eq!(run(&mut module.functions[0]), merges, "{to}");
             keel_ir::verify_module(&module).unwrap();
         }
+        // One exit that gets another constant from each test.
+        for (second, merges) in [(7, true), (8, false)] {
+            let source = format!(
+                "func @run(i32) -> i32 {{
+                block0(v0: i32):
+                    v1 = iconst.i32 48
+                    v2 = iconst.i32 7
+                    v3 = icmp.sge v0, v1
+                    brif v3, block1, block3(v2)
+                block1:
+                    v4 = iconst.i32 57
+                    v5 = iconst.i32 {second}
+                    v6 = icmp.sle v0, v4
+                    brif v6, block2, block3(v5)
+                block2:
+                    return v0
+                block3(v7: i32):
+                    return v7
+                }}"
+            );
+            let mut module = keel_ir::parse(&source).unwrap();
+            assert_eq!(run(&mut module.functions[0]), merges, "{second}");
+            keel_ir::verify_module(&module).unwrap();
+        }
     }
 
     #[test]
@@ -792,6 +1004,239 @@ mod tests {
             let [old, new] =
                 [&before, &after].map(|m| Interpreter::new(m).call("run", &[Val::I64(x)]));
             assert_eq!(old, new, "x={x:#x}");
+        }
+    }
+
+    /// Runs `source` before and after the pass on every value of `inputs`.
+    fn agrees(source: &str, inputs: impl IntoIterator<Item = Vec<Val>>) -> (bool, String) {
+        let before = keel_ir::parse(source).unwrap();
+        keel_ir::verify_module(&before).unwrap();
+        let mut after = before.clone();
+        let changed = run(&mut after.functions[0]);
+        keel_ir::verify_module(&after).unwrap();
+        for input in inputs {
+            let [old, new] = [&before, &after].map(|m| Interpreter::new(m).call("run", &input));
+            assert!(matches!(old, Outcome::Return(_)));
+            assert_eq!(old, new, "{input:?} in {source}\n{after}");
+        }
+        (changed, after.to_string())
+    }
+
+    #[test]
+    fn joined_comparisons_agree_for_every_byte() {
+        use IntCC::*;
+        let conditions = [Eq, Ne, Slt, Sle, Sgt, Sge, Ult, Ule, Ugt, Uge];
+        let mut merged = 0;
+        for (op, a, b) in ["and", "or"].into_iter().flat_map(|op| {
+            conditions
+                .into_iter()
+                .flat_map(move |a| conditions.map(move |b| (op, a, b)))
+        }) {
+            for (j, k) in [-128, -1, 0, 1, 65, 127]
+                .into_iter()
+                .flat_map(|j| [-128, 0, 33, 97, 127].map(|k| (j, k)))
+            {
+                let source = format!(
+                    "func @run(i8) -> i8 {{
+                    block0(v0: i8):
+                        v1 = iconst.i8 {j}
+                        v2 = icmp.{a} v0, v1
+                        v3 = iconst.i8 {k}
+                        v4 = icmp.{b} v0, v3
+                        v5 = {op} v2, v4
+                        return v5
+                    }}"
+                );
+                let (changed, after) = agrees(&source, (0..=255).map(|x| vec![Val::I8(x)]));
+                if changed {
+                    merged += 1;
+                    assert_eq!(after.matches("icmp").count(), 1, "{after}");
+                }
+            }
+        }
+        assert!(merged > 3000, "{merged}");
+    }
+
+    #[test]
+    fn joined_ranges_agree_at_the_bounds_of_every_width() {
+        let mut merged = 0;
+        for (ty, bits) in [("i8", 8), ("i16", 16), ("i32", 32), ("i64", 64)] {
+            let signed = |x: u64| (x << (64 - bits)) as i64 >> (64 - bits);
+            let max = u64::MAX >> (64 - bits);
+            let sign = 1u64 << (bits - 1);
+            // The start and the length of two ranges. Some wrap at zero, some
+            // at the sign, and some have a partner one bit away.
+            for (starts, len) in [
+                ([0x41, 0x61], 26),
+                ([0x41, 0x61], 32),
+                ([0x41, 0x62], 26),
+                ([0x30, 0x3a], 10),
+                ([0x30, 0x35], 10),
+                ([0x30, 0x3b], 10),
+                ([0x5f, 0x7f], 1),
+                ([max - 4, 0], 5),
+                ([max - 4, 5], 10),
+                ([sign - 8, sign], 8),
+                ([sign - 8, sign + 8], 16),
+                ([0, sign], 7),
+                ([max - 15, sign - 16], 16),
+                ([1, max], sign - 1),
+            ] {
+                for (op, cond) in [("or", "ult"), ("and", "uge")] {
+                    let [a, b] = starts.map(signed);
+                    let source = format!(
+                        "func @run({ty}) -> i8 {{
+                        block0(v0: {ty}):
+                            v1 = iconst.{ty} {a}
+                            v2 = isub v0, v1
+                            v3 = iconst.{ty} {}
+                            v4 = icmp.{cond} v2, v3
+                            v5 = iconst.{ty} {b}
+                            v6 = isub v0, v5
+                            v7 = icmp.{cond} v6, v3
+                            v8 = {op} v4, v7
+                            return v8
+                        }}",
+                        signed(len)
+                    );
+                    let inputs = starts
+                        .into_iter()
+                        .flat_map(|start| [start, start.wrapping_add(len)])
+                        .chain([0, sign, 0x100, 0x141, 0x161, 0x8000_0041])
+                        .flat_map(|x| [x.wrapping_sub(1), x, x.wrapping_add(1), x ^ 32, x ^ sign])
+                        .map(|x| x & max)
+                        .map(|x| {
+                            vec![match bits {
+                                8 => Val::I8(x as _),
+                                16 => Val::I16(x as _),
+                                32 => Val::I32(x as _),
+                                _ => Val::I64(x),
+                            }]
+                        });
+                    merged += u32::from(agrees(&source, inputs).0);
+                }
+            }
+        }
+        assert_eq!(merged, 4 * 2 * 12);
+    }
+
+    #[test]
+    fn a_join_merges_tests_that_are_not_neighbours() {
+        let source = "func @run(i8, i8) -> i8 {
+        block0(v0: i8, v9: i8):
+            v1 = iconst.i8 97
+            v2 = icmp.eq v0, v1
+            v3 = iconst.i8 7
+            v4 = icmp.eq v9, v3
+            v5 = or v2, v4
+            v6 = iconst.i8 65
+            v7 = icmp.eq v0, v6
+            v8 = or v5, v7
+            return v8
+        }";
+        let inputs = || [6, 7, 8, 64, 65, 66, 96, 97, 98];
+        let inputs = || {
+            inputs()
+                .into_iter()
+                .flat_map(|x| inputs().map(|y| vec![Val::I8(x), Val::I8(y)]))
+        };
+        let (changed, after) = agrees(source, inputs());
+        assert!(changed && after.matches("icmp").count() == 2, "{after}");
+        // The first part is also a result of its own, so its tests stay.
+        let shared = source.replace("return v8", "v10 = xor v8, v5\n return v10");
+        assert!(!agrees(&shared, inputs()).0);
+        let mixed = source.replace("v5 = or", "v5 = and");
+        assert!(!agrees(&mixed, inputs()).0);
+    }
+
+    #[test]
+    fn a_test_merges_across_others_with_the_same_exit() {
+        // Letter, digit, letter of the other case, underscore.
+        let source = "func @run(i8, i8) -> i32 {
+        block0(v0: i8, v30: i8):
+            v1 = iconst.i8 97
+            v2 = isub v0, v1
+            v3 = iconst.i8 26
+            v4 = icmp.ult v2, v3
+            brif v4, block5, block1
+        block1:
+            v5 = iconst.i8 48
+            v6 = isub v30, v5
+            v7 = iconst.i8 10
+            v8 = icmp.ult v6, v7
+            brif v8, block5, block2
+        block2:
+            v9 = iconst.i8 65
+            v10 = isub v0, v9
+            v11 = icmp.ult v10, v3
+            brif v11, block5, block3
+        block3:
+            v12 = iconst.i8 95
+            v13 = icmp.eq v0, v12
+            brif v13, block5, block4
+        block4:
+            v14 = iconst.i32 0
+            return v14
+        block5:
+            v15 = iconst.i32 1
+            return v15
+        }";
+        let inputs =
+            || (0..=255).flat_map(|x| [47, 48, 57, 58].map(|y| vec![Val::I8(x), Val::I8(y)]));
+        let (changed, after) = agrees(source, inputs());
+        assert!(changed && after.matches("icmp").count() == 3, "{after}");
+        let apart = source
+            .replace("iconst.i8 97", "iconst.i8 58")
+            .replace("iconst.i8 26", "iconst.i8 12")
+            .replace("iconst.i8 65", "iconst.i8 48");
+        let (changed, after) = agrees(&apart, inputs());
+        assert!(changed && after.matches("icmp").count() == 3, "{after}");
+        // The values that stay, 48..60, start where the later test's sum is
+        // zero, but that sum comes after the test in between.
+        let inside = "func @run(i8, i8) -> i32 {
+        block0(v0: i8, v30: i8):
+            v1 = iconst.i8 40
+            v2 = isub v0, v1
+            v3 = iconst.i8 20
+            v4 = icmp.ult v2, v3
+            brif v4, block1, block4
+        block1:
+            v5 = iconst.i8 50
+            v6 = icmp.ult v30, v5
+            brif v6, block2, block4
+        block2:
+            v7 = iconst.i8 48
+            v8 = isub v0, v7
+            v9 = iconst.i8 22
+            v10 = icmp.ult v8, v9
+            brif v10, block3, block4
+        block3:
+            v11 = uext.i32 v8
+            return v11
+        block4:
+            v12 = iconst.i32 99
+            return v12
+        }";
+        let (changed, after) = agrees(inside, inputs());
+        assert!(changed && after.matches("icmp").count() == 2, "{after}");
+        for (from, to) in [
+            // A test in between with another exit, or with work to keep.
+            ("brif v8, block5, block2", "brif v8, block4, block2"),
+            (
+                "v8 = icmp.ult v6, v7",
+                "v16 = udiv v30, v7\n v8 = icmp.ult v16, v7",
+            ),
+            // A second way into the later test.
+            (
+                "brif v13, block5, block4",
+                "brif v13, block5, block6\n block6:\n brif v30, block2, block4",
+            ),
+        ] {
+            let other = source.replacen(from, to, 1);
+            assert_ne!(other, source);
+            let mut after = keel_ir::parse(&other).unwrap();
+            keel_ir::verify_module(&after).unwrap();
+            assert!(!run(&mut after.functions[0]), "{to}");
         }
     }
 }
