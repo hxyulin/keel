@@ -1,12 +1,18 @@
 //! Explicit placement names. Restricted ASCII prevents assembly injection.
+use std::collections::BTreeSet;
 use std::fmt;
-/// A bounded name keeps declaration/callee attributes Copy without interning
-/// or silently truncating object-format names. Target-specific limits follow.
+use std::sync::{Mutex, PoisonError};
+
+/// A bounded name, never silently truncated. Target-specific limits follow.
+///
+/// Hardly any function has one, and every declaration and callee keeps room
+/// for it, so this is a reference to one copy per distinct name. The copies
+/// live as long as the process, which keeps attributes cheap to copy.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct SectionName {
-    bytes: [u8; 128],
-    len: u8,
-}
+pub struct SectionName(&'static str);
+
+static NAMES: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
+
 impl SectionName {
     pub fn new(name: &str) -> Result<Self, &'static str> {
         if name.is_empty()
@@ -17,15 +23,17 @@ impl SectionName {
         {
             return Err("section name must contain 1..128 safe ASCII characters");
         }
-        let mut bytes = [0; 128];
-        bytes[..name.len()].copy_from_slice(name.as_bytes());
-        Ok(Self {
-            bytes,
-            len: name.len() as u8,
-        })
+        // No update of the set can panic part of the way through.
+        let mut names = NAMES.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(&known) = names.get(name) {
+            return Ok(Self(known));
+        }
+        let name: &'static str = Box::leak(name.into());
+        names.insert(name);
+        Ok(Self(name))
     }
     pub fn as_str(&self) -> &str {
-        std::str::from_utf8(&self.bytes[..self.len as usize]).unwrap()
+        self.0
     }
 }
 impl fmt::Display for SectionName {

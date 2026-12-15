@@ -75,6 +75,25 @@ fn repeated_attributes_and_unsafe_names_are_rejected() {
 }
 
 #[test]
+fn section_names_compare_by_text_and_take_two_words() {
+    use keel_ir::SectionName;
+    let name = |text: &str| SectionName::new(text).unwrap();
+    let a = name(".text.interned");
+    // Built from another string, after others were added.
+    let others = [name(".text.intern"), name(".text.interned2"), name(".a")];
+    let b = name(&[".text", "interned"].join("."));
+    assert_eq!(a, b);
+    assert_eq!(b.as_str(), ".text.interned");
+    assert_eq!(b.to_string(), "\".text.interned\"");
+    assert!(others.iter().all(|other| *other != a));
+    assert_eq!(others.map(|n| n.as_str().len()), [12, 15, 2]);
+    // One copy per text, however often a front end asks for it.
+    assert!(std::ptr::eq(a.as_str(), b.as_str()));
+    // Every declaration and callee keeps room for one.
+    assert_eq!(size_of::<Option<SectionName>>(), 2 * size_of::<usize>());
+}
+
+#[test]
 fn gnu_underscore_metadata_names_are_not_custom_elf_storage() {
     for name in [".gnu_debuglink", ".gnu_debugaltlink", ".gnu_debugdata"] {
         // The generic name syntax is safe; target storage validation must still
