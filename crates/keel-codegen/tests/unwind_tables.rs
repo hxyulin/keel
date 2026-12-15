@@ -277,12 +277,22 @@ fn run_exceptions(name: &str, object: &[u8], flags: &[&str]) {
             "{}",
             String::from_utf8_lossy(&result.stderr)
         );
-        assert!(
-            Command::new(dir.join("exceptions"))
-                .status()
-                .unwrap()
-                .success()
-        );
+        // A miscompiled edge copy can make the program loop, so a run that
+        // takes this long is ended and fails.
+        let mut program = Command::new(dir.join("exceptions")).spawn().unwrap();
+        let start = std::time::Instant::now();
+        let status = loop {
+            if let Some(status) = program.try_wait().unwrap() {
+                break status;
+            }
+            if start.elapsed() > std::time::Duration::from_secs(60) {
+                program.kill().unwrap();
+                program.wait().unwrap();
+                panic!("{name} is still running after a minute");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        assert!(status.success(), "{name}: {status}");
         fs::remove_dir_all(dir).unwrap();
     }
     #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
