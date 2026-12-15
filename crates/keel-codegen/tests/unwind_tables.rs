@@ -289,6 +289,50 @@ fn run_exceptions(name: &str, object: &[u8], flags: &[&str]) {
     let _ = (name, object, flags);
 }
 
+/// The copies of an unwind edge sit after the function's last block. They
+/// carry the line of their invoke, not the line that block ends with.
+#[test]
+fn unwind_edge_copies_carry_the_line_of_their_invoke() {
+    let source = "file f0 = \"edges.src\"\n\
+        decl @__gxx_personality_v0()\n\
+        decl @__cxa_begin_catch(ptr) -> ptr\n\
+        decl @__cxa_end_catch()\n\
+        decl @may(i64) -> i64\n\
+        func @edges(i64, i64) -> i64 personality @__gxx_personality_v0 {\n\
+        block0(v0: i64, v1: i64):\n brif v1, block1, block2 !f0:2:1\n\
+        block1:\n v2 = iadd v0, v1 !f0:4:1\n v3 = invoke @may(v0), block3(v3), block4(v0, v1) !f0:5:1\n\
+        block2:\n v4 = isub v0, v1 !f0:7:1\n v5 = invoke @may(v1), block3(v5), block4(v1, v0) !f0:8:1\n\
+        block3(v6: i64):\n return v6 !f0:10:1\n\
+        block4(v7: i64, v8: i64):\n v9, v10 = landingpad catch null !f0:12:1\n\
+        \x20v11 = call @__cxa_begin_catch(v9) !f0:13:1\n call @__cxa_end_catch() !f0:14:1\n\
+        \x20v12 = isub v7, v8 !f0:15:1\n return v12 !f0:16:1\n}\n";
+    let module = keel_ir::parse(source).unwrap();
+    keel_ir::verify_module(&module).unwrap();
+    for allocation in [AllocationTier::Fast, AllocationTier::Full] {
+        let pipeline = CodegenPipeline {
+            selector: &SelectionTier::Full,
+            allocator: &allocation,
+        };
+        let text = keel_codegen::Request::new(Target::Aarch64AppleDarwin, pipeline)
+            .text(&module)
+            .unwrap();
+        // The two invokes pass the same values in opposite orders, so at
+        // least one of them has copies to make.
+        let mut lines = text.lines().map(str::trim);
+        let mut copies = 0;
+        while let Some(label) = lines.next() {
+            let line = match label {
+                "Ledges_inst2_unwind:" => ".loc\t1 5 1",
+                "Ledges_inst4_unwind:" => ".loc\t1 8 1",
+                _ => continue,
+            };
+            assert_eq!(lines.next(), Some(line), "{text}");
+            copies += 1;
+        }
+        assert_ne!(copies, 0, "{text}");
+    }
+}
+
 /// Darwin frames hold callee-saved registers in the pairs and the order that
 /// compact unwind encodes: an odd register brings its partner, and the
 /// lower-numbered one sits at the higher address.

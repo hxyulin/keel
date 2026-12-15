@@ -93,10 +93,11 @@ impl FunctionCompiler<'_> {
     /// the function's last block. Each runs between the unwinder's jump and
     /// the landing pad, with every source where the call left it: an
     /// argument is live across the call, so it is in a callee-saved register
-    /// that the unwinder restored, in the frame, or a constant. The copies
-    /// must keep the exception in x0 and the selector in x1 for the landing
-    /// pad. Their scratch registers are x16, x17 and v18, and no parameter
-    /// is in x0 or x1: a function with a personality allocates neither.
+    /// that the unwinder restored or in the frame. The copies carry the
+    /// source line of their invoke. They must keep the exception in x0 and
+    /// the selector in x1 for the landing pad. Their scratch registers are
+    /// x16, x17 and v18, and no parameter is in x0 or x1: a function with a
+    /// personality allocates neither.
     pub(super) fn unwind_stubs(&mut self) {
         let func = self.func;
         self.next_block = None;
@@ -116,6 +117,11 @@ impl FunctionCompiler<'_> {
                 }
             }
             self.out.label(label);
+            if self.debug {
+                let prefix = self.local_prefix();
+                self.source_locs
+                    .emit(&mut self.out, &func.name, prefix, func.inst_loc(inst));
+            }
             self.block_args(&dests[1], 1);
             self.jump_edge(BranchTarget::Block(dests[1].block));
         }

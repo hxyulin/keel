@@ -81,6 +81,9 @@ fn cost(input: &AllocationInput<'_>, allocation: &Allocation, weights: &[u32]) -
                             allocation.operand_loc(index, part(f.resolve(arg)), OperandKind::Use);
                         // Selected operands include edge arguments. Replace
                         // that read estimate with the actual parallel copy.
+                        // An invoke's edge arguments are not operands, and
+                        // they read `edge_arg_loc`; no invoke gets here, as
+                        // a function with a personality is left alone.
                         count = count.saturating_sub(src.map_or(0, memory));
                         let (Some(dst), Some(src)) =
                             (allocation.param_loc(dest.block, part(param)), src)
