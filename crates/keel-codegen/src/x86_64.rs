@@ -5816,6 +5816,7 @@ impl<'a> FunctionCompiler<'a> {
                 let at = self.frame(self.stack_slot_offsets[slot.index()]);
                 self.emit(Opcode::Lea, [asm_arg(r64(d)), asm_arg(&at)]);
             }
+            RematRecipe::SymbolAddr(symbol) => self.materialize_symbol(d, symbol),
         }
     }
 

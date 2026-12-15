@@ -6,6 +6,8 @@ pub(crate) enum RematRecipe {
     Iconst(u64),
     NullPtr,
     StackAddr(keel_ir::StackSlot),
+    /// The address of a symbol that is not thread-local.
+    SymbolAddr(keel_ir::Symbol),
 }
 
 // This helper deliberately never calls Function::resolve: malformed input
@@ -91,6 +93,7 @@ pub(crate) fn remat_recipe(func: &Function, value: Value) -> Option<RematRecipe>
             Some(RematRecipe::NullPtr)
         }
         InstData::StackAddr { slot } => Some(RematRecipe::StackAddr(slot)),
+        InstData::SymbolAddr { symbol } => Some(RematRecipe::SymbolAddr(symbol)),
         _ => None,
     }
 }
@@ -231,7 +234,7 @@ impl RematerializingAllocator<'_> {
                 Some(RematRecipe::NullPtr) => {
                     self.null_pointers && input.func.debug_vars.is_empty()
                 }
-                None => false,
+                Some(RematRecipe::SymbolAddr(_)) | None => false,
             })
             .collect();
         // Preserve both sides of boundary reuse requirements.

@@ -120,14 +120,18 @@ fn zero_extended(
     if selection.covered(inst) || selection.matches.contains_key(&inst) {
         return false;
     }
-    if !matches!(
-        alloc.operand_loc(
-            alloc.edits.instruction_index(inst),
-            ValuePart::low(value),
-            OperandKind::Def
-        ),
-        Some(Loc::Reg(_) | Loc::Stack(_))
-    ) {
+    let defined = alloc.operand_loc(
+        alloc.edits.instruction_index(inst),
+        ValuePart::low(value),
+        OperandKind::Def,
+    );
+    let built = match defined {
+        Some(Loc::Reg(_) | Loc::Stack(_)) => true,
+        // AArch64 builds a constant the same way outside its definition.
+        Some(Loc::Remat(_)) => aarch64 && matches!(func.inst_data(inst), InstData::Iconst { .. }),
+        _ => false,
+    };
+    if !built {
         return false;
     }
     matches!(

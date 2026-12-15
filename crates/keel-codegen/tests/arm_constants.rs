@@ -1109,3 +1109,547 @@ int main(void) {{
         ],
     );
 }
+
+/// Loops that rebuild constants and addresses: in blocks that only some
+/// iterations run (`scan`), through the GOT (`crc`), in a nest (`grid`), and
+/// in a loop with a call (`visit`).
+const LOOP_VALUES: &str = "decl @h(i32) -> i32 cc(c)
+decl data @table
+func @scan(ptr, i64) -> i64 cc(c) {
+block0(v0: ptr, v1: i64):
+ v2 = iconst.i64 0
+ brif v1, block1(v2), block5(v2)
+block1(v3: i64):
+ v4 = iconst.i64 2
+ v5 = shl v3, v4
+ v6 = ptradd v0, v5
+ v7 = load.i32 v6
+ v8 = iconst.i32 128
+ v9 = icmp.ult v7, v8
+ brif v9, block4, block2
+block2:
+ v10 = iconst.i32 5760
+ v11 = icmp.eq v7, v10
+ brif v11, block5(v3), block3
+block3:
+ v12 = iconst.i32 8287
+ v13 = icmp.eq v7, v12
+ brif v13, block5(v3), block4
+block4:
+ v14 = iconst.i64 1
+ v15 = iadd v3, v14
+ v16 = icmp.ult v15, v1
+ brif v16, block1(v15), block5(v15)
+block5(v17: i64):
+ return v17
+}
+func @crc(ptr, i64) -> i64 cc(c) {
+block0(v0: ptr, v1: i64):
+ v2 = iconst.i64 0
+ brif v1, block1(v2, v2), block2(v2)
+block1(v3: i64, v4: i64):
+ v5 = ptradd v0, v3
+ v6 = load.i8 v5
+ v7 = uext.i64 v6
+ v8 = xor v4, v7
+ v9 = iconst.i64 255
+ v10 = and v8, v9
+ v11 = iconst.i64 2
+ v12 = shl v10, v11
+ v13 = symbol_addr @table
+ v14 = ptradd v13, v12
+ v15 = load.i32 v14
+ v16 = uext.i64 v15
+ v17 = iconst.i64 8
+ v18 = ushr v4, v17
+ v19 = xor v18, v16
+ v20 = iconst.i64 1
+ v21 = iadd v3, v20
+ v22 = icmp.ult v21, v1
+ brif v22, block1(v21, v19), block2(v19)
+block2(v23: i64):
+ return v23
+}
+func @grid(i32, i32) -> i32 cc(c) {
+block0(v0: i32, v1: i32):
+ v2 = iconst.i32 0
+ jump block1(v2, v2)
+block1(v3: i32, v4: i32):
+ v5 = iconst.i32 8191
+ v6 = xor v3, v5
+ v7 = iconst.i32 4660
+ v8 = imul v6, v7
+ jump block2(v2, v4)
+block2(v9: i32, v10: i32):
+ v11 = iadd v9, v8
+ v12 = iconst.i32 4660
+ v13 = imul v11, v12
+ v14 = xor v10, v13
+ v15 = iconst.i32 1
+ v16 = iadd v9, v15
+ v17 = icmp.ult v16, v1
+ brif v17, block2(v16, v14), block3
+block3:
+ v18 = iconst.i32 1
+ v19 = iadd v3, v18
+ v20 = icmp.ult v19, v0
+ brif v20, block1(v19, v14), block4
+block4:
+ return v14
+}
+func @visit(i32) -> i32 cc(c) {
+block0(v0: i32):
+ v1 = iconst.i32 0
+ jump block1(v0, v1)
+block1(v2: i32, v3: i32):
+ v4 = iconst.i32 4660
+ v5 = imul v3, v4
+ v6 = xor v5, v2
+ v7 = call @h(v6)
+ v8 = iconst.i32 1
+ v9 = isub v2, v8
+ brif v9, block1(v9, v7), block2
+block2:
+ return v7
+}
+";
+
+/// The instructions of `name` between label `first` and the last branch to it.
+fn loop_body<'a>(text: &'a str, name: &str, first: &str) -> Vec<&'a str> {
+    let (_, body) = text.split_once(&format!("\nL{name}_{first}:\n")).unwrap();
+    let end = body.rfind(&format!("L{name}_{first}\n")).unwrap();
+    body[..end]
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.starts_with([';', '.', 'L']))
+        .collect()
+}
+
+#[test]
+fn loops_build_constants_and_addresses_before_they_start() {
+    use keel_codegen::{CodegenGoal, Target};
+    let module = codegen::parse(LOOP_VALUES);
+    let compile = |target| {
+        let (full, size) = (SelectionTier::Full, CodegenGoal::Size);
+        use_site(&module, target, full, AllocationTier::Full, size).0
+    };
+    // Zero starts the inner counter of the nest, a block parameter.
+    let builds = |line: &&&str| {
+        line.starts_with("adrp\t") || line.starts_with("movz\t") && !line.ends_with("#0x0")
+    };
+    for target in [Target::Aarch64AppleDarwin, Target::Aarch64LinuxGnu] {
+        // ELF labels start with `.L`.
+        let text = compile(target)
+            .replace("\n.L", "\nL")
+            .replace("\t.L", "\tL");
+        for (name, header) in [("scan", "block1"), ("crc", "block1"), ("grid", "block1")] {
+            let body = loop_body(&text, name, header);
+            assert_eq!(body.iter().filter(builds).count(), 0, "{name}: {text}");
+        }
+        // An immediate stays in its instruction.
+        assert!(text.contains(", #128\n"), "{text}");
+        // The inner loop of the nest and the outer one share a register.
+        assert_eq!(text.matches("#0x1234\n").count(), 2, "{text}");
+        // A value that lives across a call takes a saved register.
+        let body = loop_body(&text, "visit", "block1");
+        assert_eq!(body.iter().filter(builds).count(), 1, "{text}");
+    }
+}
+
+/// A loop over vectors keeps its instruction count, which sets its time on the
+/// Apple M5. A constant that an edge passes on is built for that edge, and only
+/// a few that some iterations skip leave a loop.
+#[test]
+fn loops_that_keep_their_constants() {
+    use keel_codegen::{CodegenGoal, Target};
+    let module = codegen::parse(
+        "decl data @rows
+func @restore(i64) cc(c) {
+block0(v0: i64):
+ v1 = iconst.i64 16
+ jump block1(v1)
+block1(v2: i64):
+ v3 = symbol_addr @rows
+ v4 = ptradd v3, v2
+ v5 = iconst.i64 -16
+ v6 = ptradd v4, v5
+ v7 = load.i8x16 v6
+ v8 = load.i8x16 v4
+ v9 = viadd v7, v8
+ store v9, v4
+ v10 = iconst.i64 16
+ v11 = iadd v2, v10
+ v12 = icmp.ult v11, v0
+ brif v12, block1(v11), block2
+block2:
+ return
+}
+func @reset(ptr, i64) -> i32 cc(c) {
+block0(v0: ptr, v1: i64):
+ v2 = iconst.i32 0
+ jump block1(v1, v2)
+block1(v3: i64, v4: i32):
+ v5 = load.i32 v0
+ v6 = iadd v4, v5
+ store v6, v0
+ brif v5, block3(v6), block2
+block2:
+ v7 = iconst.i32 4660
+ store v4, v0
+ jump block3(v7)
+block3(v8: i32):
+ v9 = iconst.i64 1
+ v10 = isub v3, v9
+ brif v10, block1(v10, v8), block4
+block4:
+ return v8
+}
+func @masks(ptr, i32) cc(c) {
+block0(v0: ptr, v1: i32):
+ jump block1(v1)
+block1(v2: i32):
+ v3 = load.i32 v0
+ brif v3, block2, block3
+block2:
+ v4 = iconst.i32 74565
+ store v4, v0
+ v5 = iconst.i32 74566
+ store v5, v0
+ v6 = iconst.i32 74567
+ store v6, v0
+ jump block3
+block3:
+ v7 = iconst.i32 1
+ v8 = isub v2, v7
+ brif v8, block1(v8), block4
+block4:
+ return
+}
+",
+    );
+    let (full, size) = (SelectionTier::Full, CodegenGoal::Size);
+    let target = Target::Aarch64AppleDarwin;
+    let (text, _) = use_site(&module, target, full, AllocationTier::Full, size);
+    let restore = loop_body(&text, "restore", "block1");
+    assert!(restore.iter().any(|l| l.starts_with("adrp\t")), "{text}");
+    let reset = loop_body(&text, "reset", "block1");
+    assert!(reset.iter().any(|l| l.ends_with("#0x1234")), "{text}");
+    // Two values of two instructions each reach the limit.
+    let masks = loop_body(&text, "masks", "block1");
+    let built = masks.iter().filter(|l| l.starts_with("movk\t"));
+    assert_eq!(built.count(), 1, "{text}");
+}
+
+/// A loop without a free register keeps building its constants in place.
+#[test]
+fn a_loop_without_a_free_register_builds_its_constants() {
+    let module = codegen::parse(LOOP_VALUES);
+    let pools = Pools {
+        caller_saved: &[9, 10, 11, 12],
+        callee_saved: &[],
+        ..keel_codegen::aarch64::REGISTERS
+    };
+    let mut emission = keel_codegen::EmissionOptions::default();
+    emission.goal = keel_codegen::CodegenGoal::Size;
+    let pipeline = keel_codegen::CodegenPipeline {
+        selector: &SelectionTier::Full,
+        allocator: &AllocationTier::Full,
+    };
+    let target = keel_codegen::Target::Aarch64AppleDarwin;
+    let text = keel_codegen::Request::new(target, pipeline)
+        .emission(emission)
+        .pools(&pools)
+        .text(&module)
+        .unwrap();
+    let body = loop_body(&text, "crc", "block1");
+    let addresses = body.iter().filter(|line| line.starts_with("adrp\t"));
+    assert_eq!(addresses.count(), 1, "{text}");
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn loop_values_execute() {
+    let dir = keel_test_support::TempDir::new("arm-loop-values");
+    let module = codegen::parse(LOOP_VALUES);
+    let c = dir.join("test.c");
+    std::fs::write(
+        &c,
+        "#include <stdint.h>
+uint32_t table[256];
+long scan(const uint32_t *, long);
+uint64_t crc(const uint8_t *, long);
+uint32_t grid(uint32_t, uint32_t);
+uint32_t visit(uint32_t);
+uint32_t h(uint32_t x) { return x * 31 + 7; }
+int main(void) {
+  uint32_t text[12] = {1, 128, 8286, 8288, 5759, 5761, 127, 4000, 0x1680, 5, 0x205f, 6};
+  if (scan(text, 0) != 0 || scan(text, 8) != 8 || scan(text, 12) != 8) return 1;
+  if (scan(text + 9, 3) != 1 || scan(text + 11, 1) != 1) return 2;
+  for (uint32_t i = 0; i < 256; i++) table[i] = i * 2654435761u ^ i << 7;
+  uint8_t bytes[300];
+  for (int i = 0; i < 300; i++) bytes[i] = i * 37 + 11;
+  for (long n = 0; n <= 300; n += 75) {
+    uint64_t s = 0;
+    for (long i = 0; i < n; i++) s = s >> 8 ^ table[(s ^ bytes[i]) & 255];
+    if (crc(bytes, n) != s) return 3;
+  }
+  uint32_t sum = 0, seen = 0;
+  for (uint32_t y = 0; y < 7; y++)
+    for (uint32_t x = 0; x < 9; x++) sum ^= (x + (y ^ 8191) * 4660) * 4660;
+  if (grid(7, 9) != sum) return 4;
+  for (uint32_t k = 6; k; k--) seen = h(seen * 4660 ^ k);
+  return visit(6) == seen ? 0 : 5;
+}
+",
+    )
+    .unwrap();
+    execute(
+        &dir,
+        &module,
+        &c,
+        &[SelectionTier::Baseline, SelectionTier::Full],
+    );
+}
+
+/// A 128-bit multiply works in x0-x7, which the call-site allocator also gives
+/// to values.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+const WIDE_LOOP: &str = "func @wide(i64, i64) -> i64 cc(c) {
+block0(v0: i64, v1: i64):
+ v2 = iconst.i128 1
+ v3 = iconst.i64 0
+ jump block1(v1, v2, v3)
+block1(v4: i64, v5: i128, v6: i64):
+ v7 = uext.i128 v0
+ v8 = imul v5, v7
+ v9 = iconst.i64 1
+ v10 = and v4, v9
+ brif v10, block2, block3(v6)
+block2:
+ v11 = iconst.i64 74565
+ v12 = iadd v4, v11
+ v13 = xor v6, v12
+ jump block3(v13)
+block3(v14: i64):
+ v15 = isub v4, v9
+ brif v15, block1(v15, v8, v14), block4
+block4:
+ v16 = trunc.i64 v8
+ v17 = iconst.i128 64
+ v18 = ushr v8, v17
+ v19 = trunc.i64 v18
+ v20 = xor v16, v19
+ v21 = xor v20, v14
+ return v21
+}
+";
+
+/// A nest with more constants than one loop may take, as the blocks of a
+/// function that `crowded_loop` completes. v203 is also read after the loop,
+/// and nothing reads v102. Constants of two instructions that every iteration
+/// reads would leave their loop before allocation.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+const NEST: &str = "
+block1(v100: i64, v101: i64, v102: i64):
+ v200 = iconst.i64 74565
+ v201 = imul v101, v200
+ v202 = iadd v201, v100
+ v203 = iconst.i64 9029
+ v204 = xor v202, v203
+ v205 = iconst.i64 1
+ v206 = and v100, v205
+ brif v206, block2, block4(v204)
+block2:
+ v207 = iconst.i64 74567
+ v208 = xor v204, v207
+ v209 = iconst.i64 140105
+ v210 = imul v208, v209
+ v211 = iconst.i64 205643
+ v212 = xor v210, v211
+ v213 = iconst.i64 3
+ jump block3(v213, v212)
+block3(v103: i64, v104: i64):
+ v214 = iconst.i64 9031
+ v215 = imul v104, v214
+ v216 = iconst.i64 9035
+ v217 = xor v215, v216
+ v222 = iconst.i64 9037
+ v223 = imul v217, v222
+ v224 = iconst.i64 9039
+ v225 = xor v223, v224
+ v226 = iconst.i64 9043
+ v227 = imul v225, v226
+ v228 = iconst.i64 9049
+ v229 = xor v227, v228
+ v218 = iadd v229, v103
+ v219 = isub v103, v205
+ brif v219, block3(v219, v218), block4(v218)
+block4(v105: i64):
+ v220 = isub v100, v205
+ brif v220, block1(v220, v105, v105), block5
+block5:
+ v221 = iconst.i64 31
+";
+
+/// `NEST` with `live` words that live through it and 24 that live after it, so
+/// that each number of words leaves other registers free. `wide` words come in
+/// pairs, and with `entries` the loop has a second way in.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn crowded_loop(live: usize, wide: bool, entries: bool) -> String {
+    let load = |text: &mut String, value: usize, at: usize, ty: &str| {
+        *text += &format!(
+            " v{} = iconst.i64 {}\n v{} = ptradd v0, v{}\n v{value} = load.{ty} v{}\n",
+            value + 1,
+            at * 8,
+            value + 2,
+            value + 1,
+            value + 2
+        );
+    };
+    let (step, ty) = if wide { (2, "i128") } else { (1, "i64") };
+    let words = || (0..live).step_by(step).map(|at| (300 + 8 * at, at));
+    let name = format!("f{live}_{}_{}", u8::from(wide), u8::from(entries));
+    let mut text = format!("func @{name}(ptr, i64) -> i64 cc(c) {{\nblock0(v0: ptr, v1: i64):\n");
+    for (value, at) in words() {
+        load(&mut text, value, at, ty);
+    }
+    text += " v2 = iconst.i64 0\n";
+    text += if entries {
+        " v3 = iconst.i64 1\n v4 = and v1, v3
+ brif v4, block6, block1(v1, v2, v2)\nblock6:\n jump block1(v1, v2, v1)"
+    } else {
+        " jump block1(v1, v2, v2)"
+    };
+    text += NEST;
+    for at in 0..24 {
+        load(&mut text, 600 + 8 * at, 40 + at, "i64");
+    }
+    let mut sum = 105;
+    let mut add = |text: &mut String, value: usize| {
+        let at = if sum == 105 { 1000 } else { sum + 1 };
+        *text += &format!(
+            " v{at} = imul v{sum}, v221\n v{} = iadd v{at}, v{value}\n",
+            at + 1
+        );
+        sum = at + 1;
+    };
+    for at in 0..24 {
+        add(&mut text, 600 + 8 * at);
+    }
+    for (value, _) in words() {
+        if wide {
+            text += &format!(
+                " v{} = iconst.i128 64\n v{} = ushr v{value}, v{}\n v{} = trunc.i64 v{value}\n v{} = trunc.i64 v{}\n",
+                value + 3,
+                value + 4,
+                value + 3,
+                value + 5,
+                value + 6,
+                value + 4
+            );
+            add(&mut text, value + 5);
+            add(&mut text, value + 6);
+        } else {
+            add(&mut text, value);
+        }
+    }
+    add(&mut text, 203);
+    text + &format!(" return v{sum}\n}}\n")
+}
+
+/// Values that a loop keeps in registers must stay out of every register that
+/// something else uses at any point of the loop.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn loop_values_take_only_free_registers() {
+    use keel_codegen::regalloc::CallSiteAllocator;
+    use keel_codegen::{CodegenGoal, CodegenPipeline, EmissionOptions, Request, Target};
+    let mut source = WIDE_LOOP.to_string();
+    let mut checks = "if (wide(5, 5) != 0x12f71) return 1;\n".to_string();
+    let mut declarations = String::new();
+    for live in 0..34 {
+        for (wide, entries) in [(false, false), (true, false), (false, true)] {
+            if wide && live % 2 != 0 {
+                continue;
+            }
+            source += &crowded_loop(live, wide, entries);
+            let name = format!("f{live}_{}_{}", u8::from(wide), u8::from(entries));
+            declarations += &format!("uint64_t {name}(const uint64_t *, uint64_t);\n");
+            checks += &format!(
+                "for (uint64_t n = 1; n < 8; n++) if ({name}(words, n) != expected(words, n, {live})) {{ puts(\"{name}\"); return 2; }}\n"
+            );
+        }
+    }
+    let dir = keel_test_support::TempDir::new("arm-loop-registers");
+    let c = dir.join("test.c");
+    let program = format!(
+        "#include <stdint.h>
+#include <stdio.h>
+uint64_t wide(uint64_t, uint64_t);
+{declarations}
+static uint64_t expected(const uint64_t *words, uint64_t n, int live) {{
+  uint64_t s = 0;
+  for (uint64_t i = n; i; i--) {{
+    s = s * 74565 + i ^ 9029;
+    if (i & 1) {{
+      s = (s ^ 74567) * 140105 ^ 205643;
+      for (uint64_t j = 3; j; j--) s = (((s * 9031 ^ 9035) * 9037 ^ 9039) * 9043 ^ 9049) + j;
+    }}
+  }}
+  for (int i = 0; i < 24; i++) s = s * 31 + words[40 + i];
+  for (int i = 0; i < live; i++) s = s * 31 + words[i];
+  return s * 31 + 9029;
+}}
+int main(void) {{
+  static _Alignas(16) uint64_t words[64];
+  for (int i = 0; i < 64; i++) words[i] = (i + 1) * 0x9e3779b97f4a7c15;
+  {checks}
+  return 0;
+}}
+"
+    );
+    std::fs::write(&c, program).unwrap();
+    let module = codegen::parse(&source);
+    let run = |allocator: &dyn RegisterAllocator, goal: CodegenGoal| {
+        let mut emission = EmissionOptions::default();
+        emission.goal = goal;
+        let pipeline = CodegenPipeline {
+            selector: &SelectionTier::Full,
+            allocator,
+        };
+        let program = Request::new(Target::Aarch64AppleDarwin, pipeline)
+            .emission(emission)
+            .program(&module)
+            .unwrap();
+        let object = dir.join("test.o");
+        let code = keel_asm::assemble_program_for(Target::Aarch64AppleDarwin, &program).unwrap();
+        std::fs::write(&object, code).unwrap();
+        let exe = dir.join("test");
+        let mut clang = std::process::Command::new("clang");
+        let build = clang
+            .arg(&c)
+            .arg(&object)
+            .arg("-o")
+            .arg(&exe)
+            .output()
+            .unwrap();
+        assert!(
+            build.status.success(),
+            "{}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let out = std::process::Command::new(&exe).output().unwrap();
+        let name = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success(),
+            "{} {goal:?}: {} {name}",
+            allocator.name(),
+            out.status
+        );
+    };
+    // The allocators of -O2, -Os and -O3.
+    let (bounded, compact) = (AllocationTier::Bounded, AllocationTier::Compact);
+    run(&CallSiteAllocator { base: bounded }, CodegenGoal::Speed);
+    run(&CallSiteAllocator { base: compact }, CodegenGoal::Size);
+    run(&bounded, CodegenGoal::Speed);
+}

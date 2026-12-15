@@ -138,6 +138,7 @@ mod leaf_calls;
 mod linux;
 mod local_copies;
 mod loop_constants;
+mod loop_registers;
 mod lower_control;
 mod lower_memory;
 mod lower_scalar;
@@ -1455,6 +1456,33 @@ impl<'a> FunctionCompiler<'a> {
                 })
             }
         };
+        if dense
+            && !func.attrs.optnone
+            && !func.attrs.naked
+            && !func.sig.returns_twice
+            && func.debug_vars.is_empty()
+            && !has_inline_asm
+        {
+            let is_call = |data: &InstData| is_call(func, data);
+            let returns_twice = |data: &InstData| lowering::returns_twice(func, data);
+            let input = regalloc::AllocationInput {
+                func,
+                pools: &pools,
+                selection: &selection,
+                is_call: &is_call,
+                returns_twice: &returns_twice,
+            };
+            let thread_local = |symbol| {
+                (symbols.data_object(func.symbol_name(symbol))).is_some_and(|d| d.thread_local)
+            };
+            loop_registers::place(
+                &input,
+                &folded_values,
+                thread_local,
+                reusable_arguments && !linux,
+                &mut alloc,
+            );
+        }
         // The folds come first: a value folded into every use has a register
         // that no instruction names, and the frame does not save it. That
         // holds where `lower_constant!` skips the definition. A cover or a
@@ -5051,6 +5079,7 @@ impl<'a> FunctionCompiler<'a> {
                 let offset = self.stack_slot_offsets[slot.index()];
                 self.address(Loc::Reg(scratch), self.base, offset);
             }
+            RematRecipe::SymbolAddr(symbol) => self.materialize_symbol(scratch, symbol),
         }
     }
 

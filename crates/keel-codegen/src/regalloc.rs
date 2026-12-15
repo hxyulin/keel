@@ -99,8 +99,10 @@ pub use remat::RematerializingAllocator;
 pub(crate) use remat::{RematRecipe, remat_recipe};
 pub(crate) mod call_site;
 mod loop_cache;
+pub(crate) use loop_cache::opaque_sequence;
 #[cfg(feature = "experimental-regalloc")]
 mod loop_region;
+pub(crate) mod occupancy;
 mod region;
 #[cfg(feature = "experimental-regalloc")]
 mod split;

@@ -674,6 +674,24 @@ same two cases a step such as `p + 8` moves below the last use of `p` in its
 block when `p` ends there. The step then reuses the register of `p`, and the
 back edge needs no copy.
 
+After allocation, the same two cases place the remaining integer constants and
+the addresses of globals of a loop: `aarch64/loop_registers.rs` builds each on
+the edge into the loop, in a register that holds nothing anywhere in the loop.
+The values that only some iterations read cost at most four instructions at each
+entry to a loop. The pass evicts nothing and adds no register to the prologue.
+A value stays in the loop when no register is free, when an instruction takes it
+as an immediate, when an edge passes it to a block parameter, and when the
+address is thread-local. A loop stays as it is when it has a call, an atomic or
+an intrinsic, or more than one entry edge. In a loop with 128-bit arithmetic,
+which works in `x0`-`x7`, the pass does not use those registers.
+
+A loop that loads or stores a vector also stays as it is. On the Apple M5 the
+time of `a[i] += a[i - 16]` over 16-byte elements depends on the length of the
+loop and not on where the address is computed. It takes about 1.1 cycles per
+iteration in 9 or 10 instructions and 1.4 to 1.7 in 8, also when the two
+accesses are to different arrays. Moving two instructions out of the 10 makes
+the loop slower. Scalar loops of 7 to 15 instructions showed no such step.
+
 In the same two cases a one-instruction integer constant gets no register when
 every use copies it to a call argument, a return value or a block parameter,
 and building it at each destination takes no more instructions than the copies

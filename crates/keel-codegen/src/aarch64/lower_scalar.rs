@@ -70,7 +70,7 @@ impl FunctionCompiler<'_> {
         self.materialize(d, bits, !fits_w(ty));
     }
 
-    fn materialize_symbol(&mut self, d: u8, symbol: keel_ir::Symbol) {
+    pub(super) fn materialize_symbol(&mut self, d: u8, symbol: keel_ir::Symbol) {
         let name = self.func.symbol_name(symbol);
         let thread_local = self
             .symbols

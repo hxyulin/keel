@@ -1,7 +1,7 @@
 //! Keep spilled invariants in free caller-saved registers across loop backedges.
 use super::{
     Allocation, AllocationInput, Constraint, ControlFlowGraph, Interval, Loc, OperandKind,
-    ValuePart,
+    ValuePart, occupancy::block_bounds,
 };
 use keel_ir::{
     Block, EntityRef, Inst, InstData, Type, Value, ValueDef, dominators::DominatorTree,
@@ -49,13 +49,7 @@ pub(super) fn repair(
     }
     // Try the hottest loops first and bound the number of interval scans.
     candidates.sort_by_key(|(natural, _, _)| std::cmp::Reverse(weights[natural.header.index()]));
-    let mut bounds = vec![(0, 0); f.num_blocks()];
-    let mut slot = 0;
-    for &block in &alloc.order {
-        let from = 2 * slot + 1;
-        slot += 1 + f.block_insts(block).len() as u32;
-        bounds[block.index()] = (from, 2 * slot - 1);
-    }
+    let bounds = block_bounds(f, &alloc.order);
     let caller_mask = input
         .pools
         .caller_saved
@@ -111,15 +105,7 @@ pub(super) fn repair(
                 continue;
             };
             let bit = register_bit(register);
-            if free & bit != 0
-                && loop_ranges.iter().any(|&(start, end)| {
-                    let first = interval.ranges.partition_point(|&(_, to)| to < start);
-                    interval
-                        .ranges
-                        .get(first)
-                        .is_some_and(|&(from, _)| from <= end)
-                })
-            {
+            if free & bit != 0 && interval.touches(&loop_ranges) {
                 free &= !bit;
                 if free == 0 {
                     break;
@@ -191,7 +177,7 @@ fn collect_reads(
     true
 }
 
-pub(super) fn opaque_sequence(input: &AllocationInput<'_>, inst: Inst) -> bool {
+pub(crate) fn opaque_sequence(input: &AllocationInput<'_>, inst: Inst) -> bool {
     let data = input.func.inst_data(inst);
     (input.is_call)(data)
         || matches!(

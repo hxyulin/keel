@@ -118,7 +118,7 @@ macro_rules! lower_constant {
     }) => {{
         use keel_ir::InstData::*;
         match *$compiler.func.inst_data($inst) {
-            StackAddr { .. } | Iconst { .. } | Convert { .. }
+            StackAddr { .. } | SymbolAddr { .. } | Iconst { .. } | Convert { .. }
                 if $result.is_some_and(|r| {
                     $compiler.folded_values.contains(&r)
                         || matches!($compiler.defined(r), Some(crate::regalloc::Loc::Remat(_)))
