@@ -73,10 +73,13 @@ pub(crate) fn exact_int_splat(func: &Function, value: Value, ty: VectorType) -> 
     (lane == ty.lane_type() && fresh_result(func, constant, lane) == Some(arg)).then_some(imm)
 }
 
-/// Whether a materialized narrow value has zero bits above its IR width.
-/// This is a definition invariant, not a property of narrow types: arguments,
-/// block parameters (even with clean incoming edges), calls, truncations and
-/// narrow arithmetic do not qualify. Resolve aliases before inspecting the definition.
+/// Whether a materialized narrow value has zero bits from its IR width up to
+/// bit 31, and the whole register if it is no argument: see
+/// [`same_bits_extended`] for a 64-bit use.
+/// This is a definition invariant, not a property of narrow types: block
+/// parameters (even with clean incoming edges), calls, truncations and narrow
+/// arithmetic do not qualify, and arguments only as [`extended_argument`] says.
+/// Resolve aliases before inspecting the definition.
 ///
 /// Plain i8/i16 loads write a zero-extended full GPR on both targets. AArch64
 /// comparisons, i32 loads and i32 arithmetic other than division write the
@@ -91,11 +94,59 @@ pub(crate) fn zero_extended_narrow(
     selection: &crate::select::Selection,
     alloc: &crate::regalloc::Allocation,
     value: Value,
-    aarch64: bool,
+    target: NarrowTarget,
 ) -> bool {
     // Producers examined through bitwise operations.
     const DEPTH: u32 = 3;
-    zero_extended(func, selection, alloc, value, aarch64, DEPTH)
+    zero_extended(func, selection, alloc, value, target, DEPTH)
+}
+
+/// Whether the register of the narrow `value` already holds its zero extension
+/// to `to`. A caller extends an argument to 32 bits only, and leaves the upper
+/// half of the register undefined.
+pub(crate) fn same_bits_extended(
+    func: &Function,
+    selection: &crate::select::Selection,
+    alloc: &crate::regalloc::Allocation,
+    value: Value,
+    to: Type,
+    target: NarrowTarget,
+) -> bool {
+    zero_extended_narrow(func, selection, alloc, value, target)
+        && (to != Type::I64 || !matches!(func.value_def(func.resolve(value)), ValueDef::Param(..)))
+}
+
+/// What a target guarantees about the bits above a narrow value.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NarrowTarget {
+    X86,
+    Aarch64Linux,
+    /// Apple's ABI makes the caller extend narrow arguments to 32 bits.
+    Aarch64Darwin,
+}
+
+/// Whether the caller zero-extended the argument `value`. Only a `uext`
+/// parameter of the C convention that arrives in an x register counts; the
+/// registers are taken to run out as early as they can. Every call that
+/// reaches such a function declares the same extension: the verifier compares
+/// signatures within a module, and the ABI binds the callers outside it.
+fn extended_argument(func: &Function, value: Value) -> bool {
+    use keel_ir::{ArgExt, CallConv, Purpose};
+    let ValueDef::Param(block, index) = func.value_def(value) else {
+        return false;
+    };
+    let index = index as usize;
+    func.sig.cc == CallConv::C
+        && func.entry_block() == Some(block)
+        && index < 8
+        && func
+            .sig
+            .params
+            .get(index)
+            .is_some_and(|p| p.ext == ArgExt::Uext)
+        && func.sig.params[..index]
+            .iter()
+            .all(|p| p.ty != Type::I128 && !matches!(p.purpose, Purpose::ByVal(_)))
 }
 
 fn zero_extended(
@@ -103,16 +154,20 @@ fn zero_extended(
     selection: &crate::select::Selection,
     alloc: &crate::regalloc::Allocation,
     value: Value,
-    aarch64: bool,
+    target: NarrowTarget,
     depth: u32,
 ) -> bool {
     use crate::regalloc::{Loc, OperandKind, ValuePart};
     use keel_ir::BinaryOp;
     let value = func.resolve(value);
     let ty = func.value_type(value);
+    let aarch64 = target != NarrowTarget::X86;
     let word = aarch64 && ty == Type::I32;
     if !word && !matches!(ty, Type::I8 | Type::I16) {
         return false;
+    }
+    if target == NarrowTarget::Aarch64Darwin && extended_argument(func, value) {
+        return true;
     }
     let ValueDef::Result(inst, 0) = func.value_def(value) else {
         return false;
@@ -133,6 +188,10 @@ fn zero_extended(
     };
     if !built {
         return false;
+    }
+    // A chain of compares that nothing fused with ends in CSET.
+    if selection.owner(inst) == Some(crate::cover::Cover::Aarch64CompareChain) {
+        return true;
     }
     matches!(
         func.inst_data(inst),
@@ -176,7 +235,7 @@ fn zero_extended(
                             };
                             keel_asm_ir::aarch64::logical_immediate(k, 32).is_some()
                         }
-                        None => zero_extended(func, selection, alloc, v, aarch64, depth - 1),
+                        None => zero_extended(func, selection, alloc, v, target, depth - 1),
                     };
                     if op == BinaryOp::And {
                         extended(args[0]) || extended(args[1])

@@ -744,6 +744,7 @@ pub(super) fn allocate(
             input: &input,
             param_locs,
             call_layouts,
+            target: narrow_target(copies.linux),
         };
         local.remove(&mut alloc);
     }

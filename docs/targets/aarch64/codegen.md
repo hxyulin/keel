@@ -33,7 +33,9 @@ result's register, or into x16 and a store if the result is spilled. A result
 may share a register with an operand that dies at the same instruction, so a
 lowering must read every operand before it writes the destination. Values
 narrower than 64 bits have unspecified upper bits; comparisons, division,
-right shifts and extensions extend their operands first.
+right shifts and extensions extend their operands first. The exception is a
+`uext` argument of a C function that arrives in a register on Darwin, which the
+caller already extended to 32 bits. Bits 32 to 63 stay unspecified.
 
 Darwin passes unnamed scalar arguments on the stack. An `i128` argument
 occupies 16 bytes at a 16-byte boundary. The caller and `va_arg` both round

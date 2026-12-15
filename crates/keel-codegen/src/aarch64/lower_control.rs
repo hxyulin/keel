@@ -327,7 +327,9 @@ impl FunctionCompiler<'_> {
                         self.emit_move(Loc::Reg(1), hi);
                     }
                     let ret = &func.sig.returns[0];
-                    self.extend_in_place(0, ret.ty, ret.ext);
+                    if ret.ext != ArgExt::Uext || !self.zero_extended_narrow(value) {
+                        self.extend_in_place(0, ret.ty, ret.ext);
+                    }
                 }
                 self.return_epilogue();
             }

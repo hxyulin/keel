@@ -131,6 +131,7 @@ pub(super) struct LocalCopies<'a> {
     pub input: &'a AllocationInput<'a>,
     pub param_locs: &'a [ArgLoc],
     pub call_layouts: &'a HashMap<Inst, abi::CallLayout>,
+    pub target: crate::fold::NarrowTarget,
 }
 
 impl LocalCopies<'_> {
@@ -251,8 +252,7 @@ impl LocalCopies<'_> {
             if Some(block) == func.entry_block() {
                 for (&param, loc) in func.block_params(block).iter().zip(self.param_locs) {
                     if let ArgLoc::Value(Slot::Reg(Loc::Reg(r))) = *loc {
-                        let span = spans[param.index()];
-                        self.place(alloc, &mut registers, span, insts, param, Some(r));
+                        self.place(alloc, &mut registers, &spans, insts, param, Some(r));
                     }
                 }
             }
@@ -261,8 +261,7 @@ impl LocalCopies<'_> {
                     && !selection.covered(inst)
                 {
                     let register = plain_call(func.inst_data(inst)).then_some(0);
-                    let span = spans[result.index()];
-                    self.place(alloc, &mut registers, span, insts, result, register);
+                    self.place(alloc, &mut registers, &spans, insts, result, register);
                 }
             }
         }
@@ -284,11 +283,12 @@ impl LocalCopies<'_> {
         &self,
         alloc: &mut Allocation,
         registers: &mut Registers,
-        span: Span,
+        spans: &[Span],
         insts: &[Inst],
         value: Value,
         incoming: Option<u8>,
     ) {
+        let span = spans[value.index()];
         let Some(Loc::Reg(from)) = alloc.loc(value) else {
             return;
         };
@@ -317,8 +317,26 @@ impl LocalCopies<'_> {
         let source = definition
             .and_then(|inst| self.same_bits(alloc, inst))
             .filter(|&r| registers.unchanged(r, span) && allowed(r));
+        // An extension of a value that is already extended only passes it on,
+        // to where the last use of its result copies that.
+        let passed = || {
+            let InstData::Convert {
+                op: ConvertOp::Uext,
+                ..
+            } = self.input.func.inst_data(last)
+            else {
+                return None;
+            };
+            self.same_bits(alloc, last)?;
+            let result = self.input.func.first_result(last);
+            let next = spans[result.index()];
+            (next.block == span.block && next.last > next.def)
+                .then(|| self.outgoing(alloc, instruction(insts, next.last)?, result))
+                .flatten()
+                .filter(|&r| registers.free(r, next))
+        };
         let target = source.or_else(|| {
-            [incoming, self.outgoing(alloc, last, value)]
+            [incoming, passed(), self.outgoing(alloc, last, value)]
                 .into_iter()
                 .flatten()
                 .find(|&r| r == from || (registers.free(r, span) && allowed(r)))
@@ -386,7 +404,10 @@ impl LocalCopies<'_> {
             ConvertOp::Trunc | ConvertOp::PtrToInt | ConvertOp::IntToPtr => {
                 func.value_type(arg) != Type::I128
             }
-            ConvertOp::Uext => crate::fold::zero_extended_narrow(func, selection, alloc, arg, true),
+            ConvertOp::Uext => {
+                let to = func.value_type(func.first_result(inst));
+                crate::fold::same_bits_extended(func, selection, alloc, arg, to, self.target)
+            }
             _ => false,
         };
         match alloc.loc(arg) {

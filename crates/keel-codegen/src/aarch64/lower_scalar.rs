@@ -269,7 +269,10 @@ impl FunctionCompiler<'_> {
             },
             // Writing a w register clears the upper 32 bits.
             ConvertOp::Uext if self.zero_extended_narrow(arg) => {
-                if d != a {
+                let target = narrow_target(self.linux);
+                let (selection, alloc) = (&self.selection, &self.alloc);
+                if d != a || !fold::same_bits_extended(self.func, selection, alloc, arg, ty, target)
+                {
                     self.move_gp(d, a, false);
                 }
             }

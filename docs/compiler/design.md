@@ -490,11 +490,12 @@ Apple arm64's C convention, as implemented:
 - `i8`/`i16` parameters and results may be marked `sext` or `uext`
   (`decl @f(i8 sext) -> i16 uext`): C widens `char` and `short` to 32 bits
   by their signedness, the caller for arguments and the callee for results.
-  Keel code never relies on it (narrow values have unspecified upper bits),
-  but C does, so external functions and indirect calls need the attribute on
-  narrow parameters, and every defined function on a narrow result, since it
-  is exported. On the stack, narrow arguments take their own size and need
-  no extension.
+  C relies on it, and so does AArch64 Darwin code from Keel, which reads a
+  `uext` register argument without extending it again. External functions and
+  indirect calls therefore need the attribute on narrow parameters, and every
+  defined function on a narrow result, since it is exported. Other narrow
+  values have unspecified upper bits. On the stack, narrow arguments take
+  their own size and need no extension.
 - An `i128` takes the next two x registers, low half first, with no
   rounding to an even register (AAPCS64 rounds; Apple does not). If only x7
   is left it goes to the stack, 16 bytes at 16-byte alignment, and closes

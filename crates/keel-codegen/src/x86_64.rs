@@ -5684,7 +5684,8 @@ impl<'a> FunctionCompiler<'a> {
     }
 
     fn zero_extended_narrow(&self, value: Value) -> bool {
-        crate::fold::zero_extended_narrow(self.func, &self.selection, &self.alloc, value, false)
+        let target = crate::fold::NarrowTarget::X86;
+        crate::fold::zero_extended_narrow(self.func, &self.selection, &self.alloc, value, target)
     }
 
     /// An i32 whose producer wrote its full register with a 32-bit ALU

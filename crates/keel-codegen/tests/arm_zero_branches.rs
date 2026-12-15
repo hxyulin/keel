@@ -716,3 +716,176 @@ fn flags_with_other_readers_and_register_compares_stay_flags() {
         assert!(text.contains("\tcset\t"), "{text}");
     }
 }
+
+#[test]
+fn arguments_that_the_caller_extended_are_not_extended_again() {
+    use keel_codegen::Target;
+    let source = |params: &str, names: &str, value: &str, cc: &str| {
+        format!(
+            "func @f({params}) -> i64 {cc} {{\nblock0({names}):\n v20=iconst.i8 200\n v21=icmp.ult {value},v20\n brif v21,block1,block2\nblock1:\n v22=iconst.i64 37\n return v22\nblock2:\n v23=iconst.i64 91\n return v23\n}}\n"
+        )
+    };
+    let nine = "i64,i64,i64,i64,i64,i64,i64,i64,i8 uext";
+    let names = "v0:i64,v1:i64,v2:i64,v3:i64,v4:i64,v5:i64,v6:i64,v7:i64,v8:i8";
+    for (params, names, value, cc, target, extended) in [
+        (
+            "i8 uext",
+            "v0:i8",
+            "v0",
+            "",
+            Target::Aarch64AppleDarwin,
+            true,
+        ),
+        (
+            "f64,i8 uext",
+            "v0:f64,v1:i8",
+            "v1",
+            "",
+            Target::Aarch64AppleDarwin,
+            true,
+        ),
+        // The caller widened by sign, or not at all.
+        (
+            "i8 sext",
+            "v0:i8",
+            "v0",
+            "",
+            Target::Aarch64AppleDarwin,
+            false,
+        ),
+        ("i8", "v0:i8", "v0", "", Target::Aarch64AppleDarwin, false),
+        (
+            "i8",
+            "v0:i8",
+            "v0",
+            "cc(fast) local",
+            Target::Aarch64AppleDarwin,
+            false,
+        ),
+        // The argument may arrive on the stack.
+        (
+            "i128,i8 uext",
+            "v0:i128,v1:i8",
+            "v1",
+            "",
+            Target::Aarch64AppleDarwin,
+            false,
+        ),
+        (nine, names, "v8", "", Target::Aarch64AppleDarwin, false),
+        // AAPCS64 leaves the extension to the callee.
+        ("i8 uext", "v0:i8", "v0", "", Target::Aarch64LinuxGnu, false),
+    ] {
+        let module = keel_ir::parse(&source(params, names, value, cc)).unwrap();
+        keel_ir::verify_module(&module).unwrap();
+        let text = keel_codegen::compile(&module, target).unwrap();
+        assert_eq!(
+            !text.contains("\tuxtb\t"),
+            extended,
+            "{params} {target:?}: {text}"
+        );
+    }
+}
+
+/// Apple's ABI makes a caller extend a narrow argument to 32 bits only, so a
+/// 64-bit use still has to clear the upper half of the register.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn arguments_keep_no_bits_above_the_extension_of_the_caller() {
+    use keel_codegen::{CodegenGoal, CodegenPipeline, EmissionOptions, Request, Target};
+    let mut source = String::new();
+    let (mut declarations, mut checks) = (String::new(), String::new());
+    for bits in [8u32, 16] {
+        source += &format!(
+            "func @widen{bits}(i{bits} uext) -> i64 cc(c) {{
+block0(v0: i{bits}):
+ v1 = uext.i64 v0
+ return v1
+}}
+func @add{bits}(i64, i{bits} uext) -> i64 cc(c) {{
+block0(v0: i64, v1: i{bits}):
+ v2 = uext.i64 v1
+ v3 = iadd v0, v2
+ return v3
+}}
+func @load{bits}(ptr, i{bits} uext) -> i8 uext cc(c) {{
+block0(v0: ptr, v1: i{bits}):
+ v2 = uext.i64 v1
+ v3 = ptradd v0, v2
+ v4 = load.i8 v3
+ return v4
+}}
+func @twice{bits}(i{bits} uext) -> i64 cc(c) {{
+block0(v0: i{bits}):
+ v1 = uext.i64 v0
+ v2 = uext.i64 v0
+ v3 = call @add{bits}(v1, v0)
+ v4 = imul v3, v2
+ return v4
+}}
+"
+        );
+        declarations += &format!(
+            "uint64_t widen{bits}(uint64_t), add{bits}(uint64_t, uint64_t), twice{bits}(uint64_t);
+uint8_t load{bits}(const uint8_t *, uint64_t);\n"
+        );
+        checks += &format!(
+            "    if (widen{bits}(dirty) != x || add{bits}(high, dirty) != high + x) return {bits};
+    if (load{bits}(bytes, dirty) != bytes[x] || twice{bits}(dirty) != 2 * x * x) return {bits} + 1;\n"
+        );
+    }
+    let program = format!(
+        "#include <stdint.h>
+{declarations}int main(void) {{
+  static uint8_t bytes[256];
+  for (int i = 0; i < 256; i++) bytes[i] = i * 7 + 3;
+  for (uint64_t x = 0; x < 256; x += 5) {{
+    uint64_t high = 0x9e3779b900000000 * (x + 1), dirty = high | x;
+{checks}  }}
+  return 0;
+}}
+"
+    );
+    let dir = keel_test_support::TempDir::new("dirty-narrow-arguments");
+    let (c, object, exe) = (dir.join("test.c"), dir.join("test.o"), dir.join("test"));
+    std::fs::write(&c, program).unwrap();
+    let module = codegen::parse(&source);
+    let bounded = keel_codegen::regalloc::CallSiteAllocator {
+        base: AllocationTier::Bounded,
+    };
+    let compact = keel_codegen::regalloc::CallSiteAllocator {
+        base: AllocationTier::Compact,
+    };
+    for selector in [SelectionTier::Baseline, SelectionTier::Full] {
+        for (allocator, goal) in [
+            (
+                &AllocationTier::Fast as &dyn keel_codegen::regalloc::RegisterAllocator,
+                CodegenGoal::Speed,
+            ),
+            (&AllocationTier::Bounded, CodegenGoal::Speed),
+            (&bounded, CodegenGoal::Speed),
+            (&compact, CodegenGoal::Size),
+        ] {
+            let mut emission = EmissionOptions::default();
+            emission.goal = goal;
+            let pipeline = CodegenPipeline {
+                selector: &selector,
+                allocator,
+            };
+            let request = Request::new(Target::Aarch64AppleDarwin, pipeline).emission(emission);
+            let program = request.program(&module).unwrap();
+            let code =
+                keel_asm::assemble_program_for(Target::Aarch64AppleDarwin, &program).unwrap();
+            std::fs::write(&object, code).unwrap();
+            let mut clang = std::process::Command::new("clang");
+            let build = clang.arg(&c).arg(&object).arg("-o").arg(&exe).status();
+            assert!(build.unwrap().success());
+            let run = std::process::Command::new(&exe).status().unwrap();
+            let text = request.text(&module).unwrap();
+            assert!(
+                run.success(),
+                "{selector:?} {} {goal:?}: {run}\n{text}",
+                allocator.name()
+            );
+        }
+    }
+}

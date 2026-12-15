@@ -2360,6 +2360,7 @@ impl<'a> FunctionCompiler<'a> {
                     // Only an extension needs a register's argument again.
                     if let (Some(param), Loc::Reg(r)) = (params.get(i), dst)
                         && param.ext != ArgExt::None
+                        && (param.ext != ArgExt::Uext || !self.zero_extended_narrow(arg))
                     {
                         extend.push((r, param.ty, param.ext));
                     }
@@ -4863,7 +4864,8 @@ impl<'a> FunctionCompiler<'a> {
     }
 
     fn zero_extended_narrow(&self, value: Value) -> bool {
-        crate::fold::zero_extended_narrow(self.func, &self.selection, &self.alloc, value, true)
+        let target = narrow_target(self.linux);
+        crate::fold::zero_extended_narrow(self.func, &self.selection, &self.alloc, value, target)
     }
 
     /// [`Self::extend`] for `value` in `w<src>`, unless it is extended already.
@@ -5944,6 +5946,14 @@ fn extended_constant(ty: Type, k: i64, signed: bool) -> i64 {
         (Type::I16, false) => i64::from(k as u16),
         (Type::I16, true) => i64::from(k as i16),
         _ => k,
+    }
+}
+
+fn narrow_target(linux: bool) -> crate::fold::NarrowTarget {
+    if linux {
+        crate::fold::NarrowTarget::Aarch64Linux
+    } else {
+        crate::fold::NarrowTarget::Aarch64Darwin
     }
 }
 
