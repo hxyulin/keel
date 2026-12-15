@@ -309,7 +309,8 @@ fn strip_local_symbols_leaves_exports_and_imports() {
          adrp x10,section$start$__DATA$__data@PAGE\n\
          ldp x29,x30,[sp],#16\nret\n_static:\nret\n\
          .globl _exported\n_exported:\nret\n\
-         .data\n_local_data:\n.quad _hidden_pointer\n\
+         .globl _exported_data\n.comm _exported_common,8,3\n\
+         .data\n_local_data:\n.quad _hidden_pointer\n_exported_data:\n.quad 1\n\
          .section __DWARF,__debug_str,regular,debug\n.asciz \"main\"\n.subsections_via_symbols\n",
     );
     let mut hidden = object(
@@ -361,9 +362,16 @@ fn strip_local_symbols_leaves_exports_and_imports() {
     let names: Vec<&str> = symbols.iter().map(|(name, ..)| name.as_str()).collect();
     assert_eq!(
         names,
-        ["__mh_execute_header", "_exported", "_main", "_puts"]
+        [
+            "__mh_execute_header",
+            "_exported",
+            "_exported_common",
+            "_exported_data",
+            "_main",
+            "_puts"
+        ]
     );
-    assert_eq!(counts, [0, 3, 1]);
+    assert_eq!(counts, [0, 5, 1]);
     assert_eq!(exports(&stripped), exports(&kept));
     // LC_FUNCTION_STARTS and the code.
     assert_eq!(linkedit_table(&stripped, 0x26), linkedit_table(&kept, 0x26));
@@ -391,6 +399,11 @@ fn strip_local_symbols_leaves_exports_and_imports() {
         let found = symbols.iter().find(|(n, k, _)| n == name && *k == kind);
         assert_ne!(found.unwrap_or_else(|| panic!("{name}")).2, 0, "{name}");
         assert!(!symbols.iter().any(|(n, k, _)| n == name && k & 0xe0 == 0));
+    }
+    // An exported variable is in the table, so it stays N_GSYM.
+    for name in ["_exported_data", "_exported_common"] {
+        assert!(symbols.iter().any(|(n, k, _)| n == name && *k == 0x20));
+        assert!(!symbols.iter().any(|(n, k, _)| n == name && *k == 0x26));
     }
     let (symbols, _) = symbol_table(&link(false, true));
     for name in ["_hidden_pointer", "_hidden_data"] {

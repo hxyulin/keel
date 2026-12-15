@@ -2752,6 +2752,51 @@ mod tests {
         );
     }
 
+    /// A debug map lists every symbol, so the helper thread that lists
+    /// them without one stands aside: the image built with helper threads
+    /// is the serial image, records included.
+    #[test]
+    fn parallel_tables_keep_the_debug_map() {
+        let debug = ".section __DWARF,__debug_str,regular,debug\n.asciz \"unit\"\n";
+        let objects =
+            RELOCATION_SOURCES.map(|s| keel_asm::assemble_object(&format!("{s}{debug}")).unwrap());
+        let inputs = [
+            Input {
+                name: "main.o",
+                bytes: &objects[0],
+            },
+            Input {
+                name: "helper.o",
+                bytes: &objects[1],
+            },
+        ];
+        let link = |workers| {
+            crate::parallel::FORCED_WORKERS.with(|limit| {
+                let saved = limit.replace(Some(workers));
+                let linked = crate::link(
+                    &inputs,
+                    Options {
+                        dylibs: vec![Dylib {
+                            install_name: "/usr/lib/libSystem.B.dylib".into(),
+                            exports: ["_puts"].into_iter().collect(),
+                            weak_exports: Default::default(),
+                        }],
+                        debug_directory: Some("/debug".into()),
+                        ..Default::default()
+                    },
+                );
+                limit.set(saved);
+                linked.unwrap().bytes
+            })
+        };
+        let serial = link(1);
+        // The map names each object file, which nothing else in the image does.
+        for name in [&b"main.o"[..], b"helper.o"] {
+            assert!(serial.windows(name.len()).any(|w| w == name));
+        }
+        assert!(link(8) == serial, "helper threads changed the debug map");
+    }
+
     fn relocation_fixture(workers: usize, invalid: bool) -> Result<Linker<'static>> {
         let sources = if invalid {
             [

@@ -685,6 +685,91 @@ fn named_constants_keep_their_addresses() {
     }
 }
 
+/// The offsets of symbol `name`'s entry in the symbol table of `object`
+/// and of its name in the string table.
+fn symbol_entry(object: &[u8], name: &str) -> (usize, usize) {
+    let u32le = |at: usize| u32::from_le_bytes(object[at..at + 4].try_into().unwrap()) as usize;
+    let mut at = 32;
+    while u32le(at) != 2 {
+        at += u32le(at + 4);
+    }
+    let (symbols, count, strings) = (u32le(at + 8), u32le(at + 12), u32le(at + 16));
+    (0..count)
+        .map(|i| (symbols + 16 * i, strings + u32le(symbols + 16 * i)))
+        .find(|&(_, at)| object[at..].starts_with(format!("{name}\0").as_bytes()))
+        .unwrap_or_else(|| panic!("{name} missing"))
+}
+
+/// Two names that resemble a linker-private label and are not one keep
+/// their constants apart: an assembler-local `L` label that the assembler
+/// was asked to keep, and a private extern after a relocatable link, which
+/// clears `N_EXT` and leaves `N_PEXT`. The assembler writes neither, so the
+/// objects are edited.
+#[test]
+fn names_that_resemble_private_labels_keep_their_addresses() {
+    let first = format!(
+        ".subsections_via_symbols\n{}{}.section __TEXT,__const\n.p2align 3\n\
+         l_upper:\n{WORDS}\
+         .private_extern l_relinked\nl_relinked:\n{WORDS}\
+         l_anonymous:\n{WORDS}",
+        main_calling(&[]),
+        table("_table1", &["l_upper", "l_relinked", "l_anonymous"])
+    );
+    let second = format!(
+        ".subsections_via_symbols\n{}.section __TEXT,__const\n.p2align 3\nl_anonymous:\n{WORDS}",
+        table("_table2", &["l_anonymous"])
+    );
+    let mut first = keel_asm::assemble_object(&first).unwrap();
+    let (_, name) = symbol_entry(&first, "l_upper");
+    first[name] = b'L';
+    let (entry, _) = symbol_entry(&first, "l_relinked");
+    assert_eq!(first[entry + 4], 0x1f);
+    first[entry + 4] = 0x1e;
+    let second = keel_asm::assemble_object(&second).unwrap();
+    for dead_strip in [false, true] {
+        let inputs = [&first, &second].map(|bytes| Input {
+            name: "names.o",
+            bytes,
+        });
+        let exe = keel_link::link(&inputs, options(true, dead_strip)).unwrap();
+        let mut addresses = pointers::<3>(&exe, "_table1").to_vec();
+        assert_eq!(pointers::<1>(&exe, "_table2"), [addresses[2]]);
+        addresses.dedup();
+        assert_eq!(addresses.len(), 3, "{addresses:x?}");
+        assert_eq!(section_in(&exe, "__TEXT", "__const").len(), 3 * 16);
+    }
+}
+
+/// An object without `MH_SUBSECTIONS_VIA_SYMBOLS` is one atom per section,
+/// and code may reach a constant from its neighbour. Its constants stay
+/// apart, where the same sources with the flag share one copy.
+#[test]
+fn constants_of_objects_without_subsections_stay_apart() {
+    let unit = |n: u32, flag: &str| {
+        let source = format!(
+            "{flag}{}{}.section __TEXT,__const\n.p2align 3\nl_words:\n{WORDS}",
+            if n == 1 {
+                main_calling(&[])
+            } else {
+                String::new()
+            },
+            table(&format!("_table{n}"), &["l_words"])
+        );
+        keel_asm::assemble_object(&source).unwrap()
+    };
+    for (flag, copies) in [("", 2), (".subsections_via_symbols\n", 1)] {
+        let objects = [unit(1, flag), unit(2, flag)];
+        let inputs = objects.each_ref().map(|bytes| Input {
+            name: "unsplit.o",
+            bytes,
+        });
+        let exe = keel_link::link(&inputs, options(true, false)).unwrap();
+        assert_eq!(section_in(&exe, "__TEXT", "__const").len(), copies * 16);
+        let same = pointers::<1>(&exe, "_table1") == pointers::<1>(&exe, "_table2");
+        assert_eq!(same, copies == 1);
+    }
+}
+
 /// A label after the last constant of a section starts an empty atom. Two
 /// of them have nothing to compare, and each keeps its own address: a
 /// program walks a table up to such a label.
