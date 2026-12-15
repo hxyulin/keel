@@ -1,7 +1,5 @@
 verifier errors:
-  @f inst0 `v1 = invoke @may_throw(v0), block1(v0), block2`: invoke destinations take no arguments
   @f inst0 `v1 = invoke @may_throw(v0), block1(v0), block2`: invoke in a function without a personality
-  @f inst1 `v3 = invoke @may_throw(v2), block3, block1(v2)`: invoke destinations take no arguments
   @f inst1 `v3 = invoke @may_throw(v2), block3, block1(v2)`: unwind destination block1 does not start with landingpad
   @f inst1 `v3 = invoke @may_throw(v2), block3, block1(v2)`: invoke in a function without a personality
   @f inst2 `v4, v5 = landingpad cleanup, catch null`: landingpad in a function without a personality
@@ -13,3 +11,9 @@ verifier errors:
   @f inst5 `v7, v8 = landingpad catch @_ZTIi`: landingpad must be the first instruction of its block
   @f inst5 `v7, v8 = landingpad catch @_ZTIi`: block1 branches to a landing pad other than by unwinding
   @g: personality @undeclared is not a declared function
+  @h inst0 `v2 = invoke @may_throw(v0), block1(v2), block2(v2)`: invoke passes its result v2 on the unwind edge, where it is not defined
+  @h inst1 `v4 = invoke @may_throw(v4), block3(v4), block2(v0)`: invoke takes its own result v4 as a call argument
+  @h inst4 `v9 = invoke @may_throw(v8), block4, block2`: block2 takes 1 argument(s), got 0
+  @h inst5 `v10 = invoke @may_throw(v0), block5(v1), block2(v1)`: argument for block5 parameter v11 must be i32, got i64
+  @h inst5 `v10 = invoke @may_throw(v0), block5(v1), block2(v1)`: argument for block2 parameter v5 must be i32, got i64
+  @h inst9 `v15 = iadd v12, v14`: use of v12 is not dominated by its definition

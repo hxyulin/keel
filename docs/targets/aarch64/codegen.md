@@ -585,6 +585,14 @@ sites per function share the original table and case landing pads.
 In a small word-comparison loop, a copy-free conditional backedge branches
 directly to the header when neither successor falls through.
 
+An `invoke` copies the arguments of its normal edge after the call and the
+move of its results. An unwind edge with arguments gets a label after the
+function's last block, `<function>_inst<n>_unwind`, followed by its copies and
+a branch to the landing pad. The call-site table names that label. The unwinder
+enters there with the exception in x0 and the selector in x1, and with every
+callee-saved register as the call left it. Every argument of either edge is
+live across the call, so it is in such a register, in the frame or a constant.
+
 Conditional branches reach ±1 MiB. A function whose code may be bigger
 (interpreter loops get there: QuickJS's is about 4 MB from keel) has each one
 rewritten as the opposite branch over a `b`, which reaches ±128 MiB. Only

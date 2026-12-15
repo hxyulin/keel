@@ -383,8 +383,9 @@ instruction_formats! {
     },
     /// Calls a function that may throw: on return, continues to `dests[0]`
     /// with the results defined; on an exception, to the landing pad
-    /// `dests[1]`. Neither destination takes arguments. Needs a function
-    /// with a personality.
+    /// `dests[1]`. Either destination can take arguments, which are read
+    /// when the call ends. Only `dests[0]` can take a result of this
+    /// invoke. Needs a function with a personality.
     owned Invoke: BarrierTerminator {
         func: FuncRef,
         args: crate::CallArgs => values,

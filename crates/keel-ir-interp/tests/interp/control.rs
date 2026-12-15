@@ -211,6 +211,39 @@ block2:
 }
 
 #[test]
+fn an_invoke_passes_arguments_on_its_normal_edge() {
+    // The back edge of the loop is the normal edge. It passes the result
+    // of its own invoke and swaps the other two parameters.
+    let src = "decl @__gxx_personality_v0()
+func @callee(i32) -> i32 {
+block0(v0: i32):
+    v1 = iconst.i32 1
+    v2 = isub v0, v1
+    return v2
+}
+func @f(i32, i32, i32) -> i32 cc(c) personality @__gxx_personality_v0 {
+block0(v0: i32, v1: i32, v2: i32):
+    jump block1(v0, v1, v2)
+block1(v3: i32, v4: i32, v5: i32):
+    brif v3, block2, block3
+block2:
+    v6 = invoke @callee(v3), block1(v6, v5, v4), block4(v4)
+block3:
+    v7 = iconst.i32 10
+    v8 = imul v4, v7
+    v9 = iadd v8, v5
+    return v9
+block4(v10: i32):
+    v11, v12 = landingpad cleanup
+    trap
+}
+";
+    let call = |trips| eval(src, "f", &[Val::I32(trips), Val::I32(4), Val::I32(7)]);
+    assert_eq!(call(2), Val::I32(47));
+    assert_eq!(call(3), Val::I32(74));
+}
+
+#[test]
 fn arguments_must_match_the_signature() {
     assert!(matches!(
         run(CALLS, "fact", &[Val::I32(1)]),

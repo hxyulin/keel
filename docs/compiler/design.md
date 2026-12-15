@@ -585,10 +585,18 @@ from Apple arm64 that matter to a frontend:
 - `v1 = invoke @f(v0), block1, block2` is a call terminator: if `@f`
   returns, control goes to `block1` with `v1` defined; if it throws, to
   the landing pad `block2`. Results may only be used where `block1`
-  dominates. Neither destination takes arguments, since the copies would
-  happen after the call and the call clobbers caller-saved registers;
-  values reach the landing pad through dominance, in callee-saved
-  registers or spill slots, which the unwinder restores.
+  dominates.
+- Both destinations take arguments like any other block:
+  `v1 = invoke @f(v0), block1(v1, v0), block2(v0)`. Several invokes can
+  then share a normal destination or a landing pad and pass each its own
+  values. The copies happen after the call, so the normal edge can pass a
+  result of its own invoke and the unwind edge cannot: the verifier
+  rejects a result on the unwind edge and among the invoke's own call
+  arguments. An argument is live across the call, in a callee-saved
+  register or a frame slot, which the unwinder restores. So is a value
+  that reaches a landing pad through dominance.
+- The optimizer keeps the arguments a front end writes on an invoke's
+  edges and gives none to an edge that has none.
 - A landing pad block starts with `v2, v3 = landingpad catch @_ZTIi, catch
   null, cleanup`, which gives the exception object and the selector, and
   can only be reached by unwinding. The personality tries the clauses in
@@ -597,6 +605,14 @@ from Apple arm64 that matter to a frontend:
   `eh_typeid @_ZTIi` is the selector for a type, to compare against.
 - Rethrowing and resuming are ordinary calls (`__cxa_rethrow`,
   `_Unwind_Resume`) followed by `trap`: no special instruction needed.
+- On aarch64 the copies of a normal edge follow the `bl` and the move of
+  its results. The copies of an unwind edge with arguments go after the
+  function's last block, one sequence per invoke, each ending in a branch
+  to the landing pad. The call-site table names that sequence in place
+  of the pad, so the unwinder enters it with the exception in x0 and the
+  selector in x1. The copies use x16, x17 and v18 as scratch and leave
+  x0 and x1 alone: a function with a personality keeps x0–x7 out of
+  allocation. An unwind edge whose copies are all no-ops names the pad.
 - On aarch64 the call-site range covers just the `bl`. Each function with
   a personality gets an LSDA in `__gcc_except_tab` (call sites, action
   chains, a type table through the GOT) and `.cfi_personality`/`.cfi_lsda`.
@@ -741,7 +757,13 @@ through the call-site adapter.
 | `Split` | `experimental-regalloc` | Linear scan, then spilled values stay in registers that are free at both ends of a lowering sequence, written back to their homes at block edges. Functions with vectors or `returns_twice` calls use Full |
 
 All tiers share liveness, selected operands, ABI clobber contracts and emission
-machinery. Every allocation passes `Allocation::validate` before emission. The experimental
+machinery. Every allocation passes `Allocation::validate` before emission. The
+arguments on the edges of an `invoke` are not operands that an allocator can
+bind: `AllocationInput::for_each_operand` leaves them out, and both edges read
+each argument after the call, from its home, or from where the invoke defines
+it when it is a result of that invoke (`Allocation::edge_arg_loc`). `Local`
+keeps values in registers without writing their homes, so it allocates a
+function whose invokes pass edge arguments with `Fast`. The experimental
 tiers stay only while they build, pass clippy and pass the
 [experimental codegen lane](../development/testing.md#experimental-codegen-features).
 

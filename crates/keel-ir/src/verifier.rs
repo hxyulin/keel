@@ -1725,10 +1725,26 @@ impl Verifier<'_> {
             } => {
                 let decl = func.callee(*callee);
                 self.check_call_args(inst, &decl.sig, args, Some(&decl.name));
-                // Arguments would be copied after the call returns, so
-                // the call could clobber them.
-                if dests.iter().any(|d| !d.args.is_empty()) {
-                    self.inst_error(inst, "invoke destinations take no arguments".into());
+                // Both edges copy their arguments after the call. A result
+                // exists once the call returns, so only the normal edge can
+                // pass it. `check_dominance` accepts that one use.
+                for &result in func.inst_results(inst) {
+                    let passes =
+                        |values: &[Value]| values.iter().any(|&v| func.resolve(v) == result);
+                    if passes(args) {
+                        self.inst_error(
+                            inst,
+                            format!("invoke takes its own result {result} as a call argument"),
+                        );
+                    }
+                    if passes(&dests[1].args) {
+                        self.inst_error(
+                            inst,
+                            format!(
+                                "invoke passes its result {result} on the unwind edge, where it is not defined"
+                            ),
+                        );
+                    }
                 }
                 if dests[0].block == dests[1].block {
                     self.inst_error(
@@ -1889,6 +1905,11 @@ impl Verifier<'_> {
                 };
                 // An invoke's results exist only once it returns normally.
                 if let InstData::Invoke { dests, .. } = func.inst_data(def_inst) {
+                    // The invoke's own use is an argument on one of its
+                    // edges, which its instruction check has judged.
+                    if def_inst == inst {
+                        return;
+                    }
                     let normal = dests[0].block;
                     let sole_entry = self.sole_entries.get(&def_inst).copied();
                     let (cfg, domtree) = self.dom();

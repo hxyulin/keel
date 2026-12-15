@@ -2,8 +2,8 @@ decl @may_throw(i32) -> i32
 decl data @_ZTIi
 decl data @_ZTIl
 
-; No personality; destinations with arguments; an unwind destination
-; without a landing pad; an invoke result used in the landing pad.
+; No personality; an unwind destination without a landing pad; an invoke
+; result used in the landing pad.
 func @f(i32) -> i32 cc(c) {
 block0(v0: i32):
     v1 = invoke @may_throw(v0), block1(v0), block2
@@ -21,4 +21,30 @@ block3:
 func @g() cc(c) personality @undeclared {
 block0:
     return
+}
+
+; Arguments on invoke edges: a result passed on the unwind edge or to the
+; call itself, a missing argument, an argument of the wrong type, and a
+; result used in a shared normal destination without being passed.
+func @h(i32, i64) -> i32 cc(c) personality @may_throw {
+block0(v0: i32, v1: i64):
+    v2 = invoke @may_throw(v0), block1(v2), block2(v2)
+block1(v3: i32):
+    v4 = invoke @may_throw(v4), block3(v4), block2(v0)
+block2(v5: i32):
+    v6, v7 = landingpad cleanup
+    return v5
+block3(v8: i32):
+    v9 = invoke @may_throw(v8), block4, block2
+block4:
+    v10 = invoke @may_throw(v0), block5(v1), block2(v1)
+block5(v11: i32):
+    brif v11, block6, block7
+block6:
+    v12 = invoke @may_throw(v0), block8(v12), block2(v0)
+block7:
+    v13 = invoke @may_throw(v0), block8(v13), block2(v0)
+block8(v14: i32):
+    v15 = iadd v12, v14
+    return v15
 }

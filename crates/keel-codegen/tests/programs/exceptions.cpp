@@ -10,6 +10,10 @@ extern "C" int k_cleanup(int x);
 extern "C" int k_two(int a, int b, int c);
 extern "C" int k_slot_pad(int x);
 extern "C" int k_restore(int x);
+extern "C" int k_edges(int a, int b);
+extern "C" int k_swap(int a, int b);
+extern "C" double k_kinds(int x, double y);
+extern "C" int k_rotate(int x, int rotations);
 extern "C" int cleanups;
 
 /* Clobbers every caller-saved register first, as any call may, so keel
@@ -57,6 +61,15 @@ extern "C" InvokePair c_invoke_storage(long a, long b, long c, long d,
     return {sum, *guard};
 }
 
+/* The parameters of k_rotate's landing pad after `rotations` trips round
+   its loop, folded as the pad folds them. */
+static int rotated(int x, int rotations) {
+    int fold = 0;
+    for (int i = 11; i >= 0; i--)
+        fold = fold * 3 + x + 3 * ((i + rotations) % 12);
+    return fold;
+}
+
 int main() {
     check("k_catch(5)", k_catch(5), 11);
     check("k_catch(-3)", k_catch(-3), 3 + 1000 + (-3 + 7));
@@ -91,6 +104,19 @@ int main() {
     check("k_slot_pad(-5)", k_slot_pad(-5), -5 + 99);
     check("k_restore(5)", k_restore(5), 10 + 5 + 16 + 18 + 40);
     check("k_restore(-5)", k_restore(-5), 995 + 1995 + 2995 - 5);
+    check("k_edges(3, -2)", k_edges(3, -2), 6 * 1000 + 1);
+    check("k_edges(-3, -2)", k_edges(-3, -2), -(-5 * 100000 + -3));
+    check("k_edges(3, 4)", k_edges(3, 4), -1 * 1000 + 8);
+    check("k_edges(3, 1000)", k_edges(3, 1000), -(1000 * 100000 + -997));
+    check("k_swap(0, 7)", k_swap(0, 7), 7000007);
+    check("k_swap(1, 7)", k_swap(1, 7), 1070700);
+    check("k_swap(2, 7)", k_swap(2, 7), 7020202);
+    check("k_swap(3, 7)", k_swap(3, 7), 3070702);
+    check("4 * k_kinds(4, 1.25)", (int)(4 * k_kinds(4, 1.25)), 4 * 85 + 7);
+    check("4 * k_kinds(-4, 1.25)", (int)(4 * k_kinds(-4, 1.25)), 14 + 4 * 77 - 5);
+    for (int rotations = 0; rotations < 14; rotations += 4)
+        check("k_rotate", k_rotate(5, rotations), rotated(5, rotations));
+    check("k_rotate(5, 13)", k_rotate(5, 13), rotated(5, 13));
     /* An exit status is taken mod 256. */
     return failures != 0;
 }

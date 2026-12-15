@@ -987,9 +987,79 @@ block5:
 }
 
 #[test]
+fn constant_threading_routes_an_invoke_edge_and_keeps_its_arguments() {
+    // The first invoke passes a constant status and its own result to the
+    // join, so its normal edge goes straight to block4, which needs the
+    // result as a new parameter. The second passes its result as the
+    // status and stays on the join. Both keep the argument of the shared
+    // landing pad.
+    let source = "decl @personality()
+decl @sink(i64) nounwind
+func @may(i64) -> i64 noinline {
+block0(v0: i64):
+    v1 = iconst.i64 3
+    v2 = imul v0, v1
+    return v2
+}
+func @f(i64, i64) -> i64 personality @personality {
+block0(v0: i64, v1: i64):
+    v2 = iconst.i64 0
+    v3 = icmp.ult v0, v1
+    brif v3, block1, block2
+block1:
+    v4 = invoke @may(v0), block3(v2, v4), block6(v0)
+block2:
+    v5 = invoke @may(v1), block3(v5, v1), block6(v1)
+block3(v6: i64, v7: i64):
+    v8 = iconst.i64 0
+    v9 = icmp.eq v6, v8
+    brif v9, block4, block5
+block4:
+    v10 = iadd v7, v0
+    return v10
+block5:
+    v11 = isub v6, v7
+    return v11
+block6(v12: i64):
+    v13, v14 = landingpad cleanup
+    call @sink(v12)
+    return v12
+}";
+    let original = keel_ir::parse(source).unwrap();
+    keel_ir::verify_module(&original).unwrap();
+    let mut module = original.clone();
+    keel_opt::run_passes_for_target(
+        &mut module,
+        &["thread-constant-edges"],
+        keel_opt::VectorTarget::X86Sse2,
+    )
+    .unwrap();
+    keel_ir::verify_module(&module).unwrap();
+    let ir = module.functions[1].to_string();
+    assert!(
+        ir.contains("invoke @may(v0), block4(v4), block6(v0)"),
+        "{ir}"
+    );
+    assert!(
+        ir.contains("invoke @may(v1), block3(v5, v1), block6(v1)"),
+        "{ir}"
+    );
+    let run = |module: &keel_ir::Module, args: [u64; 2]| {
+        let args = args.map(keel_ir_interp::Val::I64);
+        match keel_ir_interp::Interpreter::new(module).call("f", &args) {
+            keel_ir_interp::Outcome::Return(values) => values[0].as_u128().unwrap(),
+            other => panic!("{other:?}"),
+        }
+    };
+    for args in [[1, 2], [2, 1], [0, 0], [5, 0]] {
+        assert_eq!(run(&module, args), run(&original, args), "{args:?}");
+    }
+}
+
+#[test]
 fn boolean_threading_carries_a_parameter_into_a_block_with_an_invoke_and_its_landing_pad() {
-    // An invoke destination takes no arguments, so no invoke enters the join
-    // or a successor that only the join enters. The bypass moves v5 into a
+    // No invoke passes an argument here, so none enters the join or a
+    // successor that only the join enters. The bypass moves v5 into a
     // parameter of block3, which the invoke there and its landing pad read
     // by dominance. The first invoke's result still dominates its uses.
     let source = "decl @personality()

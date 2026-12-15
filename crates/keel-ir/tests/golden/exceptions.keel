@@ -1,5 +1,6 @@
 ; Exception handling: a personality on the function, invoke with normal
-; and unwind destinations, landing pads with catch and cleanup clauses.
+; and unwind destinations, landing pads with catch and cleanup clauses,
+; and arguments on both edges of an invoke.
 decl @may_throw(i32) -> i32
 decl @__gxx_personality_v0()
 decl data @_ZTIi
@@ -18,4 +19,38 @@ block3:
     return v4
 block4:
     trap
+}
+
+; Two invokes share a normal destination and a landing pad. Each passes its
+; own result and a value of its own on the normal edge, and two values in
+; a different order on the unwind edge.
+func @shared(i32, i32) -> i32 cc(c) personality @__gxx_personality_v0 {
+block0(v0: i32, v1: i32):
+    brif v0, block1, block2
+block1:
+    v2 = invoke @may_throw(v0), block3(v2, v0), block4(v0, v1)
+block2:
+    v3 = invoke @may_throw(v1), block3(v3, v1), block4(v1, v0)
+block3(v4: i32, v5: i32):
+    v6 = iadd v4, v5
+    return v6
+block4(v7: i32, v8: i32):
+    v9, v10 = landingpad cleanup
+    v11 = isub v7, v8
+    return v11
+}
+
+; A loop whose back edge is an invoke's normal edge, and a landing pad whose
+; own invoke unwinds to it again with a new argument.
+func @loops(i32) -> i32 cc(c) personality @__gxx_personality_v0 {
+block0(v0: i32):
+    jump block1(v0)
+block1(v1: i32):
+    v2 = invoke @may_throw(v1), block1(v2), block2(v1)
+block2(v3: i32):
+    v4, v5 = landingpad catch null
+    v6 = iadd v3, v5
+    v7 = invoke @may_throw(v6), block3, block2(v6)
+block3:
+    return v7
 }

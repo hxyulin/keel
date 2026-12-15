@@ -377,3 +377,40 @@ block0(v0: ptr):
     keel_ir::verify(f).unwrap();
     assert!(f.to_string().contains("lifetime_end"), "{f}");
 }
+
+#[test]
+fn an_unused_parameter_leaves_both_edges_of_an_invoke() {
+    // Each destination reads one of its two parameters. The others go, with
+    // the arguments that fed them: v1 is dead, and the result stays because
+    // its invoke does.
+    let mut module = keel_ir::parse(
+        "decl @personality()
+decl @may(i64) -> i64
+func @f(i64) -> i64 personality @personality {
+block0(v0: i64):
+    v1 = iadd v0, v0
+    v2 = iconst.i64 9
+    v3 = invoke @may(v0), block1(v3, v2), block2(v1, v0)
+block1(v4: i64, v5: i64):
+    return v5
+block2(v6: i64, v7: i64):
+    v8, v9 = landingpad cleanup
+    return v7
+}",
+    )
+    .unwrap();
+    keel_ir::verify_module(&module).unwrap();
+    let f = &mut module.functions[0];
+    assert!(
+        keel_opt::find_pass("dce")
+            .unwrap()
+            .run(f, &Default::default())
+    );
+    keel_ir::verify(f).unwrap();
+    let ir = f.to_string();
+    assert!(
+        ir.contains("invoke @may(v0), block1(v2), block2(v0)"),
+        "{ir}"
+    );
+    assert!(!ir.contains("iadd"), "{ir}");
+}

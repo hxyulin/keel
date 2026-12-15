@@ -1,7 +1,7 @@
-//! Promotion in a function with invokes. An invoke destination takes no
-//! arguments, so a field reaches it from the invoke's block, through a split
-//! normal edge or from the dominator of a shared landing pad, or stays in
-//! memory.
+//! Promotion in a function with invokes. The pass gives no argument to an
+//! invoke's own edges, so a field reaches a destination from the invoke's
+//! block, through a split normal edge or from the dominator of a shared
+//! landing pad, or stays in memory.
 use super::{memory, optimize_with_pass};
 use keel_ir::{Function, InstData as D};
 use keel_ir_interp::{Interpreter, Outcome, Val};
@@ -152,6 +152,74 @@ block4:
         // The pad reads the sum that the invoke's block stored.
         assert_eq!(sunk(f), ["v8"], "{pass}");
         for args in [[0, 9], [1, 9], [6, 2]] {
+            assert_eq!(result(&m, &args), result(&before, &args), "{pass}");
+        }
+    }
+}
+
+#[test]
+fn a_split_edge_takes_over_the_arguments_of_its_invoke() {
+    // The invoke already passes its own result and v4 to the loop header,
+    // and two values to its landing pad. The new block is the only place
+    // after the invoke where the result is defined, so the result moves to
+    // its jump with v4, and the field follows them. The landing pad keeps
+    // its parameters and reads the field from the invoke's block.
+    let body = "func @f(i64, i64) -> i64 personality @personality {
+ ss0 = stack_slot 8, align 8
+block0(v0: i64, v1: i64):
+ v2 = stack_addr ss0
+ v3 = iconst.i64 0
+ store v3, v2
+ jump block1(v1, v0)
+block1(v4: i64, v5: i64):
+ v6 = load.i64 v2
+ v7 = icmp.ult v6, v0
+ brif v7, block2, block3
+block2:
+ v8 = iconst.i64 1
+ v9 = iadd v6, v8
+ store v9, v2
+ v10 = invoke @may(v4), block1(v10, v4), block4(v5, v4)
+block3:
+ v11 = isub v4, v5
+ return v11
+block4(v12: i64, v13: i64):
+ v14, v15 = landingpad cleanup
+ v16 = load.i64 v2
+ call @sink(v16)
+ call @sink(v12)
+ trap
+}";
+    let before = keel_ir::parse(&format!("{DECLS}{body}")).unwrap();
+    for pass in PASSES {
+        let m = promoted(body, pass);
+        let f = f(&m);
+        assert_eq!(memory(f), 0, "{pass}");
+        let header = f.blocks().nth(1).unwrap();
+        assert_eq!(f.block_params(header).len(), 3, "{pass}");
+        let invoke = f
+            .layout_insts()
+            .find(|&(_, i)| matches!(f.inst_data(i), D::Invoke { .. }))
+            .unwrap()
+            .1;
+        let [normal, unwind] = f.inst_data(invoke).branch_dests() else {
+            panic!("{pass}")
+        };
+        assert!(normal.args.is_empty(), "{pass}: {f}");
+        let text = |values: &[keel_ir::Value]| -> Vec<_> {
+            values.iter().map(|&v| f.resolve(v).to_string()).collect()
+        };
+        assert_eq!(text(&unwind.args), ["v5", "v4"], "{pass}");
+        let [jump] = f.block_insts(normal.block) else {
+            panic!("{pass}: the split edge only jumps")
+        };
+        let [dest] = f.inst_data(*jump).branch_dests() else {
+            panic!("{pass}")
+        };
+        assert_eq!(dest.block, header, "{pass}");
+        assert_eq!(text(&dest.args), ["v10", "v4", "v9"], "{pass}");
+        assert_eq!(sunk(f), ["v9", "v12"], "{pass}");
+        for args in [[0, 9], [1, 9], [5, 2]] {
             assert_eq!(result(&m, &args), result(&before, &args), "{pass}");
         }
     }

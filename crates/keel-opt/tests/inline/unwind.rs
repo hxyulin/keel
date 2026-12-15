@@ -257,6 +257,127 @@ block1:
     );
 }
 
+/// The arguments on each edge of every invoke of `callee` in `f`, as IR text.
+fn edge_arguments(f: &keel_ir::Function, callee: &str) -> Vec<[Vec<String>; 2]> {
+    f.layout_insts()
+        .filter_map(|(_, i)| match f.inst_data(i) {
+            InstData::Invoke { func, dests, .. } if f.callee(*func).name == callee => {
+                Some([0, 1].map(|edge| {
+                    let args = dests[edge].args.iter();
+                    args.map(|&v| f.resolve(v).to_string()).collect()
+                }))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn an_invoke_site_keeps_the_arguments_of_both_edges() {
+    // The site passes its result and v2 to its normal destination, and v0
+    // and v2 to its landing pad. The copy returns through a block that
+    // passes the callee's return value where the result was. Each call that
+    // can unwind becomes an invoke that passes the pad what the site did,
+    // and nothing to the block that continues the callee.
+    let source = format!(
+        "{DECLS}func @h(i64) -> i64 local {{
+block0(v0: i64):
+ v1 = call @may(v0)
+ v2 = call @may(v1)
+ return v2
+}}
+func @f(i64, ptr) -> i64 personality @personality {{
+block0(v0: i64, v1: ptr):
+ v2 = iconst.i64 5
+ v3 = invoke @h(v0), block1(v3, v2), pad(v0, v2)
+block1(v4: i64, v5: i64):
+ v6 = isub v4, v5
+ return v6
+pad(v7: i64, v8: i64):
+ v90, v91 = landingpad cleanup
+ call @release(v1)
+ v9 = iadd v7, v8
+ return v9
+}}
+"
+    );
+    let (m, outcomes) = inline(&source);
+    assert_eq!(outcome(&outcomes, "h"), "inlined");
+    let f = function(&m, "f");
+    assert_eq!(invokes(&m, "h"), 0);
+    let unwind = vec!["v0".to_string(), "v2".to_string()];
+    assert_eq!(
+        edge_arguments(f, "may"),
+        [[vec![], unwind.clone()], [vec![], unwind]]
+    );
+    // One jump enters the normal destination, from the block that the
+    // callee returns to. Its first argument is that block's parameter.
+    let normal = f.blocks().nth(1).unwrap();
+    let jumps: Vec<_> = f
+        .layout_insts()
+        .filter_map(|(block, i)| match f.inst_data(i) {
+            InstData::Jump { dest } if dest.block == normal => Some((block, &dest.args)),
+            _ => None,
+        })
+        .collect();
+    let [(from, args)] = jumps[..] else {
+        panic!("{f}")
+    };
+    assert_eq!(f.block_params(from), [f.resolve(args[0])], "{f}");
+    assert_eq!(f.resolve(args[1]).to_string(), "v2", "{f}");
+}
+
+#[test]
+fn a_plain_call_site_copies_an_invoke_with_its_edge_arguments() {
+    // The callee's invoke passes its result and a constant one way and two
+    // values the other. The copy passes the copies of the same values.
+    let source = format!(
+        "{DECLS}func @h(i64) -> i64 local personality @personality {{
+block0(v0: i64):
+ v1 = iconst.i64 7
+ v2 = invoke @may(v0), block1(v2, v1), block2(v1, v0)
+block1(v3: i64, v4: i64):
+ v5 = isub v3, v4
+ return v5
+block2(v6: i64, v7: i64):
+ v8, v9 = landingpad catch null
+ v10 = isub v6, v7
+ return v10
+}}
+func @f(i64) -> i64 {{
+block0(v0: i64):
+ v1 = iadd v0, v0
+ v2 = call @h(v1)
+ return v2
+}}
+"
+    );
+    let (m, outcomes) = inline(&source);
+    assert_eq!(outcome(&outcomes, "h"), "inlined");
+    let f = function(&m, "f");
+    let [[normal, unwind]] = &edge_arguments(f, "may")[..] else {
+        panic!("{f}")
+    };
+    let invoke = f
+        .layout_insts()
+        .find(|&(_, i)| matches!(f.inst_data(i), InstData::Invoke { .. }))
+        .unwrap()
+        .1;
+    let result = f.first_result(invoke).to_string();
+    let InstData::Invoke { args, .. } = f.inst_data(invoke) else {
+        unreachable!()
+    };
+    // The callee passed its parameter, which the copy also calls with, and
+    // a constant.
+    let parameter = f.resolve(args[0]).to_string();
+    assert_eq!(normal[0], result, "{f}");
+    assert_eq!((&normal[1], &unwind[1]), (&unwind[0], &parameter), "{f}");
+    assert_ne!(normal[1], parameter, "{f}");
+    for (edge, block) in f.inst_data(invoke).branch_dests().iter().enumerate() {
+        assert_eq!(f.block_params(block.block).len(), 2, "edge {edge}: {f}");
+    }
+}
+
 /// `@h` owns `v1` around a call that can unwind, like `@f` does.
 const GUARDED: &str = "func @h(i64, ptr) -> i64 local personality @personality {
 block0(v0: i64, v1: ptr):

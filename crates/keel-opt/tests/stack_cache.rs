@@ -91,8 +91,8 @@ block3:
 }
 
 /// A function with an invoke is not cached. An invoke is a call, which may
-/// write the captured slot, and no cached field could reach its destinations:
-/// they take no arguments. The same loop without the invoke is cached.
+/// write the captured slot, and the pass passes no cached field on the edges
+/// of an invoke. The same loop without the invoke is cached.
 #[test]
 fn a_function_with_an_invoke_is_not_cached() {
     let source = |step: &str, pad: &str| {

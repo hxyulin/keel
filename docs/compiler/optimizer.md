@@ -321,6 +321,11 @@ into a jump with one select per differing argument. This does not move or
 speculate instructions. It accepts at most eight canonical scalar integer or
 pointer parameters; identical arguments need no select.
 
+`simplify-cfg` points an invoke's normal edge past a jump-only block when the
+edge already passes arguments or the block's target takes none. It gives no
+argument to an invoke edge that has none, so that block stays, or merges with
+its target.
+
 When `simplify-cfg` removes the last landing pad that catches a type, each
 remaining `eh_typeid` of that type becomes the constant -1. A selector is 0 for
 a cleanup or the 1-based index of a caught type, so a comparison with the
@@ -1131,11 +1136,13 @@ returned or stored addresses make the slot escape. Inline assembly, frame
 observers, stack save and restore and returns-twice calls exclude the
 function. A lifetime marker is not an escape.
 
-An invoke destination takes no block arguments. A field that a destination
-needs comes from the invoke's block when that block is the destination's only
-predecessor: the callee cannot write a private slot, so the field has the same
-value on both edges. A normal destination with other predecessors takes the
+Promotion adds no block argument to an invoke's own edges. A field that a
+destination needs comes from the invoke's block when that block is the
+destination's only predecessor: the callee cannot write a private slot, so the
+field has the same value on both edges. A normal destination with other predecessors takes the
 field as a parameter through a new block that splits the invoke's normal edge.
+The arguments that the invoke already passes on that edge move to the new
+block's jump.
 A landing pad that several invokes share reads the value that its immediate
 dominator leaves in the field. That is the value at every one of its invokes
 when no path from the dominator to an invoke stores to the field or starts the
@@ -1531,8 +1538,11 @@ successor parameter when that successor dominates its uses. This pass and
 the function scan, each bypass and the arguments it forwards, including
 new successor parameters. A comparison forwards both arms. A join that
 exceeds the remaining budget stays intact. Both passes run in a function with
-invokes. A join has parameters and an invoke destination takes no arguments,
-so no invoke edge enters a join or a successor that receives a new parameter.
+invokes. An invoke edge enters a join only when the front end wrote arguments
+on it. A known result then points that edge at the selected successor with
+the arguments the successor takes. An invoke is not rewritten into a
+comparison branch, so with `thread-boolean-edges` its edge keeps the join
+unless it passes a constant.
 
 Cold outlining accepts a private Fast function with at most 256 laid-out
 instructions and 4096 instruction/value arena entries. It moves a terminal trap
