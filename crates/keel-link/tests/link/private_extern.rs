@@ -246,3 +246,155 @@ fn private_cross_object_call_runs_with_native_and_system_linkers() {
     }
     std::fs::remove_dir_all(temp).unwrap();
 }
+
+/// The entries of the symbol table as (name, type, value), and the counts
+/// that `LC_DYSYMTAB` gives for local, defined external and undefined ones.
+fn symbol_table(bytes: &[u8]) -> (Vec<(String, u8, u64)>, [u32; 3]) {
+    let u32le = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+    let (mut at, mut symbols, mut counts) = (32, Vec::new(), [0; 3]);
+    for _ in 0..u32le(16) {
+        match u32le(at) {
+            2 => {
+                let (symoff, count, stroff) = (u32le(at + 8), u32le(at + 12), u32le(at + 16));
+                for i in 0..count as usize {
+                    let entry = symoff as usize + 16 * i;
+                    let name = &bytes[stroff as usize + u32le(entry) as usize..];
+                    let name = &name[..name.iter().position(|&b| b == 0).unwrap()];
+                    let value =
+                        u64::from_le_bytes(bytes[entry + 8..entry + 16].try_into().unwrap());
+                    symbols.push((
+                        String::from_utf8(name.to_vec()).unwrap(),
+                        bytes[entry + 4],
+                        value,
+                    ));
+                }
+            }
+            0xb => {
+                counts = [u32le(at + 12), u32le(at + 20), u32le(at + 28)];
+                // Every indirect entry is local or names a symbol.
+                let (indirect, count) = (u32le(at + 56) as usize, u32le(at + 60) as usize);
+                for i in 0..count {
+                    let index = u32le(indirect + 4 * i);
+                    assert!(index == 0x8000_0000 || (index as usize) < symbols.len());
+                }
+            }
+            _ => {}
+        }
+        at += u32le(at + 4) as usize;
+    }
+    (symbols, counts)
+}
+/// The bytes of the table that linkedit command `command` names.
+fn linkedit_table(bytes: &[u8], command: u32) -> &[u8] {
+    let u32le = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+    let mut at = 32;
+    for _ in 0..u32le(16) {
+        if u32le(at) == command {
+            return &bytes[u32le(at + 8) as usize..][..u32le(at + 12) as usize];
+        }
+        at += u32le(at + 4) as usize;
+    }
+    panic!("missing command {command:#x}");
+}
+
+/// With `strip_local_symbols` the symbol table has the exports and the
+/// imports and nothing else: no private extern, local symbol, private
+/// common or section boundary. The code, the function starts and the
+/// export trie are as without it. A debug map keeps its records.
+#[test]
+fn strip_local_symbols_leaves_exports_and_imports() {
+    let main = object(
+        ".globl _main\n_main:\nstp x29,x30,[sp,#-16]!\nbl _helper\nbl _static\nbl _puts\n\
+         adrp x9,_hidden_pointer@GOTPAGE\nldr x9,[x9,_hidden_pointer@GOTPAGEOFF]\n\
+         adrp x10,section$start$__DATA$__data@PAGE\n\
+         ldp x29,x30,[sp],#16\nret\n_static:\nret\n\
+         .globl _exported\n_exported:\nret\n\
+         .data\n_local_data:\n.quad _hidden_pointer\n\
+         .section __DWARF,__debug_str,regular,debug\n.asciz \"main\"\n.subsections_via_symbols\n",
+    );
+    let mut hidden = object(
+        ".private_extern _helper, _hidden_data, _hidden_pointer, _hidden_absolute\n_helper:\nadrp x9,_hidden_data@PAGE\nldr w0,[x9,_hidden_data@PAGEOFF]\nret\n\
+         .comm _hidden_data,4,2\n.data\n_hidden_pointer:\n.quad _helper\n_hidden_absolute:\n.quad 0\n\
+         .section __DWARF,__debug_str,regular,debug\n.asciz \"hidden\"\n.subsections_via_symbols\n",
+    );
+    // Make the last one an absolute symbol, which the assembler cannot.
+    let (symbols, _) = symbol_table(&hidden);
+    let index = symbols
+        .iter()
+        .position(|(name, ..)| name == "_hidden_absolute")
+        .unwrap();
+    let u32le = |bytes: &[u8], at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+    let mut at = 32;
+    while u32le(&hidden, at) != 2 {
+        at += u32le(&hidden, at + 4) as usize;
+    }
+    let entry = u32le(&hidden, at + 8) as usize + 16 * index;
+    assert_eq!(hidden[entry + 4], 0x1f);
+    hidden[entry + 4..entry + 6].copy_from_slice(&[0x13, 0]);
+    hidden[entry + 8..entry + 16].copy_from_slice(&42u64.to_le_bytes());
+    let link = |strip: bool, debug: bool| {
+        let mut options = options();
+        options.dylibs[0].exports = ["_puts"].into_iter().collect();
+        options.strip_local_symbols = strip;
+        options.debug_directory = debug.then(|| "/debug".into());
+        let inputs = [&main, &hidden].map(|bytes| Input {
+            name: "strip.o",
+            bytes,
+        });
+        keel_link::link(&inputs, options).unwrap().bytes
+    };
+    let (kept, stripped) = (link(false, false), link(true, false));
+    let (symbols, counts) = symbol_table(&kept);
+    let names: BTreeSet<&str> = symbols.iter().map(|(name, ..)| name.as_str()).collect();
+    for name in [
+        "_helper",
+        "_static",
+        "_hidden_data",
+        "_hidden_pointer",
+        "_hidden_absolute",
+        "_local_data",
+    ] {
+        assert!(names.contains(name), "{name}");
+    }
+    assert!(counts[0] > 0);
+    let (symbols, counts) = symbol_table(&stripped);
+    let names: Vec<&str> = symbols.iter().map(|(name, ..)| name.as_str()).collect();
+    assert_eq!(
+        names,
+        ["__mh_execute_header", "_exported", "_main", "_puts"]
+    );
+    assert_eq!(counts, [0, 3, 1]);
+    assert_eq!(exports(&stripped), exports(&kept));
+    // LC_FUNCTION_STARTS and the code.
+    assert_eq!(linkedit_table(&stripped, 0x26), linkedit_table(&kept, 0x26));
+    let text = |bytes: &[u8]| {
+        let file = object::File::parse(bytes).unwrap();
+        use object::ObjectSection;
+        file.section_by_name("__text")
+            .unwrap()
+            .data()
+            .unwrap()
+            .to_vec()
+    };
+    assert_eq!(text(&stripped), text(&kept));
+    assert!(stripped.len() < kept.len());
+    // N_FUN and N_STSYM records still describe what the table leaves out.
+    // A private variable is N_GSYM only while the table has its address.
+    let (symbols, _) = symbol_table(&link(true, true));
+    for (name, kind) in [
+        ("_helper", 0x24),
+        ("_static", 0x24),
+        ("_local_data", 0x26),
+        ("_hidden_pointer", 0x26),
+        ("_hidden_data", 0x26),
+    ] {
+        let found = symbols.iter().find(|(n, k, _)| n == name && *k == kind);
+        assert_ne!(found.unwrap_or_else(|| panic!("{name}")).2, 0, "{name}");
+        assert!(!symbols.iter().any(|(n, k, _)| n == name && k & 0xe0 == 0));
+    }
+    let (symbols, _) = symbol_table(&link(false, true));
+    for name in ["_hidden_pointer", "_hidden_data"] {
+        assert!(symbols.iter().any(|(n, k, _)| n == name && *k == 0x20));
+        assert!(symbols.iter().any(|(n, k, _)| n == name && *k == 0x1f));
+    }
+}

@@ -36,6 +36,7 @@ exports it, in command-line order. Supported options:
 | `--dead-strip`, `-dead_strip` | Opt-in garbage collection of unreferenced functions, data and sections. |
 | `--require-export SYMBOL` | Extra dead-strip root for symbols used only at runtime. |
 | `--icf` | Opt-in [identical code folding](#identical-code-folding). |
+| `-x`, `--strip-local-symbols` | Leave [local symbols and private externs](#local-symbols) out of the symbol table. |
 | `--debug-map DIR` | Retain object snapshots in `DIR` for LLDB source debugging. |
 | `--dsym PATH` | Build a dSYM with `/usr/bin/dsymutil` after signing. |
 | `--system ...` | Forward the remaining arguments to the Clang driver instead. |
@@ -271,7 +272,7 @@ signatures leave the destination unchanged and remove the temporary file.
   order and padding match ld64's.
 - The symbol table includes local functions and data, so backtraces name static
   functions. Assembler labels that start with `L` or `l` are left out. `strip`
-  accepts the file.
+  accepts the file. [`-x`](#local-symbols) leaves the local symbols out.
 - With a minimum macOS version of 12 or later, the fixups are chained, as
   ld64 writes them: `LC_DYLD_CHAINED_FIXUPS` lists each page's chain start and
   the imports, and each pointer holds its rebase offset or import index
@@ -462,6 +463,39 @@ for unoptimized Clang and Keel `-g` C objects, both through the debug map alone
 and through a standalone dSYM. Optimized variable recovery, split DWARF, debug
 type archives, Swift/Objective-C debugging and arbitrary producer DWARF
 extensions are outside the tested contract.
+
+## Local symbols
+
+A private extern (`.private_extern`, or `hidden` in Keel IR) is internal to
+the link: other objects of the image resolve it, the export trie leaves it
+out, and no other image can bind to it. By default its name still goes in the
+symbol table, as the names of local symbols do. Apple's `ld` does the same.
+`dladdr`, a debugger without debug information, `atos` and a crash report
+without a dSYM read function names from that table, so removing them is the
+caller's decision.
+
+`-x` (`--strip-local-symbols`, or
+`keel_link::Options::strip_local_symbols = true`) writes a symbol table with
+only the exported definitions and the imports. Local symbols, private externs,
+private commons and section boundary symbols are left out. This is what `ld -x`
+does. It works for executables and dylibs. JIT images reject it, because their
+loader resolves local names.
+
+What stays the same with `-x`:
+
+- `LC_FUNCTION_STARTS` still lists every function, so a profiler or a crash
+  reporter finds function boundaries. It has no names.
+- The export trie and the imports, which are all that dyld reads.
+- A debug map (`--debug-map`, `--dsym`): the `N_OSO`, `N_FUN` and `N_STSYM`
+  records carry their own names and addresses. `dsymutil` looks the address of
+  an `N_GSYM` variable up in the symbol table, so a variable that `-x` leaves
+  out is written as `N_STSYM`. With `ld -x` the dSYM gives such a variable the
+  address 0.
+- A GOT slot or stub of a name that is left out is marked
+  `INDIRECT_SYMBOL_LOCAL` in the indirect symbol table.
+
+What is lost: backtraces through `dladdr` or `backtrace_symbols` name only
+exported functions, and tools without a dSYM show addresses.
 
 ## Section boundary symbols
 
@@ -712,7 +746,8 @@ The Rust tests cover signing (buffered vs streaming equivalence, independent
 SuperBlob/CodeDirectory decoding, page hashes, short reads/writes, injected I/O
 failures, re-signing rejection, overflow bounds), CLI output with an explicit
 minimal SDK and empty `PATH`, input-as-output replacement, dead-strip graph
-rules, identical code folding and branch islands. Portable tests run on any host; runtime and `codesign --verify --strict`
+rules, identical code folding, the symbol table with and without local
+symbols, and branch islands. Portable tests run on any host; runtime and `codesign --verify --strict`
 assertions run only on macOS arm64, where tampered fresh inodes are also checked
 to fail verification and be killed at launch.
 

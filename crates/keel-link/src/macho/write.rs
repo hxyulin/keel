@@ -709,10 +709,11 @@ impl<'data> Linker<'data> {
             if matches!(target, Target::Import(_)) {
                 continue;
             }
-            let addr = self.address(target)?;
+            let mut private = false;
             let (kind, desc) = match target {
                 Target::Definition(o, s) => {
                     let symbol = &self.objects[o].symbols[s];
+                    private = symbol.kind & 0x10 != 0;
                     let kind = if symbol.section == 0 {
                         3
                     } else {
@@ -726,6 +727,11 @@ impl<'data> Linker<'data> {
                 Target::SectionBoundary(..) => (0x1f, 0),
                 Target::Import(_) => unreachable!(),
             };
+            // A GOT slot or stub of a name that is left out is marked local.
+            if self.options.strip_local_symbols && (private || kind & 0x10 != 0) {
+                continue;
+            }
+            let addr = self.address(target)?;
             let sect = self.symbol_ordinal(target, "export in discarded section")?;
             let wanted = if let Some(wanted_ids) = &wanted_ids {
                 wanted_ids[index]
@@ -809,6 +815,10 @@ impl<'data> Linker<'data> {
         strings: &mut Vec<u8>,
     ) -> Result<Vec<DebugObject>> {
         let mut debug_objects = Vec::new();
+        // dsymutil looks an N_GSYM name up in the symbol table. A variable
+        // that the table leaves out is described as a static one, with its
+        // address in the record.
+        let strip = self.options.strip_local_symbols;
         if let Some(directory) = &self.options.debug_directory {
             for oi in 0..self.objects.len() {
                 let object = &self.objects[oi];
@@ -843,11 +853,12 @@ impl<'data> Linker<'data> {
                         let target = self.symbol_target(oi, si)?;
                         let ordinal = self
                             .symbol_ordinal(target, "debug common resolves to discarded section")?;
+                        let unlisted = strip && self.private_commons.contains(symbol.name.as_ref());
                         nlist(
                             symbols,
                             strings,
                             &symbol.name,
-                            0x20,
+                            if unlisted { 0x26 } else { 0x20 },
                             ordinal,
                             0,
                             self.address(target)?,
@@ -876,7 +887,7 @@ impl<'data> Linker<'data> {
                         &symbol.name,
                         if code {
                             0x24
-                        } else if symbol.kind & 1 != 0 {
+                        } else if symbol.kind & 1 != 0 && !(strip && symbol.kind & 0x10 != 0) {
                             0x20
                         } else {
                             0x26
@@ -907,6 +918,9 @@ impl<'data> Linker<'data> {
     /// not attribute their addresses to the preceding global. Assembler labels
     /// that start with `L` or `l` stay out, as in ld64.
     fn local_symbols(&self, symbols: &mut Vec<u8>, strings: &mut Vec<u8>) -> Result<()> {
+        if self.options.strip_local_symbols {
+            return Ok(());
+        }
         for (oi, object) in self.objects.iter().enumerate() {
             for (si, symbol) in object.symbols.iter().enumerate() {
                 if symbol.kind & 0xf != 0xe

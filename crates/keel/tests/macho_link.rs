@@ -187,6 +187,54 @@ fn macho_icf_cli_gives_identical_functions_one_address() {
 }
 
 #[test]
+fn macho_strip_cli_leaves_local_symbols_out() {
+    use object::{Object, ObjectSymbol};
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("macho-cli-strip");
+    std::fs::create_dir_all(dir.join("sdk/usr/lib")).unwrap();
+    std::fs::write(dir.join("sdk/usr/lib/libSystem.tbd"), "--- !tapi-tbd\ntbd-version: 4\ntargets: [arm64-macos]\ninstall-name: '/usr/lib/libSystem.B.dylib'\n").unwrap();
+    std::fs::write(
+        dir.join("main.o"),
+        keel_asm::assemble_object(
+            ".globl _main\n.private_extern _hidden\n_main:\nbl _hidden\nb _local\n\
+             _hidden:\nret\n_local:\nret\n.subsections_via_symbols\n",
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let names = |extra: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_keel"))
+            .current_dir(&dir)
+            .env("PATH", "")
+            .args(["link", "--target", "aarch64-apple-darwin"])
+            .args(["--sysroot", "sdk", "main.o", "-o", "program"])
+            .args(extra)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let image = std::fs::read(dir.join("program")).unwrap();
+        let image = object::File::parse(&*image).unwrap();
+        let mut names: Vec<_> = image
+            .symbols()
+            .map(|s| s.name().unwrap().to_owned())
+            .collect();
+        names.sort();
+        names
+    };
+    let exported = ["__mh_execute_header", "_main"];
+    assert_eq!(
+        names(&[]),
+        ["__mh_execute_header", "_hidden", "_local", "_main"]
+    );
+    assert_eq!(names(&["-x"]), exported);
+    assert_eq!(names(&["--strip-local-symbols"]), exported);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn explicit_libraries_take_precedence_over_libsystem() {
     use object::Object;
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("macho-cli-library-order");

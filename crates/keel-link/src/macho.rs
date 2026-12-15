@@ -43,6 +43,12 @@ pub struct Options {
     /// stays. Default off, and independent of `dead_strip`. Only for inputs
     /// that never compare the addresses of two functions.
     pub icf: bool,
+    /// Leave out of the symbol table every definition that the image does
+    /// not export: local symbols and private externs. Default off, because
+    /// `dladdr`, debuggers without debug information and symbolication
+    /// without a dSYM read those names. Function starts, the export trie
+    /// and a debug map are written as without it.
+    pub strip_local_symbols: bool,
     /// Selected-input definitions required by runtime DSO/dlsym consumers. These
     /// are roots, not an export filter, and do not force archive extraction.
     pub required_exports: Vec<String>,
@@ -72,6 +78,7 @@ impl Default for Options {
         Self {
             dead_strip: false,
             icf: false,
+            strip_local_symbols: false,
             required_exports: Vec::new(),
             dylibs: Vec::new(),
             minimum_macos: 11 << 16,
@@ -474,6 +481,12 @@ fn read_inputs<'a>(
         return fail_kind(
             ErrorKind::InvalidOption,
             "identical code folding is unsupported for JIT images",
+        );
+    }
+    if options.strip_local_symbols && jit.is_some() {
+        return fail_kind(
+            ErrorKind::InvalidOption,
+            "a JIT image keeps its local symbols",
         );
     }
     let retain_debug = options.debug_directory.is_some();

@@ -185,6 +185,8 @@ fn native_prefix_consumes_operands_before_selecting_system() {
         "--dead-strip",
         "-dead_strip",
         "--icf",
+        "-x",
+        "--strip-local-symbols",
         "--gc-sections",
         "--no-gc-sections",
         "--relax-got",

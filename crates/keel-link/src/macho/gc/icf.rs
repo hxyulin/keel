@@ -925,7 +925,7 @@ mod tests {
     use crate::macho::{JitSymbols, MachOInput, Options, prepare_inputs};
 
     #[test]
-    fn a_jit_image_rejects_folding() {
+    fn a_jit_image_rejects_folding_and_stripping() {
         struct Symbols;
         impl JitSymbols for Symbols {
             fn prior(&mut self, _: &str) -> Option<u64> {
@@ -935,22 +935,31 @@ mod tests {
                 None
             }
         }
-        let options = Options {
+        let folding = Options {
             icf: true,
             ..Options::default()
         };
-        let error = prepare_inputs(
-            std::iter::empty::<MachOInput>(),
-            Vec::new(),
-            options,
-            Some((1 << 32, &mut Symbols)),
-        )
-        .err()
-        .unwrap();
-        assert_eq!(error.kind(), crate::ErrorKind::InvalidOption);
-        assert_eq!(
-            error.message(),
-            "identical code folding is unsupported for JIT images"
-        );
+        let stripping = Options {
+            strip_local_symbols: true,
+            ..Options::default()
+        };
+        for (options, message) in [
+            (
+                folding,
+                "identical code folding is unsupported for JIT images",
+            ),
+            (stripping, "a JIT image keeps its local symbols"),
+        ] {
+            let error = prepare_inputs(
+                std::iter::empty::<MachOInput>(),
+                Vec::new(),
+                options,
+                Some((1 << 32, &mut Symbols)),
+            )
+            .err()
+            .unwrap();
+            assert_eq!(error.kind(), crate::ErrorKind::InvalidOption);
+            assert_eq!(error.message(), message);
+        }
     }
 }

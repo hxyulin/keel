@@ -47,6 +47,8 @@ fn system_selector(args: &[String]) -> Option<usize> {
                     "--dead-strip"
                         | "-dead_strip"
                         | "--icf"
+                        | "-x"
+                        | "--strip-local-symbols"
                         | "-r"
                         | "--relocatable"
                         | "--gc-sections"
@@ -206,6 +208,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut dsym: Option<PathBuf> = None;
     let mut dead_strip = false;
     let mut icf = false;
+    let mut strip_local_symbols = false;
     let mut required_exports = Vec::new();
     let mut minimum = None;
     let mut args = args.iter();
@@ -223,6 +226,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             }
             "--dead-strip" | "-dead_strip" => dead_strip = true,
             "--icf" => icf = true,
+            "-x" | "--strip-local-symbols" => strip_local_symbols = true,
             "--require-export" => required_exports.push(
                 args.next()
                     .ok_or("--require-export requires a symbol")?
@@ -386,6 +390,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             dylibs,
             dead_strip,
             icf,
+            strip_local_symbols,
             required_exports,
             minimum_macos: minimum,
             sdk_version: sdk,
