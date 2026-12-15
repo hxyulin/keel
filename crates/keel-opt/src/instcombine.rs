@@ -507,6 +507,23 @@ fn compare(func: &mut Function, inst: Inst, cond: IntCC, a: Value, b: Value) -> 
             }));
         }
     }
+    // An unsigned remainder is below its divisor, and a division by zero traps.
+    let below = match cond {
+        IntCC::Ult => Some((a, b, true)),
+        IntCC::Uge => Some((a, b, false)),
+        IntCC::Ugt => Some((b, a, true)),
+        IntCC::Ule => Some((b, a, false)),
+        _ => None,
+    };
+    if let Some((remainder, bound, holds)) = below
+        && let Some((BinaryOp::Urem, [_, divisor])) = binary(func, remainder)
+        && (divisor == func.resolve(bound)
+            || int_bits(func, divisor)
+                .zip(int_bits(func, bound))
+                .is_some_and(|(divisor, bound)| divisor != 0 && divisor <= bound))
+    {
+        return Some(truth(holds));
+    }
     let k = k?;
     let set = possible(func, a, DEPTH);
     if cond == IntCC::Eq || cond == IntCC::Ne {
@@ -962,6 +979,9 @@ fn select(
         };
         return Some(Fold::Data(InstData::Select { args }));
     }
+    if let Some(arm) = covering_arm(func, [cond, a, b]) {
+        return Some(Fold::Value(arm));
+    }
     if let Some(data) = boolean_select(func, inst, [cond, a, b], ty) {
         return Some(Fold::Data(data));
     }
@@ -988,44 +1008,144 @@ fn select(
     None
 }
 
-/// A choice between a 0/1 value and a constant 0 or 1 is AND or OR.
-fn boolean_select(
-    func: &mut Function,
-    inst: Inst,
-    [cond, a, b]: [Value; 3],
-    ty: Type,
-) -> Option<InstData> {
-    let flag = |v| func.value_type(v) == Type::I8 && possible(func, v, DEPTH) == 1;
-    if ty != Type::I8 || !flag(cond) {
-        return None;
+/// The arm that a choice on `cond` always equals: `x + k` in
+/// `x != 0 ? x + k : k`, because it is `k` when `x` is zero.
+pub(crate) fn covering_arm(func: &Function, [cond, a, b]: [Value; 3]) -> Option<Value> {
+    let (mut x, mut a, mut b) = (cond, a, b);
+    if let ValueDef::Result(test, 0) = func.value_def(func.resolve(cond))
+        && let InstData::Icmp {
+            cond: cc @ (IntCC::Eq | IntCC::Ne),
+            args,
+        } = *func.inst_data(test)
+        && int_bits(func, args[1]) == Some(0)
+    {
+        x = args[0];
+        if cc == IntCC::Eq {
+            (a, b) = (b, a);
+        }
     }
-    // Which arm is constant decides whether the condition or its opposite joins.
-    let (op, other, opposed) = match (int_bits(func, a), int_bits(func, b)) {
-        (Some(1), None) => (BinaryOp::Or, b, false),
-        (None, Some(0)) => (BinaryOp::And, a, false),
-        (Some(0), None) => (BinaryOp::And, b, true),
-        (None, Some(1)) => (BinaryOp::Or, a, true),
+    let (x, a, b) = (func.resolve(x), func.resolve(a), func.resolve(b));
+    let (op, [p, q]) = binary(func, a)?;
+    // What `a` is when `x` is zero.
+    let rest = match op {
+        BinaryOp::Iadd | BinaryOp::Or | BinaryOp::Xor if p == x && q != x => q,
+        BinaryOp::Iadd
+        | BinaryOp::Or
+        | BinaryOp::Xor
+        | BinaryOp::Isub
+        | BinaryOp::Ptradd
+        | BinaryOp::Shl
+        | BinaryOp::Ushr
+        | BinaryOp::Sshr
+            if q == x && p != x =>
+        {
+            p
+        }
         _ => return None,
     };
-    if !flag(other) {
+    let same = rest == b
+        || func.value_type(rest) == func.value_type(b)
+            && int_bits(func, rest).is_some_and(|k| int_bits(func, b) == Some(k));
+    same.then_some(a)
+}
+
+/// A choice between a 0/1 value and a constant 0 or 1 is AND or OR.
+fn boolean_select(func: &mut Function, inst: Inst, args: [Value; 3], ty: Type) -> Option<InstData> {
+    if ty != Type::I8 {
         return None;
     }
-    let mut cond = cond;
-    if opposed {
-        let ValueDef::Result(test, 0) = func.value_def(func.resolve(cond)) else {
-            return None;
-        };
-        let data = opposite(func, func.inst_data(test))?;
-        let test = func.insert_inst(InsertPoint::Before(inst), data);
-        func.set_inst_loc(test, func.inst_loc(inst));
-        cond = func.first_result(test);
-    }
+    let choice = FlagChoice::find(func, args)?;
+    let (op, other) = choice.join?;
+    let cond = choice.condition(func, inst, args[0]);
     let mut data = InstData::Binary {
         op,
         args: [cond, other],
     };
     crate::canonicalize::normalize(func, &mut data);
     Some(data)
+}
+
+/// The `i8` value that is 0 or 1 and of which `value` is a zero extension, or
+/// `value` itself.
+fn flag(func: &Function, value: Value) -> Option<Value> {
+    let mut source = func.resolve(value);
+    if func.value_type(source) != Type::I8
+        && let ValueDef::Result(inst, 0) = func.value_def(source)
+        && let InstData::Convert {
+            op: ConvertOp::Uext,
+            arg,
+            ..
+        } = *func.inst_data(inst)
+    {
+        source = func.resolve(arg);
+    }
+    (func.value_type(source) == Type::I8 && possible(func, source, DEPTH) == 1).then_some(source)
+}
+
+/// A choice on a 0/1 condition between two values that are 0 or 1 and of which
+/// at least one is constant.
+pub(crate) struct FlagChoice {
+    /// The opposite of the condition decides. It is a comparison then.
+    opposed: bool,
+    /// How the condition joins the value that is not constant.
+    join: Option<(BinaryOp, Value)>,
+}
+
+impl FlagChoice {
+    pub(crate) fn find(func: &Function, [cond, a, b]: [Value; 3]) -> Option<Self> {
+        if func.value_type(cond) != Type::I8 {
+            return None;
+        }
+        // Which arm is constant decides whether the condition or its opposite
+        // joins.
+        let (opposed, join) = match (int_bits(func, a), int_bits(func, b)) {
+            (Some(1), Some(0)) => (false, None),
+            (Some(0), Some(1)) => (true, None),
+            (Some(1), None) => (false, Some((BinaryOp::Or, flag(func, b)?))),
+            (None, Some(0)) => (false, Some((BinaryOp::And, flag(func, a)?))),
+            (Some(0), None) => (true, Some((BinaryOp::And, flag(func, b)?))),
+            (None, Some(1)) => (true, Some((BinaryOp::Or, flag(func, a)?))),
+            _ => return None,
+        };
+        if possible(func, cond, DEPTH) != 1 {
+            return None;
+        }
+        if opposed {
+            let ValueDef::Result(test, 0) = func.value_def(func.resolve(cond)) else {
+                return None;
+            };
+            opposite(func, func.inst_data(test))?;
+        }
+        Some(Self { opposed, join })
+    }
+
+    /// The condition, or its opposite computed before `at`.
+    fn condition(&self, func: &mut Function, at: Inst, cond: Value) -> Value {
+        let cond = func.resolve(cond);
+        if !self.opposed {
+            return cond;
+        }
+        let ValueDef::Result(test, 0) = func.value_def(cond) else {
+            unreachable!("the opposite of a comparison")
+        };
+        let data = opposite(func, func.inst_data(test)).expect("the opposite of a comparison");
+        let test = func.insert_inst(InsertPoint::Before(at), data);
+        func.set_inst_loc(test, func.inst_loc(at));
+        func.first_result(test)
+    }
+
+    /// Compute the chosen value of type `ty` before `at`, without a `select`.
+    pub(crate) fn emit(self, func: &mut Function, at: Inst, cond: Value, ty: Type) -> Value {
+        let mut chosen = self.condition(func, at, cond);
+        if let Some((op, other)) = self.join {
+            chosen = func.ins(InsertPoint::Before(at)).binary(op, chosen, other);
+        }
+        if ty == Type::I8 {
+            chosen
+        } else {
+            func.ins(InsertPoint::Before(at)).uext(ty, chosen)
+        }
+    }
 }
 
 /// The high word of a 64 by 64-bit product, if `value` is an otherwise unused

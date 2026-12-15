@@ -213,7 +213,7 @@ exit. Direct calls to `Pass::run` bypass it, and a caller-built context leaves
 | `tail-calls`, `tail-calls-size` | Replace adjacent call/return pairs; see [tail calls](#tail-calls) |
 | `branch-facts` | Fold branches and selections whose integer comparison the edges into their block decide |
 | `range-checks` | Merge tests of one value against constants into one comparison, as in `c >= 'a' && c <= 'z'`, and tests for both cases of a letter. The tests may be successive branches, branches up to eight apart that share an exit, or comparisons joined by `and` and `or`. A test may add or subtract the start of its range first, as in `c - 'a' < 26`. Two tests of a byte that C promoted to `int` merge as a test of the byte |
-| `select-arms` | Replace a branch with selects when its arms compute at most one value besides constants, comparisons and a narrowing whose result the arm extends again; joins of floats convert on AArch64, and on x86-64 after a float comparison |
+| `select-arms` | Replace a branch with selects when its arms compute at most one value besides constants, comparisons and a narrowing whose result the arm extends again; a choice between 0 and 1 becomes the condition itself, and then several branches may share an arm; joins of floats convert on AArch64, and on x86-64 after a float comparison |
 | `select-arms-fold` | `select-arms`, then branch folding and a second `select-arms` in the functions it changed |
 | `fold-zero-byte-suffix` | Replace six zero-byte steps in a guarded wrapping xor-and-multiply recurrence with one multiply |
 | `range-facts` (opt-in) | Extend branch facts with scoped constant bounds and bounded integer arithmetic |
@@ -306,6 +306,9 @@ becomes constant. Rules include:
   constants in an associative chain whose inner result has one use;
 - a bounded three-producer possible-bits query that removes redundant masks
   and shifts and decides comparisons against type or mask bounds;
+- `x % n < n` is true, also against a constant above the divisor;
+- a choice whose arm already covers the zero case, as in
+  `x != 0 ? x + k : k`, becomes that arm;
 - constant shift pairs, equality through invertible wrapping operations,
   zero-test selects and grouping of single-use offsets;
 - loads of 2, 4 or 8 consecutive bytes assembled into one integer, and stores

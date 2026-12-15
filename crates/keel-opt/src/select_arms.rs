@@ -1,11 +1,13 @@
 //! Replace a branch around cheap arms with selects.
 //!
-//! An arm is a private block that only computes join arguments. The pass
-//! walks the blocks once from the last to the first, so a nested conditional
-//! becomes straight-line code before the conditional around it is considered.
+//! An arm is a private block that only computes join arguments, or a shared one
+//! that only passes constants. The pass walks the blocks once from the last to
+//! the first, so a nested conditional becomes straight-line code before the
+//! conditional around it is considered.
 //! `if-convert` covers larger shapes and needs whole-function analyses.
 use crate::VectorTarget;
 use crate::if_convert::{selects, speculatable};
+use crate::instcombine::{FlagChoice, covering_arm};
 use crate::ir_match::word_or_pointer;
 use crate::scratch::Scratch;
 use keel_ir::{
@@ -62,6 +64,7 @@ pub(crate) fn run(f: &mut Function, target: VectorTarget) -> bool {
     let mut dead: Scratch<Block> = Scratch::new();
     let mut long = false;
     let mut changed = false;
+    let mut unread = false;
     for &head in blocks.iter().rev() {
         while let Some([yes, no]) = find(f, head, &edges, target) {
             let &term = f.block_insts(head).last().expect("a branch");
@@ -69,20 +72,34 @@ pub(crate) fn run(f: &mut Function, target: VectorTarget) -> bool {
                 unreachable!("a conditional branch")
             };
             let position = arm_position(f, head, term, cond, [&yes, &no]);
-            for arm in [&yes, &no] {
+            let mut arms = [yes, no];
+            // `head` jumps to the join in place of the removed arms.
+            edges[arms[0].join.block.index()] += 1;
+            for arm in &mut arms {
                 if let Some(block) = arm.block {
+                    if edges[block.index()] > 1 {
+                        arm.copy_constants(f, position);
+                        edges[block.index()] -= 1;
+                        continue;
+                    }
                     for &inst in &arm.body {
                         f.move_inst(inst, InsertPoint::Before(position));
                     }
                     dead.push(block);
                     edges[block.index()] = 0;
                 }
+                edges[arm.join.block.index()] -= 1;
             }
-            let args = selects(f, term, cond, &yes.join.args, &no.join.args);
+            let [yes, no] = arms;
+            let (args, folded) = choices(f, term, cond, [&yes, &no]);
+            unread |= folded;
             let join = yes.join.block;
             let dest = BlockCall { block: join, args };
             f.replace_inst(term, InstData::Jump { dest });
-            edges[join.index()] -= 1;
+            if folded {
+                // They would count as work in an arm around this one.
+                remove_unread(f, head, yes.body.iter().chain(&no.body));
+            }
             if edges[join.index()] == 1 {
                 // A long join cannot become part of an arm. Keep it for the
                 // end: moving a chain of them once takes linear time.
@@ -111,6 +128,10 @@ pub(crate) fn run(f: &mut Function, target: VectorTarget) -> bool {
         }
     }
     f.remove_blocks(&dead);
+    if unread {
+        // A condition whose opposite decides now.
+        crate::dce::run(f);
+    }
     changed
 }
 
@@ -162,10 +183,81 @@ fn arm_position(f: &Function, head: Block, term: Inst, cond: Value, arms: [&Arm;
 }
 
 struct Arm {
-    /// The block to remove, or `None` for an edge straight to the join.
+    /// The arm's block, or `None` for an edge straight to the join.
     block: Option<Block>,
     body: Vec<Inst>,
     join: BlockCall,
+}
+
+impl Arm {
+    /// Replace the body, which is constants, by a copy before `position`.
+    fn copy_constants(&mut self, f: &mut Function, position: Inst) {
+        for inst in &mut self.body {
+            let old = f.first_result(*inst);
+            let data = f.inst_data(*inst).clone();
+            *inst = f.insert_inst(InsertPoint::Before(position), data);
+            let new = f.first_result(*inst);
+            for arg in &mut self.join.args {
+                if f.resolve(*arg) == old {
+                    *arg = new;
+                }
+            }
+        }
+    }
+}
+
+/// The arguments that both arms pass to the join, chosen by `cond` before
+/// `term`, and whether any needs no select. A choice between 0 and 1 is the
+/// condition itself, and one arm may hold the result for both.
+fn choices(f: &mut Function, term: Inst, cond: Value, arms: [&Arm; 2]) -> (Vec<Value>, bool) {
+    let [yes, no] = arms.map(|arm| &arm.join.args);
+    let mut folded = false;
+    let mut chosen = Vec::with_capacity(yes.len());
+    for (&a, &b) in yes.iter().zip(no) {
+        let (a, b) = (f.resolve(a), f.resolve(b));
+        let value = if a == b {
+            a
+        } else if let Some(arm) = covering_arm(f, [cond, a, b]) {
+            folded = true;
+            arm
+        } else if let Some(flag) = FlagChoice::find(f, [cond, a, b]) {
+            folded = true;
+            let ty = f.value_type(a);
+            flag.emit(f, term, cond, ty)
+        } else {
+            selects(f, term, cond, &[a], &[b])[0]
+        };
+        chosen.push(value);
+    }
+    (chosen, folded)
+}
+
+/// Remove the constants and zero extensions among `insts` that nothing reads.
+/// They came from arms, so only later instructions of `head` can read them.
+fn remove_unread<'a>(f: &mut Function, head: Block, insts: impl Iterator<Item = &'a Inst>) {
+    for &inst in insts {
+        if !matches!(
+            f.inst_data(inst),
+            InstData::Iconst { .. }
+                | InstData::Convert {
+                    op: ConvertOp::Uext,
+                    ..
+                }
+        ) {
+            continue;
+        }
+        let value = f.first_result(inst);
+        let later = f.block_insts(head).iter().rev();
+        let read = later.take_while(|&&i| i != inst).any(|&i| {
+            let mut found = false;
+            f.inst_data(i)
+                .for_each_operand(|v| found |= f.resolve(v) == value);
+            found
+        });
+        if !read {
+            f.remove_inst(inst);
+        }
+    }
 }
 
 /// The arms of the branch at the end of `head`, when selects can replace it.
@@ -187,6 +279,18 @@ fn find(f: &Function, head: Block, edges: &[u32], target: VectorTarget) -> Optio
         _ if yes.block == no.block => [direct(yes), direct(no)],
         _ => return None,
     };
+    // Copies of a shared block's constants cost what the branch saves, unless
+    // the choice between them is the condition.
+    let shared = |arm: &Arm| arm.block.is_some_and(|b| edges[b.index()] != 1);
+    let [a, b] = [&arms[0].join.args, &arms[1].join.args];
+    if arms.iter().any(shared)
+        && (yes.block == no.block
+            || !a.iter().zip(b).all(|(&a, &b)| {
+                f.resolve(a) == f.resolve(b) || FlagChoice::find(f, [*cond, a, b]).is_some()
+            }))
+    {
+        return None;
+    }
     let work = arms.iter().flat_map(|arm| {
         arm.body.iter().filter(|&&i| {
             !matches!(
@@ -281,10 +385,18 @@ fn float_select(f: &Function, cond: Value, ty: Type, target: VectorTarget) -> bo
 
 fn arm(f: &Function, dest: &BlockCall, edges: &[u32]) -> Option<Arm> {
     let block = dest.block;
-    if edges[block.index()] != 1 || !f.block_params(block).is_empty() {
+    if edges[block.index()] == LONG || !f.block_params(block).is_empty() {
         return None;
     }
     let (&term, body) = f.block_insts(block).split_last()?;
+    // Another branch still needs a shared block. Only constants are copied.
+    if edges[block.index()] != 1
+        && !body
+            .iter()
+            .all(|&i| matches!(f.inst_data(i), InstData::Iconst { .. }))
+    {
+        return None;
+    }
     let InstData::Jump { dest: join } = f.inst_data(term) else {
         return None;
     };
@@ -338,6 +450,47 @@ mod tests {
             let [old, new] =
                 [&before, &after].map(|m| Interpreter::new(m).call("run", &[Val::I32(x as _)]));
             assert_eq!(old, new, "{x}");
+        }
+    }
+
+    /// `x + y` stands for both arms only where it is the arm for other x than
+    /// zero.
+    #[test]
+    fn an_arm_that_covers_the_other_one_agrees_on_either_side() {
+        for (cc, yes, no, covers) in [
+            ("ne", "v4", "v1", true),
+            ("ne", "v1", "v4", false),
+            ("eq", "v1", "v4", true),
+            ("eq", "v4", "v1", false),
+        ] {
+            let sum = "v4 = iadd v1, v0\n";
+            let body = |arm| if arm == "v4" { sum } else { "" };
+            let source = format!(
+                "func @run(i32, i32) -> i32 {{
+                block0(v0: i32, v1: i32):
+                    v2 = iconst.i32 0
+                    v3 = icmp.{cc} v0, v2
+                    brif v3, block1, block2
+                block1:
+                    {}jump block3({yes})
+                block2:
+                    {}jump block3({no})
+                block3(v5: i32):
+                    return v5
+                }}",
+                body(yes),
+                body(no),
+            );
+            let before = keel_ir::parse(&source).unwrap();
+            let mut after = before.clone();
+            assert!(run(&mut after.functions[0], VectorTarget::Portable));
+            keel_ir::verify_module(&after).unwrap();
+            assert_eq!(!after.to_string().contains("select"), covers, "{after}");
+            for x in [0, 1, 5, u32::MAX] {
+                let args = [Val::I32(x), Val::I32(7)];
+                let [old, new] = [&before, &after].map(|m| Interpreter::new(m).call("run", &args));
+                assert_eq!(old, new, "{x} in {source}");
+            }
         }
     }
 
@@ -398,6 +551,76 @@ mod tests {
                 "{target:?} {source}"
             );
             keel_ir::verify_module(&module).unwrap();
+        }
+    }
+
+    #[test]
+    fn arms_that_share_constants_become_one_condition() {
+        // `(u8)(c & ~32) - 65 < 26 || c == 95`, as range-checks leaves it.
+        let source = "func @run(i8) -> i32 {
+        block0(v0: i8):
+            v1 = iconst.i8 -33
+            v2 = and v0, v1
+            v3 = iconst.i8 -65
+            v4 = iadd v2, v3
+            v5 = iconst.i8 25
+            v6 = icmp.ule v4, v5
+            brif v6, block1, block4
+        block1:
+            v7 = iconst.i32 1
+            jump block3(v7)
+        block2:
+            v8 = iconst.i32 0
+            jump block3(v8)
+        block3(v9: i32):
+            return v9
+        block4:
+            v10 = iconst.i8 95
+            v11 = icmp.eq v0, v10
+            brif v11, block1, block2
+        }";
+        for (source, flags) in [
+            (source.to_string(), true),
+            // The same choice as an AND, and with the branches inverted.
+            (
+                source
+                    .replace("iconst.i32 1", "iconst.i32 3")
+                    .replace("iconst.i32 0", "iconst.i32 1")
+                    .replace("iconst.i32 3", "iconst.i32 0"),
+                true,
+            ),
+            // Other constants would need copies and selects.
+            (source.replace("iconst.i32 1", "iconst.i32 7"), false),
+        ] {
+            let before = keel_ir::parse(&source).unwrap();
+            let mut after = before.clone();
+            assert_eq!(run(&mut after.functions[0], VectorTarget::Portable), flags);
+            keel_ir::verify_module(&after).unwrap();
+            let text = after.to_string();
+            let blocks = after.functions[0].blocks().count();
+            assert_eq!(blocks, if flags { 1 } else { 5 }, "{text}");
+            assert!(!text.contains("select"), "{text}");
+            for x in 0..=255 {
+                let [old, new] =
+                    [&before, &after].map(|m| Interpreter::new(m).call("run", &[Val::I8(x)]));
+                assert_eq!(old, new, "{x} {text}");
+            }
+        }
+        // The shared block is left to a branch that cannot use it as an arm.
+        let kept = source.replace("v2 = and v0, v1", "v2 = udiv v0, v1");
+        let kept = kept.replace(
+            "v11 = icmp.eq v0, v10",
+            "v12 = udiv v0, v10\n v13 = udiv v12, v10\n v11 = icmp.eq v13, v10",
+        );
+        let before = keel_ir::parse(&kept).unwrap();
+        let mut after = before.clone();
+        assert!(run(&mut after.functions[0], VectorTarget::Portable));
+        keel_ir::verify_module(&after).unwrap();
+        assert_eq!(after.functions[0].blocks().count(), 4, "{after}");
+        for x in 0..=255 {
+            let [old, new] =
+                [&before, &after].map(|m| Interpreter::new(m).call("run", &[Val::I8(x)]));
+            assert_eq!(old, new, "{x} {after}");
         }
     }
 
