@@ -1250,6 +1250,37 @@ block0(v0: ptr):
 }
 
 #[test]
+fn size_reads_a_null_base_that_the_memory_compare_also_takes_as_its_immediate() {
+    let source = r#"
+func @is_null(i64) -> i8 uext cc(c) {
+block0(v0: i64):
+    v1 = iconst.i64 0
+    v2 = inttoptr.ptr v1
+    v3 = iconst.i64 3
+    v4 = shl v0, v3
+    v5 = ptradd v2, v4
+    v6 = load.ptr v5
+    v7 = icmp.eq v6, v2
+    return v7
+}
+"#;
+    let module = crate::codegen::parse(source);
+    let request = keel_codegen::Request::new(
+        Target::X86_64LinuxGnu,
+        CodegenPipeline {
+            selector: &SelectionTier::Full,
+            allocator: &AllocationTier::Full,
+        },
+    )
+    .emission(options(CodegenGoal::Size));
+    let text = request.text(&module).unwrap();
+    let body = function(&text, "is_null");
+    assert!(body.contains("cmp\tqword ptr ["), "{text}");
+    // The compare's base register is the null pointer, built by `xor`.
+    assert!(body.contains("\txor\t"), "{text}");
+}
+
+#[test]
 fn size_increments_only_ordinary_same_address_memory() {
     let source = r#"
 func @increment(ptr, ptr) {

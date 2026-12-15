@@ -933,7 +933,10 @@ fn fold_memory_compare_immediates(
             edge_operands.remove(condition);
             operands.extend(edge_operands);
         }
-        selection.set_operands(compare, operands);
+        // The compare reads the address and nothing else. Its immediate is
+        // already in the cover, so that fold applies to none of these, even
+        // to an address register that holds the same value.
+        selection.set_exact_operands(compare, operands);
         selection.claim(Cover::X86CompareMemory, compare);
         selection
             .compare_memory_immediate
