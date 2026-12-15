@@ -932,6 +932,60 @@ fn exception_tables_among_the_constants_stay() {
     assert_eq!(section_in(&exe, "__TEXT", "__const").len(), all / 3 * 2);
 }
 
+/// A local symbol of a removed copy is listed once when the copy that
+/// stays has the same name, as two objects with the same static function
+/// have, or when an earlier removed copy has it. Every other name of a
+/// removed copy stays.
+#[test]
+fn a_folded_copy_with_the_same_local_name_is_listed_once() {
+    let unit = |n: u32| {
+        format!(
+            "_helper:\n{BODY}_unique{n}:\n{BODY}.globl _public{n}\n_public{n}:\n{BODY}{}",
+            table(&format!("_table{n}"), &["_helper", &format!("_unique{n}")])
+        )
+    };
+    // Two symbols that stay can also share a name and an address: a label
+    // at the end of one object's code and one at the start of the next
+    // object's. Both are listed, as without folding.
+    let first = format!(
+        "{}{}{}_edge:\n",
+        main_calling(&["_public1", "_public2"]),
+        unit(1),
+        table("_edges1", &["_edge"])
+    );
+    // A name that the copy that stays does not have, in two removed copies.
+    let twin = |n: u32| format!("_twin:\n{BODY}{}", table(&format!("_twins{n}"), &["_twin"]));
+    let second = format!(
+        "_edge:\nret\n{}{}{}",
+        table("_edges2", &["_edge"]),
+        unit(2),
+        twin(2)
+    );
+    let third = format!("{}{}", unit(3), twin(3));
+    let count = |exe: &Executable, name: &str| {
+        let file = object::File::parse(exe.bytes.as_slice()).unwrap();
+        file.symbols().filter(|s| s.name() == Ok(name)).count()
+    };
+    for dead_strip in [false, true] {
+        let off = link_with(&[&first, &second, &third], options(false, dead_strip));
+        assert_eq!(count(&off, "_helper"), 3);
+        assert_eq!(count(&off, "_twin"), 2);
+        let on = link_with(&[&first, &second, &third], options(true, dead_strip));
+        assert_eq!(count(&on, "_helper"), 1);
+        assert_eq!(count(&on, "_twin"), 1);
+        for table in ["_twins2", "_twins3"] {
+            assert_eq!(pointers::<1>(&on, table), [symbol(&on, "_helper")]);
+        }
+        assert_eq!(count(&on, "_edge"), 2);
+        assert_eq!(pointers::<1>(&on, "_edges1"), pointers::<1>(&on, "_edges2"));
+        for name in ["_unique1", "_unique2", "_unique3", "_public1", "_public2"] {
+            assert_eq!(count(&on, name), 1, "{name}");
+            assert_eq!(symbol(&on, name), symbol(&on, "_helper"), "{name}");
+        }
+        assert_eq!(pointers::<2>(&on, "_table3"), [symbol(&on, "_helper"); 2]);
+    }
+}
+
 /// A program whose functions fold still runs and unwinds: C++ templates
 /// that throw and catch through folded code, linked from Clang objects.
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]

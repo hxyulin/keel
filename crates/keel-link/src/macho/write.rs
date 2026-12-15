@@ -917,10 +917,27 @@ impl<'data> Linker<'data> {
     /// Static functions and private data, so that backtraces and profilers do
     /// not attribute their addresses to the preceding global. Assembler labels
     /// that start with `L` or `l` stay out, as in ld64.
+    ///
+    /// A copy that folding removed often has the names of the copy that
+    /// stays, because both are one function compiled into two objects. Its
+    /// symbol is left out when an earlier one has the same name and address.
     fn local_symbols(&self, symbols: &mut Vec<u8>, strings: &mut Vec<u8>) -> Result<()> {
+        use std::collections::hash_map::Entry;
         if self.options.strip_local_symbols {
             return Ok(());
         }
+        // The output sections that hold a copy other atoms folded into.
+        let mut merged = vec![false; self.outputs.len()];
+        for &([oi, si, _], _) in &self.folds {
+            if let Some(out) = self.objects[oi].sections[si].output {
+                merged[out] = true;
+            }
+        }
+        // The first name listed at each address, and the other names of an
+        // address that has several. Most addresses have one name, which keeps
+        // the names themselves out of the hash.
+        let mut first: crate::fx::Map<u64, &str> = Default::default();
+        let mut others: crate::fx::Set<(u64, &str)> = Default::default();
         for (oi, object) in self.objects.iter().enumerate() {
             for (si, symbol) in object.symbols.iter().enumerate() {
                 if symbol.kind & 0xf != 0xe
@@ -934,8 +951,24 @@ impl<'data> Linker<'data> {
                 let Some(out) = section.output else {
                     continue;
                 };
-                if section.placed_at((symbol.value - section.address) as usize) {
+                let offset = (symbol.value - section.address) as usize;
+                if section.placed_at(offset) {
                     let address = self.address(Target::Definition(oi, si))?;
+                    if merged[out] {
+                        let name: &str = symbol.name.as_ref();
+                        let listed = match first.entry(address) {
+                            Entry::Vacant(entry) => {
+                                entry.insert(name);
+                                false
+                            }
+                            Entry::Occupied(entry) => {
+                                *entry.get() == name || !others.insert((address, name))
+                            }
+                        };
+                        if listed && !section.live_at(offset) {
+                            continue;
+                        }
+                    }
                     let ordinal = self.outputs[out].ordinal;
                     nlist(symbols, strings, &symbol.name, 0xe, ordinal, 0, address);
                 }

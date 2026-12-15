@@ -497,6 +497,11 @@ What stays the same with `-x`:
 What is lost: backtraces through `dladdr` or `backtrace_symbols` name only
 exported functions, and tools without a dSYM show addresses.
 
+Under [`--icf`](#identical-code-folding) one kind of local name goes without
+`-x`: a local symbol of a removed copy whose name and address equal those of
+an earlier symbol. Two objects that each compile the same static function
+give that. The entry that stays answers every lookup by name or by address.
+
 ## Section boundary symbols
 
 Raw assembler names `section$start$SEG$SECT` and `section$end$SEG$SECT` resolve
@@ -702,8 +707,10 @@ The copy of a function that stays is the first in input order. The others
 contribute no bytes, relocations, unwind records, FDEs or function starts.
 Under `--dead-strip`, an LSDA referenced only by a removed copy goes too. Every
 symbol of a removed copy stays in the symbol table and the export trie with
-the address of the copy that stays, at the same offset inside it. Debug maps
-describe only the copy that stays.
+the address of the copy that stays, at the same offset inside it. The one
+exception is a local symbol whose name and address equal those of an earlier
+symbol, which is [listed once](#local-symbols). Debug maps describe only the
+copy that stays.
 
 ### Constants
 
