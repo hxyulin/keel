@@ -746,6 +746,160 @@ pub(super) fn allocate(
     Ok(alloc)
 }
 
+/// Drops the callee-saved registers no instruction names and renames the rest
+/// into as few of Darwin's pairs as they fit.
+///
+/// The allocator hands the registers out in pool order, so its own choice
+/// fills the pairs. Later steps empty registers again: a removed local copy,
+/// a constant built at its copies, and a stack address or constant folded
+/// into every instruction that reads it. `unwritten` tells the values of the
+/// last kind whose definition emits nothing; any other value's register counts
+/// as named, read or not. A register emptied this way was still saved, and one
+/// emptied between two others left a pair holding one register.
+///
+/// The renaming is a permutation of the pool's registers, applied to every
+/// location, so it keeps the allocation's interference. Registers outside the
+/// pool stay where they are: those inline assembly clobbers, the base
+/// register and the far spill register are `pinned`, and a moved register
+/// fills the other half of a pinned register's pair first.
+pub(super) fn pack_saved_registers(
+    alloc: &mut Allocation,
+    pools: &Pools,
+    unwritten: impl Fn(Value) -> bool,
+    asm_saved: &[u8],
+    asm_float_saved: &[u8],
+    moves_sp: bool,
+) {
+    if alloc.callee_saved_used.is_empty() && alloc.float_callee_saved_used.is_empty() {
+        return;
+    }
+    let bit = |r: u8| 1u32.checked_shl(r.into()).unwrap_or(0);
+    let mask = |registers: &[u8]| registers.iter().fold(0, |mask, &r| mask | bit(r));
+    // The used registers that no location has named yet. Most functions
+    // name them all within a few values, and the scan stops there.
+    let mut unnamed = (
+        mask(&alloc.callee_saved_used),
+        mask(&alloc.float_callee_saved_used),
+    );
+    let names = |unnamed: (u32, u32), loc| match loc {
+        Loc::Reg(r) => unnamed.0 & bit(r) != 0,
+        Loc::FReg(r) => unnamed.1 & bit(r) != 0,
+        Loc::Stack(_) | Loc::Remat(_) => false,
+    };
+    let name = |unnamed: &mut (u32, u32), loc| match loc {
+        Loc::Reg(r) => unnamed.0 &= !bit(r),
+        Loc::FReg(r) => unnamed.1 &= !bit(r),
+        Loc::Stack(_) | Loc::Remat(_) => {}
+    };
+    'locations: for half in &alloc.locs {
+        for (index, loc) in half.iter().enumerate() {
+            if unnamed == (0, 0) {
+                break 'locations;
+            }
+            if let Some(loc) = *loc
+                && names(unnamed, loc)
+                && !unwritten(Value::new(index))
+            {
+                name(&mut unnamed, loc);
+            }
+        }
+    }
+    if unnamed != (0, 0) {
+        alloc
+            .edits
+            .for_each_binding(|_, loc| name(&mut unnamed, loc));
+        alloc.edits.for_each_transfer(|(dst, src)| {
+            name(&mut unnamed, dst);
+            name(&mut unnamed, src);
+        });
+    }
+    alloc.callee_saved_used.retain(|&r| unnamed.0 & bit(r) == 0);
+    alloc
+        .float_callee_saved_used
+        .retain(|&r| unnamed.1 & bit(r) == 0);
+
+    let mut pinned = bit(BASE) * u32::from(moves_sp);
+    pinned |= asm_saved.iter().fold(0, |mask, &r| mask | bit(r));
+    let float_pinned = asm_float_saved.iter().fold(0, |mask, &r| mask | bit(r));
+    let gpr_renames = fill_pairs(&mut alloc.callee_saved_used, pools.callee_saved, pinned, 19);
+    let fpr_renames = fill_pairs(
+        &mut alloc.float_callee_saved_used,
+        pools.float_callee_saved,
+        float_pinned,
+        8,
+    );
+    if gpr_renames.is_empty() && fpr_renames.is_empty() {
+        return;
+    }
+    let rename = |renames: &[(u8, u8)], r: u8| {
+        renames
+            .iter()
+            .find_map(|&(a, b)| (r == a).then_some(b).or((r == b).then_some(a)))
+            .unwrap_or(r)
+    };
+    let map = |loc| match loc {
+        Loc::Reg(r) => Loc::Reg(rename(&gpr_renames, r)),
+        Loc::FReg(r) => Loc::FReg(rename(&fpr_renames, r)),
+        loc => loc,
+    };
+    for loc in alloc.locs.iter_mut().flatten().flatten() {
+        *loc = map(*loc);
+    }
+    alloc.edits.map_locations(map);
+}
+
+/// Moves `used`, registers of `pool`, into the fewest pairs counted from
+/// `first`, and gives the registers exchanged. A pair holding a `pinned`
+/// register is saved anyway, so its free half is filled first. `used` is
+/// left alone when it already takes the fewest pairs.
+fn fill_pairs(used: &mut Vec<u8>, pool: &[u8], pinned: u32, first: u8) -> Vec<(u8, u8)> {
+    let bit = |r: u8| 1u32.checked_shl(r.into()).unwrap_or(0);
+    let mask = |registers: &[u8]| registers.iter().fold(0, |mask, &r| mask | bit(r));
+    let partner = |r: u8| first + ((r - first) ^ 1);
+    // The lower register of every pair, and the pairs that `registers` or a
+    // pinned register take.
+    let lower = (first..32).step_by(2).fold(0, |mask, r| mask | bit(r));
+    let pairs = |registers: u32| {
+        let saved = registers | pinned;
+        ((saved | saved >> 1) & lower).count_ones()
+    };
+    let free_slots = mask(pool) & !pinned & !(bit(first) - 1);
+    let free = |r: u8| free_slots & bit(r) != 0;
+    let used_mask = mask(used);
+    if used.is_empty() || used_mask & !free_slots != 0 {
+        return Vec::new();
+    }
+    // Most frames are packed already: no choice takes fewer pairs than the
+    // pinned ones, their free halves filled, and whole pairs for the rest.
+    let beside_pinned = (((pinned & lower) << 1) | ((pinned >> 1) & lower)) & free_slots;
+    let rest = (used.len() as u32).saturating_sub(beside_pinned.count_ones());
+    if pairs(used_mask) <= pairs(0) + rest.div_ceil(2) {
+        return Vec::new();
+    }
+    let mut slots: Vec<u8> = pool.iter().copied().filter(|&r| free(r)).collect();
+    slots.sort_unstable_by_key(|&r| {
+        let rank = if pinned & bit(partner(r)) != 0 {
+            0
+        } else if free(partner(r)) {
+            1
+        } else {
+            2
+        };
+        (rank, r)
+    });
+    slots.truncate(used.len());
+    if pairs(mask(&slots)) >= pairs(used_mask) {
+        return Vec::new();
+    }
+    slots.sort_unstable();
+    let renames = (used.iter().filter(|r| !slots.contains(r)))
+        .copied()
+        .zip(slots.iter().copied().filter(|r| !used.contains(r)))
+        .collect();
+    *used = slots;
+    renames
+}
+
 /// Adds the registers inline assembly clobbers, and the base register of
 /// a function that moves `sp`, to those the prologue saves.
 ///
@@ -889,4 +1043,56 @@ fn register_tail_call(sig: &Signature) -> bool {
                     Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::Ptr
                 )
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fill_pairs;
+
+    const POOL: &[u8] = &[19, 20, 21, 22, 23, 24, 25, 26, 27, 28];
+
+    fn filled(used: &[u8], pool: &[u8], pinned: &[u8]) -> (Vec<u8>, Vec<(u8, u8)>) {
+        let mut used = used.to_vec();
+        let pinned = pinned.iter().fold(0, |mask, &r| mask | 1 << r);
+        let renames = fill_pairs(&mut used, pool, pinned, 19);
+        (used, renames)
+    }
+
+    #[test]
+    fn registers_move_only_to_save_a_pair() {
+        // A gap closes; the register that stays keeps its place.
+        assert_eq!(filled(&[19, 22], POOL, &[]), (vec![19, 20], vec![(22, 20)]));
+        assert_eq!(filled(&[20, 23, 26], POOL, &[]).0, [19, 20, 21]);
+        // Two pairs for three or four registers are the fewest already, in
+        // any two pairs.
+        for used in [&[19, 20, 21][..], &[19, 20, 22], &[21, 22, 27, 28], &[23]] {
+            assert_eq!(filled(used, POOL, &[]), (used.to_vec(), vec![]));
+        }
+    }
+
+    #[test]
+    fn the_free_half_of_a_pinned_pair_fills_first() {
+        // x22 and x28 are saved whatever the allocator used.
+        assert_eq!(filled(&[19], POOL, &[22]), (vec![21], vec![(19, 21)]));
+        assert_eq!(
+            filled(&[19, 20], POOL, &[22, 28]),
+            (vec![21, 27], vec![(19, 21), (20, 27)])
+        );
+        // Three registers and one pinned pair take two pairs either way.
+        assert_eq!(filled(&[19, 20, 21], POOL, &[22]).1, []);
+        // The base register x19 leaves x20 for the first value.
+        let pool: Vec<u8> = (20..=28).collect();
+        assert_eq!(filled(&[21], &pool, &[19]), (vec![20], vec![(21, 20)]));
+    }
+
+    #[test]
+    fn registers_outside_the_pool_are_never_taken() {
+        // x21 is not the allocator's, so the pinned x22 stays alone.
+        assert_eq!(filled(&[19], &[19, 20], &[22]).1, []);
+        // A pool with half of a pair: that half comes after whole pairs.
+        assert_eq!(
+            filled(&[20, 23], &[20, 22, 23, 24], &[]),
+            (vec![23, 24], vec![(20, 24)])
+        );
+    }
 }

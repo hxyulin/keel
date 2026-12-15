@@ -406,8 +406,18 @@ d14/d15 as pairs, general pairs first, each with its lower-numbered register at
 the higher address. A Darwin frame therefore saves the partner of every saved
 register, which gives the frame a compact encoding and no `__eh_frame` entry.
 An odd register of the last pair already had 16 bytes, so most frames keep
-their size. A frame that saves halves of two or more pairs, such as x28 for a
-far spill area beside x19, gains 16 bytes and one store and load per pair.
+their size. Half a pair elsewhere would cost 16 bytes and a store and a load,
+so the registers are packed before the frame is laid out. The allocator hands
+them out in order, and later steps empty some again: a removed argument copy,
+a constant built at each of its copies, a stack address or constant folded
+into every instruction that reads it, whose definition then emits nothing. An
+emptied register is not saved. A register that lowering still writes stays
+saved, read or not: an `i128` constant is built even when every reader folds
+it. The others are renamed, by a permutation of the allocator's registers
+applied to every location, into the fewest pairs. A register the allocator
+does not own keeps its place: one that inline assembly clobbers, x19 as the
+base register, x28 beside a far spill area. Its pair is saved anyway, so a
+renamed register takes the free half of that pair first.
 The `.cfi_offset` rules of a pair run from the higher address down, the order
 from which the system assembler derives the same encoding.
 Linux unwinds from `.eh_frame` alone: it pairs the used registers in ascending

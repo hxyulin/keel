@@ -71,19 +71,16 @@ Lmain_end:
 	.p2align	2
 _fib:
 Lfib_begin:
-	; regalloc: v0=x19 v1=x20 v3=x9 v4=x9 v5=x21 v6=x9 v7=x9 v8=x9 v9=x9
+	; regalloc: v0=x19 v1=x21 v3=x9 v4=x9 v5=x20 v6=x9 v7=x9 v8=x9 v9=x9
 	.cfi_startproc
 	stp	x29, x30, [sp, #-16]!
 	mov	x29, sp
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	stp	x22, x21, [sp, #-32]!
-	stp	x20, x19, [x29, #-16]
+	stp	x20, x19, [sp, #-16]!
 	.cfi_offset x19, -24
 	.cfi_offset x20, -32
-	.cfi_offset x21, -40
-	.cfi_offset x22, -48
 	mov	x19, x0
 Lfib_block0:
 	; v1 = iconst.i64 2
@@ -100,7 +97,7 @@ Lfib_block1:
 	; v5 = call @fib(v4)
 	mov	x0, x9
 	bl	_fib
-	mov	x21, x0
+	mov	x20, x0
 	; v6 = isub v0, v1
 	sub	x9, x19, #2
 	; v7 = call @fib(v6)
@@ -108,12 +105,11 @@ Lfib_block1:
 	bl	_fib
 	mov	x9, x0
 	; v8 = iadd v5, v7
-	add	x9, x21, x9
+	add	x9, x20, x9
 	; jump block2(v8)
 Lfib_block2:
 	; return v9
 	mov	x0, x9
-	ldp	x22, x21, [x29, #-32]
 	ldp	x20, x19, [x29, #-16]
 	mov	sp, x29
 	ldp	x29, x30, [sp], #16

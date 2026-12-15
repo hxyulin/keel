@@ -1396,7 +1396,6 @@ impl<'a> FunctionCompiler<'a> {
             }
             asm_saved.push(FAR_SPILL);
         }
-        plan::add_saved_registers(&mut alloc, asm_saved, asm_float_saved, moves_sp, !linux);
         // Slot offsets are aligned, so an `sp` aligned to the largest slot
         // alignment gives aligned addresses. `sp` is 16-byte aligned; the
         // prologue rounds it down further for slots aligned above that.
@@ -1410,54 +1409,6 @@ impl<'a> FunctionCompiler<'a> {
         );
         let realign = Some(stack_slot_offsets.align(func)).filter(|&align| align > 16);
         let frame_size = offset.next_multiple_of(16);
-        let pairs = alloc.callee_saved_used.len().div_ceil(2)
-            + alloc.float_callee_saved_used.len().div_ceil(2);
-        let total_frame = frame_size.saturating_add(16 * pairs);
-        if total_frame > MAX_FRAME_SIZE {
-            return Err(err(format!("frame of {total_frame} bytes is too large")));
-        }
-        let entry_shortcut = (goal == crate::CodegenGoal::Speed
-            && pipeline.allocator.uses_bounded_allocation()
-            && frame_size != 0
-            && !has_inline_asm
-            && module.files.is_empty()
-            && func.debug_loc.is_none()
-            && func.debug_vars.is_empty())
-        .then(|| entry_shortcut::TaggedConversion::analyze(func))
-        .flatten();
-        let struct_homes = calls.param_areas.iter().any(Option::is_some);
-        let frameless = !struct_homes
-            && plan::frameless(
-                func,
-                has_tls_getter || debug_frame || func.debug_loc.is_some(),
-                frame_size,
-                incoming,
-                &alloc,
-                goal == crate::CodegenGoal::Size || covers.selection.trees,
-                inline_copies,
-            );
-        let share_returns = !func.attrs.optnone
-            && !frameless
-            && !has_inline_asm
-            && func.personality.is_none()
-            && !func.attrs.naked
-            && !func.attrs.interrupt
-            && !func.sig.returns_twice
-            && func.debug_loc.is_none()
-            && func.debug_vars.is_empty()
-            && (frame_size != 0
-                || !alloc.callee_saved_used.is_empty()
-                || !alloc.float_callee_saved_used.is_empty())
-            && func
-                .blocks()
-                .filter(|&b| {
-                    func.block_insts(b)
-                        .last()
-                        .is_some_and(|&i| matches!(func.inst_data(i), InstData::Return { .. }))
-                })
-                .take(2)
-                .count()
-                == 2;
         let plan::Covers {
             selection,
             absolute_values,
@@ -1493,6 +1444,79 @@ impl<'a> FunctionCompiler<'a> {
                 })
             }
         };
+        // The folds come first: a value folded into every use has a register
+        // that no instruction names, and the frame does not save it. That
+        // holds where `lower_constant!` skips the definition. A cover or a
+        // tree rule that owns the definition lowers it its own way, and the
+        // `i128` lowering builds a constant whether or not anything reads it.
+        if !linux {
+            let unwritten = |value: Value| {
+                folded_values.contains(&value)
+                    && func.value_type(value) != Type::I128
+                    && matches!(
+                        func.value_def(value),
+                        ValueDef::Result(inst, _) if selection.owner(inst).is_none()
+                            && !selection.matches.contains_key(&inst)
+                    )
+            };
+            plan::pack_saved_registers(
+                &mut alloc,
+                &pools,
+                unwritten,
+                &asm_saved,
+                &asm_float_saved,
+                moves_sp,
+            );
+        }
+        plan::add_saved_registers(&mut alloc, asm_saved, asm_float_saved, moves_sp, !linux);
+        let pairs = alloc.callee_saved_used.len().div_ceil(2)
+            + alloc.float_callee_saved_used.len().div_ceil(2);
+        let total_frame = frame_size.saturating_add(16 * pairs);
+        if total_frame > MAX_FRAME_SIZE {
+            return Err(err(format!("frame of {total_frame} bytes is too large")));
+        }
+        let entry_shortcut = (goal == crate::CodegenGoal::Speed
+            && pipeline.allocator.uses_bounded_allocation()
+            && frame_size != 0
+            && !has_inline_asm
+            && module.files.is_empty()
+            && func.debug_loc.is_none()
+            && func.debug_vars.is_empty())
+        .then(|| entry_shortcut::TaggedConversion::analyze(func))
+        .flatten();
+        let struct_homes = calls.param_areas.iter().any(Option::is_some);
+        let frameless = !struct_homes
+            && plan::frameless(
+                func,
+                has_tls_getter || debug_frame || func.debug_loc.is_some(),
+                frame_size,
+                incoming,
+                &alloc,
+                goal == crate::CodegenGoal::Size || selection.trees,
+                inline_copies,
+            );
+        let share_returns = !func.attrs.optnone
+            && !frameless
+            && !has_inline_asm
+            && func.personality.is_none()
+            && !func.attrs.naked
+            && !func.attrs.interrupt
+            && !func.sig.returns_twice
+            && func.debug_loc.is_none()
+            && func.debug_vars.is_empty()
+            && (frame_size != 0
+                || !alloc.callee_saved_used.is_empty()
+                || !alloc.float_callee_saved_used.is_empty())
+            && func
+                .blocks()
+                .filter(|&b| {
+                    func.block_insts(b)
+                        .last()
+                        .is_some_and(|&i| matches!(func.inst_data(i), InstData::Return { .. }))
+                })
+                .take(2)
+                .count()
+                == 2;
         let dispatch_tails = crate::dispatch_tail::plan(
             func,
             module,
@@ -4691,9 +4715,25 @@ impl<'a> FunctionCompiler<'a> {
         true
     }
 
+    /// Whether the prologue saves `loc`, where it is a callee-saved register.
+    /// The prologue takes its list from the allocation, before lowering, so
+    /// lowering must write no callee-saved register outside it.
+    fn frame_saves(&self, loc: Loc) -> bool {
+        match loc {
+            Loc::Reg(r) if REGISTERS.callee_saved.contains(&r) => {
+                self.alloc.callee_saved_used.contains(&r)
+            }
+            Loc::FReg(r) if REGISTERS.float_callee_saved.contains(&r) => {
+                self.alloc.float_callee_saved_used.contains(&r)
+            }
+            _ => true,
+        }
+    }
+
     /// Moves a value between locations. A register copy may also copy
     /// the unspecified upper bits of a narrow value.
     fn emit_move(&mut self, dst: Loc, src: Loc) {
+        debug_assert!(self.frame_saves(dst), "the frame does not save {dst:?}");
         if crate::lowering::is_register_move(dst, src) {
             crate::backend_profile::count(crate::backend_profile::Counter::RegisterMoves);
         }
@@ -5052,7 +5092,13 @@ impl<'a> FunctionCompiler<'a> {
     fn def_reg(&self, result: Option<Value>) -> u8 {
         let value = result.expect("instruction has a result");
         match self.defined(value) {
-            Some(Loc::Reg(r)) => r,
+            Some(Loc::Reg(r)) => {
+                debug_assert!(
+                    self.frame_saves(Loc::Reg(r)),
+                    "the frame does not save x{r}"
+                );
+                r
+            }
             Some(Loc::Remat(_)) => unreachable!("a lowered instruction cannot define a recipe"),
             _ => S0,
         }
@@ -5062,7 +5108,13 @@ impl<'a> FunctionCompiler<'a> {
     fn def_freg(&self, result: Option<Value>) -> u8 {
         let value = result.expect("instruction has a result");
         match self.defined(value) {
-            Some(Loc::FReg(r)) => r,
+            Some(Loc::FReg(r)) => {
+                debug_assert!(
+                    self.frame_saves(Loc::FReg(r)),
+                    "the frame does not save v{r}"
+                );
+                r
+            }
             Some(Loc::Remat(_)) => unreachable!("a float instruction cannot define a recipe"),
             _ => FS0,
         }

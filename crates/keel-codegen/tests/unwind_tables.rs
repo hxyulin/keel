@@ -341,6 +341,158 @@ fn darwin_saved_registers_take_compact_unwind() {
     assert!(text.contains("stp\tx19, x20, "), "{text}");
 }
 
+/// Links `object`, built from `programs/saved_pairs.keel`, with its C driver
+/// and runs the result: each function returns what it computes and restores
+/// every callee-saved register.
+fn run_saved_pairs(name: &str, object: &[u8]) {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        use std::{fs, process::Command};
+        let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("saved_pairs.o"), object).unwrap();
+        let result = Command::new("/usr/bin/clang")
+            .args(["saved_pairs.o", "-o", "saved_pairs"])
+            .arg(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/programs/saved_pairs.c"
+            ))
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let run = Command::new(dir.join("saved_pairs")).output().unwrap();
+        assert!(
+            run.status.success(),
+            "{name}: {}",
+            String::from_utf8_lossy(&run.stdout)
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    let _ = (name, object);
+}
+
+/// The allocator fills the pairs in order, and later steps empty registers
+/// again: a constant built at its copies, a stack address folded into every
+/// access, a removed argument copy. The frame saves none of the emptied
+/// registers, and those left fill pairs: with each other, or with a register
+/// that inline assembly pins, which never moves.
+#[test]
+fn darwin_frames_fill_pairs_after_registers_empty() {
+    use keel_codegen::CodegenGoal;
+    const FRAME: u32 = 0x0400_0000;
+    const X19_X20: u32 = 0x1;
+    const X21_X22: u32 = 0x2;
+    const D10_D11: u32 = 0x200;
+    let source = include_str!("programs/saved_pairs.keel");
+    let module = keel_ir::parse(source).unwrap();
+    keel_ir::verify_module(&module).unwrap();
+    for (name, selector, allocation, goal, pressure_schedule, args, wrap, wide) in [
+        // Both dense configurations build the constants of `p_args` at its
+        // calls, leave the arguments of `p_wrap` where they arrive and give
+        // the shift count of `p_wide` no register.
+        (
+            "size",
+            SelectionTier::Full,
+            AllocationTier::Full,
+            CodegenGoal::Size,
+            false,
+            X19_X20,
+            0,
+            X19_X20,
+        ),
+        (
+            "pressure",
+            SelectionTier::Full,
+            AllocationTier::Bounded,
+            CodegenGoal::Speed,
+            true,
+            X19_X20,
+            0,
+            X19_X20,
+        ),
+        // Without them `p_args` keeps four registers and `p_wrap` one.
+        (
+            "plain",
+            SelectionTier::Full,
+            AllocationTier::Full,
+            CodegenGoal::Speed,
+            false,
+            X19_X20 | X21_X22,
+            X19_X20,
+            X19_X20,
+        ),
+        // The default selector folds no operand before allocation. `p_wide`
+        // then builds its shift count in two registers that nothing reads,
+        // and saves them.
+        (
+            "default",
+            SelectionTier::Covers,
+            AllocationTier::Full,
+            CodegenGoal::Speed,
+            false,
+            X19_X20 | X21_X22,
+            X19_X20,
+            X19_X20 | X21_X22,
+        ),
+    ] {
+        let pipeline = CodegenPipeline {
+            selector: &selector,
+            allocator: &allocation,
+        };
+        let mut emission = EmissionOptions::default();
+        emission.goal = goal;
+        emission.pressure_schedule = pressure_schedule;
+        let request =
+            keel_codegen::Request::new(Target::Aarch64AppleDarwin, pipeline).emission(emission);
+        let text = request.text(&module).unwrap();
+        let object = assemble(
+            &request.program(&module).unwrap(),
+            Target::Aarch64AppleDarwin,
+        );
+        // p_args, p_wrap, p_slot, p_pinned, p_float and p_wide, each in
+        // frame mode with the pairs it saves.
+        assert_eq!(
+            compact_encodings(&object),
+            [
+                FRAME | args,
+                FRAME | wrap,
+                FRAME | X19_X20,
+                FRAME | X21_X22 | D10_D11,
+                FRAME | D10_D11,
+                FRAME | wide,
+            ],
+            "{name}: {text}"
+        );
+        assert!(!has_eh_frame(&object), "{name}: {text}");
+        // The value that crosses the call sits beside the pinned register.
+        let pinned = instructions(&text, "p_pinned");
+        assert!(pinned.contains(&"mov x22, xzr"), "{name}: {text}");
+        assert!(pinned.contains(&"mov\tx21, x0"), "{name}: {text}");
+        let float = instructions(&text, "p_float");
+        let adds = |line: &&str| line.starts_with("fadd\t") && line.ends_with("d10");
+        assert!(float.iter().any(adds), "{name}: {text}");
+        run_saved_pairs(&format!("saved-pairs-{name}"), &object);
+    }
+    // Linux pairs any two registers, so its frames stay as allocated.
+    let pipeline = CodegenPipeline {
+        selector: &SelectionTier::Full,
+        allocator: &AllocationTier::Full,
+    };
+    let text = keel_codegen::Request::new(Target::Aarch64LinuxGnu, pipeline)
+        .text(&module)
+        .unwrap();
+    assert!(
+        instructions(&text, "p_pinned").contains(&"mov\tx19, x0"),
+        "{text}"
+    );
+}
+
 /// A front end with its own personality routine assembles its chunks with
 /// `CompactPersonalities::Any` to keep its landing-pad frames out of
 /// `__eh_frame`. The default keeps a DWARF entry for each.

@@ -101,12 +101,9 @@ Lremat_shift_begin:
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	stp	x22, x21, [sp, #-32]!
-	stp	x20, x19, [x29, #-16]
+	stp	x20, x19, [sp, #-16]!
 	.cfi_offset x19, -24
 	.cfi_offset x20, -32
-	.cfi_offset x21, -40
-	.cfi_offset x22, -48
 	mov	x19, x0
 	mov	x20, x1
 Lremat_shift_block0:
@@ -123,7 +120,6 @@ Lremat_shift_block0:
 	; return v2
 	mov	x0, x9
 	mov	x1, x10
-	ldp	x22, x21, [x29, #-32]
 	ldp	x20, x19, [x29, #-16]
 	mov	sp, x29
 	ldp	x29, x30, [sp], #16

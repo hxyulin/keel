@@ -804,19 +804,14 @@ fn constants_are_built_where_atomics_selects_and_copies_use_them() {
     for built in ["movz\tx0, #0x1", "movz\tx1, #0x0"] {
         assert_eq!(args.iter().filter(|l| **l == built).count(), 2, "{text}");
     }
-    // Count the registers and not the stores: Darwin saves a register with
-    // its compact unwind partner, so the number of stores depends on which
-    // two registers the allocator picks.
-    let kept = (19..=28)
-        .filter(|n| {
-            let name = format!("x{n}");
-            args.iter()
-                .filter(|l| !l.starts_with("stp\t") && !l.starts_with("ldp\t"))
-                .flat_map(|l| l.split(|c: char| !c.is_ascii_alphanumeric()))
-                .any(|word| word == name)
-        })
-        .count();
-    assert_eq!(kept, 2, "{text}");
+    // The two share one pair. The constants held x20 and x21 until each call
+    // built them, and the first result then moved from x22 into x20.
+    let saves: Vec<_> = args.iter().filter(|l| l.starts_with("stp\t")).collect();
+    assert_eq!(
+        saves,
+        [&"stp\tx29, x30, [sp, #-16]!", &"stp\tx20, x19, [sp, #-16]!"],
+        "{text}"
+    );
     // A constant that is also stored keeps its register: one instruction
     // builds it, where building it at both calls and at the store takes
     // three. The zero beside it is only copied, and each call builds it.

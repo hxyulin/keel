@@ -466,10 +466,7 @@ Lk_slot_pad_begin:
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	sub	sp, sp, #32
-	stp	x20, x19, [x29, #-16]
-	.cfi_offset x19, -24
-	.cfi_offset x20, -32
+	sub	sp, sp, #16
 	mov	x9, x0
 Lk_slot_pad_block0:
 	; v1 = stack_addr ss0
@@ -509,7 +506,6 @@ Lk_slot_pad_block2:
 	add	w9, w9, w10
 	; return v10
 	mov	x0, x9
-	ldp	x20, x19, [x29, #-16]
 	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret
@@ -517,7 +513,6 @@ Lk_slot_pad_block1:
 	; intrinsic lifetime_end(v1)
 	; return v3
 	mov	x0, x9
-	ldp	x20, x19, [x29, #-16]
 	mov	sp, x29
 	ldp	x29, x30, [sp], #16
 	ret
