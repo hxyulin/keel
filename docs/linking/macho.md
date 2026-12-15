@@ -762,11 +762,17 @@ Limits:
   fold. For C++ objects, `-fvisibility=hidden` makes template instances
   private and lets their callers fold.
 - A label belongs to the atom that starts at its address, so a label that
-  marks the end of a function is a name of the next atom. When that atom
-  folds, the label takes the address of the copy that stays, which can be
-  before the function it was meant to end. A program that measures code as
-  the difference between an end label and a start label then computes a
-  wrong size. Nothing is reported, so link such a program without `--icf`.
+  marks the end of a function or of a constant is a name of the next atom.
+  The linker cannot tell that it measures the atom before it, and folding
+  moves one without the other. When the next atom folds, the label takes the
+  address of the copy that stays, which can be before the function it was
+  meant to end. When the atom before the label folds and the label's atom
+  stays, a reference to the start reaches the copy that stays, and the label
+  is where it was. A program that measures code as the difference between an
+  end label and a start label, or walks a table from a start label up to an
+  end label, then computes a wrong size or reads other data. Nothing is
+  reported, so link such a program without `--icf`. Compilers reach the end
+  of a constant as its start label plus an offset, which follows the copy.
 
 References: [LLD ICF](https://github.com/llvm/llvm-project/blob/main/lld/MachO/ICF.cpp).
 
