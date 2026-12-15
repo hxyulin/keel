@@ -1,9 +1,12 @@
-//! Identical code folding over the collector's graph.
+//! Identical code and constant folding over the collector's graph.
 //!
 //! Two functions fold when no reader of the image can tell them apart
 //! except by address: their bytes are equal, their fixups have the same
 //! kinds, places and addends and refer to interchangeable targets, and their
 //! unwind records, with the LSDAs those name, are interchangeable too.
+//!
+//! Two constants fold under the same rule when their object files gave
+//! neither a name that can stand for an identity: see [`anonymous`].
 //!
 //! "Interchangeable" is the coarsest partition that is stable under that
 //! rule. Nodes start in one class per signature, which leaves out the nodes
@@ -28,6 +31,7 @@ const COMPACT: u8 = 2;
 const FDE: u8 = 3;
 const CIE: u8 = 4;
 const NATIVE_UNWIND: u8 = 5;
+const CONSTANT: u8 = 6;
 // Fixup forms.
 const SINGLE: u8 = 16;
 const DIFFERENCE: u8 = 17;
@@ -42,8 +46,9 @@ const NODE: u8 = 34;
 /// classes of the nodes they refer to.
 struct Signature<'a> {
     node: u32,
-    /// Whether the node is code that may fold, not only compare.
-    folds: bool,
+    /// Zero for a node that only compares. Otherwise the node may fold, and
+    /// of the nodes in its class the one with the highest rank stays.
+    rank: u8,
     /// Of `shape` and `bytes`. It sorts signatures into candidates for one
     /// class; the shapes and bytes themselves decide.
     hash: u64,
@@ -133,7 +138,7 @@ impl<'g, 'a, 'data> Builder<'g, 'a, 'data> {
     /// Adds the signature that `build` writes for `node`, or nothing when
     /// it finds something it cannot compare. `build` returns the bytes to
     /// compare besides the shape.
-    fn add(&mut self, node: usize, folds: bool, build: impl FnOnce(&mut Self) -> Option<&'a [u8]>) {
+    fn add(&mut self, node: usize, rank: u8, build: impl FnOnce(&mut Self) -> Option<&'a [u8]>) {
         let (shape, edges, lsdas) = (self.shape.len(), self.edges.len(), self.lsdas.len());
         let Some(bytes) = build(self) else {
             self.shape.truncate(shape);
@@ -147,7 +152,7 @@ impl<'g, 'a, 'data> Builder<'g, 'a, 'data> {
         self.list.push(Signature {
             // The graph has at most `u32::MAX` nodes.
             node: node as u32,
-            folds,
+            rank,
             hash: hasher.finish(),
             shape: shape..self.shape.len(),
             bytes,
@@ -262,6 +267,32 @@ impl<'g, 'a, 'data> Builder<'g, 'a, 'data> {
         // copy that stays must sit where the folded one would have.
         let alignment = 1usize.checked_shl(s.alignment)?;
         self.u64((unit.start & (alignment - 1)) as u64);
+        self.body(oi, si, ui)
+    }
+
+    /// An atom of a section that [`constants`] accepts. The section's
+    /// alignment and the atom's place in it are left out: [`rank`] picks a
+    /// copy that is aligned at least as strictly as every copy it replaces.
+    fn constant(&mut self, oi: usize, si: usize, ui: usize) -> Option<&'a [u8]> {
+        let g = self.g;
+        let s = &g.linker.objects[oi].sections[si];
+        let unit = &g.parts[oi][si].units[ui];
+        if unit.start == unit.end {
+            return None;
+        }
+        self.shape.push(CONSTANT);
+        // What selects the output section, where the copy that stays must
+        // be: `__DATA,__const` and `__DATA_CONST,__const` share one.
+        self.text(output_segment(&s.segment, &s.name, s.flags));
+        self.body(oi, si, ui)
+    }
+
+    /// The fixups of an atom, after its section's part of the shape. Returns
+    /// the bytes to compare besides the shape.
+    fn body(&mut self, oi: usize, si: usize, ui: usize) -> Option<&'a [u8]> {
+        let g = self.g;
+        let s = &g.linker.objects[oi].sections[si];
+        let unit = &g.parts[oi][si].units[ui];
         // POINTER_TO_GOT fields, whose bytes the linker ignores. Assemblers
         // leave placeholders there that vary with the field's position.
         self.ignored.clear();
@@ -526,9 +557,64 @@ impl<'g, 'a, 'data> Builder<'g, 'a, 'data> {
     }
 }
 
-/// For each node, the identical earlier copy that replaces it, or
-/// [`UNFOLDED`]. Empty when nothing folds. `function_offsets` gives, for
-/// each unwind record, where its function starts in the atom that owns it.
+/// Whether the atoms of `s` are constants that may fold: a regular section
+/// named `__const`, which the image maps read-only in each segment that the
+/// linker accepts. Compilers put constants there. Any other data section may
+/// be a table that the program walks from end to end, where a missing record
+/// changes what it does.
+fn constants(s: &Section) -> bool {
+    s.name == "__const" && s.flags & 255 == 0
+}
+
+/// For each atom of a section of constants in `o`, whether folding may
+/// remove it: `anonymous[section][atom]`, empty for any other section.
+///
+/// A constant stands for an identity when it has a name: a program may
+/// compare the addresses of two named constants, or export one. Compilers
+/// give a constant without an identity in the source, such as a literal, a
+/// virtual table or a jump table, a linker-private label, which starts with
+/// `l`, or no label. Only those fold. A symbol marked `N_NO_DEAD_STRIP` asks
+/// for its bytes to stay. Code is signed before this is asked.
+fn anonymous(g: &Graph<'_, '_>, oi: usize) -> Vec<Vec<bool>> {
+    let o = &g.linker.objects[oi];
+    let mut anonymous: Vec<Vec<bool>> = o
+        .sections
+        .iter()
+        .zip(&g.parts[oi])
+        .map(|(s, p)| {
+            let folds = p.split && !p.records && constants(s);
+            vec![true; if folds { p.units.len() } else { 0 }]
+        })
+        .collect();
+    for symbol in o.symbols.iter() {
+        let private =
+            symbol.kind & 0x11 == 0 && symbol.desc & 0x20 == 0 && symbol.name.starts_with('l');
+        if symbol.kind & 0xe != 0xe || private {
+            continue;
+        }
+        let Some(si) = symbol.section.checked_sub(1) else {
+            continue;
+        };
+        let Some(atoms) = anonymous.get_mut(si).filter(|atoms| !atoms.is_empty()) else {
+            continue;
+        };
+        let offset = symbol.value.wrapping_sub(o.sections[si].address) as usize;
+        atoms[g.parts[oi][si].atom(offset)] = false;
+    }
+    anonymous
+}
+
+/// The rank of a constant that starts at `start` in `s`: one more than the
+/// base-two logarithm of the alignment its address is known to have. A live
+/// atom keeps its offset modulo the section's alignment, so the copy with
+/// the highest rank meets whatever alignment any copy was given.
+fn rank(s: &Section, start: usize) -> u8 {
+    1 + start.trailing_zeros().min(s.alignment).min(64) as u8
+}
+
+/// For each node, the identical copy that replaces it, or [`UNFOLDED`]. Empty
+/// when nothing folds. `function_offsets` gives, for each unwind record,
+/// where its function starts in the atom that owns it.
 pub(super) fn fold(g: &Graph<'_, '_>, live: &[bool], function_offsets: &[u32]) -> Vec<u32> {
     let linker = g.linker;
     let count = g.nodes.len();
@@ -539,6 +625,7 @@ pub(super) fn fold(g: &Graph<'_, '_>, live: &[bool], function_offsets: &[u32]) -
         32768,
         |oi| {
             let o = &linker.objects[oi];
+            let anonymous = anonymous(g, oi);
             let mut b = Builder::new(g);
             for (si, s) in o.sections.iter().enumerate() {
                 let first = g.first[oi][si];
@@ -547,7 +634,7 @@ pub(super) fn fold(g: &Graph<'_, '_>, live: &[bool], function_offsets: &[u32]) -
                 if g.records(oi, si) {
                     let compact = s.is_compact_unwind();
                     for id in alive {
-                        b.add(id, false, |b| {
+                        b.add(id, 0, |b| {
                             if compact {
                                 b.compact(oi, si, id - first)?;
                             } else {
@@ -558,40 +645,56 @@ pub(super) fn fold(g: &Graph<'_, '_>, live: &[bool], function_offsets: &[u32]) -
                     }
                 } else if s.flags & 0x8000_0400 != 0 {
                     for id in alive {
-                        b.add(id, true, |b| b.code(oi, si, id, first, function_offsets));
+                        b.add(id, 1, |b| b.code(oi, si, id, first, function_offsets));
+                    }
+                } else if !anonymous[si].is_empty() {
+                    for id in alive.filter(|&id| anonymous[si][id - first]) {
+                        let rank = rank(s, g.parts[oi][si].units[id - first].start);
+                        b.add(id, rank, |b| b.constant(oi, si, id - first));
                     }
                 }
             }
             let first = g.unwind_first[oi];
             for id in (first..first + o.unwind.len()).filter(|&id| live[id]) {
-                b.add(id, false, |b| b.native(oi, id - first).map(|()| &[][..]));
+                b.add(id, 0, |b| b.native(oi, id - first).map(|()| &[][..]));
             }
             b.finish()
         },
     );
-    // The records say which atoms are LSDAs. Those outside code compare too.
-    let mut lsdas: Vec<Vec<usize>> = vec![Vec::new(); linker.objects.len()];
+    // The records say which atoms are LSDAs. Those outside code compare too,
+    // and stay where the records that name them expect them.
+    let mut lsda = vec![false; count];
     for signatures in &built {
-        for lsda in &signatures.lsdas {
-            if let Node::Unit(oi, si, _) = g.nodes[lsda.index()]
-                && live[lsda.index()]
+        for node in &signatures.lsdas {
+            if let Node::Unit(oi, si, _) = g.nodes[node.index()]
+                && live[node.index()]
                 && !g.records(oi, si)
                 && linker.objects[oi].sections[si].flags & 0x8000_0400 == 0
             {
-                lsdas[oi].push(lsda.index());
+                lsda[node.index()] = true;
             }
         }
     }
-    lsdas.retain_mut(|nodes| {
-        nodes.sort_unstable();
-        nodes.dedup();
-        !nodes.is_empty()
-    });
+    for signatures in &mut built {
+        for signature in &mut signatures.list {
+            if std::mem::take(&mut lsda[signature.node as usize]) {
+                signature.rank = 0;
+            }
+        }
+    }
+    let mut lsdas: Vec<Vec<usize>> = vec![Vec::new(); linker.objects.len()];
+    for (node, _) in lsda.iter().enumerate().filter(|&(_, &lsda)| lsda) {
+        if let Node::Unit(oi, ..) = g.nodes[node] {
+            lsdas[oi].push(node);
+        }
+    }
+    drop(lsda);
+    lsdas.retain(|nodes| !nodes.is_empty());
     built.extend(crate::parallel::map(lsdas, Vec::len, 1024, |nodes| {
         let mut b = Builder::new(g);
         for id in nodes {
             if let Node::Unit(oi, si, ui) = g.nodes[id] {
-                b.add(id, false, |b| b.atom(oi, si, ui));
+                b.add(id, 0, |b| b.atom(oi, si, ui));
             }
         }
         b.finish()
@@ -609,7 +712,7 @@ pub(super) fn fold(g: &Graph<'_, '_>, live: &[bool], function_offsets: &[u32]) -
     let mut class: Vec<u32> = (0..base).collect();
     let mut graph = Edges {
         nodes: Vec::with_capacity(total),
-        folds: Vec::with_capacity(total),
+        ranks: Vec::with_capacity(total),
         starts: Vec::with_capacity(total + 1),
         edges: Vec::with_capacity(built.iter().map(|s| s.edges.len()).sum()),
     };
@@ -645,7 +748,7 @@ pub(super) fn fold(g: &Graph<'_, '_>, live: &[bool], function_offsets: &[u32]) -
             class[signature.node as usize] = base + local;
             of.push(local);
             graph.nodes.push(signature.node);
-            graph.folds.push(signature.folds);
+            graph.ranks.push(signature.rank);
             graph.starts.push(graph.edges.len());
             graph
                 .edges
@@ -659,7 +762,8 @@ pub(super) fn fold(g: &Graph<'_, '_>, live: &[bool], function_offsets: &[u32]) -
     let mut partition = Partition::new(&graph, of, classes, base, count);
     partition.refine(&graph, &mut class);
 
-    // The first copy in input order stays.
+    // The copy with the highest rank stays: of those, the first in input
+    // order. Code has one rank.
     let mut keepers = vec![UNFOLDED; count];
     let mut any = false;
     for &(begin, end) in &partition.ranges {
@@ -667,13 +771,15 @@ pub(super) fn fold(g: &Graph<'_, '_>, live: &[bool], function_offsets: &[u32]) -
         let folding = || {
             members
                 .iter()
-                .filter(|&&member| graph.folds[member as usize])
-                .map(|&member| graph.nodes[member as usize])
+                .filter(|&&member| graph.ranks[member as usize] != 0)
+                .map(|&member| (graph.ranks[member as usize], graph.nodes[member as usize]))
         };
-        let Some(keeper) = folding().min() else {
+        let Some((_, keeper)) =
+            folding().max_by_key(|&(rank, node)| (rank, std::cmp::Reverse(node)))
+        else {
             continue;
         };
-        for node in folding().filter(|&node| node != keeper) {
+        for (_, node) in folding().filter(|&(_, node)| node != keeper) {
             keepers[node as usize] = keeper;
             any = true;
         }
@@ -685,7 +791,8 @@ pub(super) fn fold(g: &Graph<'_, '_>, live: &[bool], function_offsets: &[u32]) -
 /// it refers to, `edges[starts[s]..starts[s + 1]]`.
 struct Edges {
     nodes: Vec<u32>,
-    folds: Vec<bool>,
+    /// Each signature's [`Signature::rank`].
+    ranks: Vec<u8>,
     starts: Vec<usize>,
     edges: Vec<NodeId>,
 }

@@ -236,8 +236,8 @@ fn different_targets_and_addends_do_not_fold() {
     assert!(!same(&exe, "_import1", "_import2"));
     assert!(same(&exe, "_data1", "_data3"));
     assert!(!same(&exe, "_data1", "_data2"));
-    // Only code folds. Equal constants keep their own addresses, and so do
-    // the functions that name them.
+    // Named constants keep their own addresses, and so do the functions
+    // that name them.
     assert!(!same(&exe, "_one", "_two"));
     assert!(!same(&exe, "_datum1", "_datum2"));
     assert!(same(&exe, "_got1", "_got2"));
@@ -545,6 +545,393 @@ fn owned_units_fold_like_objects() {
     assert_eq!(section(&actual, "__text").len(), 4 * (9 + 3 * 5));
 }
 
+/// The bytes of section `name` in `segment`.
+fn section_in(exe: &Executable, segment: &str, name: &str) -> Vec<u8> {
+    let file = object::File::parse(exe.bytes.as_slice()).unwrap();
+    file.sections()
+        .find(|s| s.segment_name() == Ok(Some(segment)) && s.name() == Ok(name))
+        .map_or(Vec::new(), |s| s.data().unwrap().to_vec())
+}
+/// The address of section `name` in `segment`.
+fn section_address(exe: &Executable, segment: &str, name: &str) -> u64 {
+    let file = object::File::parse(exe.bytes.as_slice()).unwrap();
+    let mut sections = file.sections();
+    let section = sections.find(|s| s.segment_name() == Ok(Some(segment)) && s.name() == Ok(name));
+    section.unwrap().address()
+}
+/// The addresses that the pointers at symbol `table` hold.
+fn pointers<const N: usize>(exe: &Executable, table: &str) -> [u64; N] {
+    let file = object::File::parse(exe.bytes.as_slice()).unwrap();
+    let address = symbol(exe, table);
+    let section = file
+        .sections()
+        .find(|s| (s.address()..s.address() + s.size()).contains(&address))
+        .unwrap();
+    let data = section.data().unwrap();
+    let at = (address - section.address()) as usize;
+    std::array::from_fn(|i| {
+        let raw = u64::from_le_bytes(data[at + i * 8..at + i * 8 + 8].try_into().unwrap());
+        0x1_0000_0000 + (raw & 0xffff_ffff)
+    })
+}
+/// A table `name` that is a root and points at each of `targets`.
+fn table(name: &str, targets: &[&str]) -> String {
+    format!(
+        ".data\n.globl {name}\n.no_dead_strip {name}\n{name}:\n.quad {}\n.section __TEXT,__text\n",
+        targets.join(", ")
+    )
+}
+
+const WORDS: &str = ".quad 0x1122334455667788, 0x99aabbccddeeff00\n";
+
+/// Constants without a name share one copy, in `__TEXT,__const` and, with
+/// pointers that agree, in `__DATA,__const`. Every reference reaches the
+/// copy, and functions that differ only in which copy they read fold too.
+/// Nothing folds unless asked for.
+#[test]
+fn anonymous_constants_share_one_copy() {
+    let unit = |n: u32| {
+        format!(
+            ".globl _read{n}\n_read{n}:\nadrp x0,l_words@PAGE\nldr x0,[x0,l_words@PAGEOFF]\nret\n{}\
+             .section __TEXT,__const\n.p2align 3\nl_words:\n{WORDS}\
+             .section __DATA,__const\n.p2align 3\nl_pointers:\n.quad _shared, l_words+8\n",
+            table(&format!("_table{n}"), &["l_words", "l_pointers"])
+        )
+    };
+    let first = format!(
+        "{}.globl _shared\n_shared:\nret\n{}",
+        main_calling(&["_read1", "_read2", "_shared"]),
+        unit(1)
+    );
+    // Something with a name between the copies shows which one stays.
+    let second = unit(2).replace(
+        "l_words:\n",
+        ".no_dead_strip _between\n_between:\n.quad 5, 6\nl_words:\n",
+    );
+    let sources = [first.as_str(), second.as_str()];
+    for dead_strip in [false, true] {
+        let off = link_with(&sources, options(false, dead_strip));
+        assert_eq!(section_in(&off, "__TEXT", "__const").len(), 48);
+        assert_eq!(section_in(&off, "__DATA_CONST", "__const").len(), 32);
+        assert!(!same(&off, "_read1", "_read2"));
+        assert_ne!(
+            pointers::<2>(&off, "_table1"),
+            pointers::<2>(&off, "_table2")
+        );
+
+        let on = link_with(&sources, options(true, dead_strip));
+        // Equally aligned copies: the first in input order stays.
+        let words = section_in(&on, "__TEXT", "__const");
+        assert_eq!(words, section_in(&off, "__TEXT", "__const")[..32]);
+        assert!(same(&on, "_read1", "_read2"));
+        let [text, data] = pointers(&on, "_table1");
+        assert_eq!([text, data], pointers(&on, "_table2"));
+        assert_eq!(text, section_address(&on, "__TEXT", "__const"));
+        assert_eq!(data, section_address(&on, "__DATA_CONST", "__const"));
+        // The copy that stays still points at the function and the words.
+        assert_eq!(section_in(&on, "__DATA_CONST", "__const").len(), 16);
+        let kept: [u64; 2] = std::array::from_fn(|i| {
+            let raw = section_in(&on, "__DATA_CONST", "__const");
+            0x1_0000_0000
+                + (u64::from_le_bytes(raw[i * 8..i * 8 + 8].try_into().unwrap()) & 0xffff_ffff)
+        });
+        assert_eq!(kept, [symbol(&on, "_shared"), text + 8]);
+    }
+}
+
+/// A constant with a name keeps its own address: a local name, an exported
+/// one, a private extern, a name beside a linker-private label, and a
+/// linker-private label that is marked to stay. An equal constant without
+/// a name does not fold into any of them. A name that only looks
+/// linker-private, on an exported or private extern symbol, counts as a name.
+#[test]
+fn named_constants_keep_their_addresses() {
+    let first = format!(
+        "{}{}.section __TEXT,__const\n.p2align 3\n\
+         _local:\n{WORDS}\
+         .globl _exported\n_exported:\n{WORDS}\
+         .private_extern _hidden\n_hidden:\n{WORDS}\
+         l_beside:\n_aliased:\n{WORDS}\
+         .no_dead_strip l_marked\nl_marked:\n{WORDS}\
+         .globl l_exported\nl_exported:\n{WORDS}\
+         .private_extern l_hidden\nl_hidden:\n{WORDS}\
+         l_anonymous:\n{WORDS}",
+        main_calling(&[]),
+        table(
+            "_table1",
+            &[
+                "_local",
+                "_exported",
+                "_hidden",
+                "l_beside",
+                "l_marked",
+                "l_exported",
+                "l_hidden",
+                "l_anonymous"
+            ]
+        )
+    );
+    let second = format!(
+        "{}.section __TEXT,__const\n.p2align 3\nl_anonymous:\n{WORDS}",
+        table("_table2", &["l_anonymous"])
+    );
+    for dead_strip in [false, true] {
+        let exe = link_with(&[&first, &second], options(true, dead_strip));
+        let mut addresses = pointers::<8>(&exe, "_table1").to_vec();
+        assert_eq!(pointers::<1>(&exe, "_table2"), [addresses[7]]);
+        addresses.dedup();
+        assert_eq!(addresses.len(), 8, "{addresses:x?}");
+        assert_eq!(section_in(&exe, "__TEXT", "__const").len(), 8 * 16);
+    }
+}
+
+/// A label after the last constant of a section starts an empty atom. Two
+/// of them have nothing to compare, and each keeps its own address: a
+/// program walks a table up to such a label.
+#[test]
+fn end_labels_of_constants_keep_their_addresses() {
+    let unit = |n: usize| {
+        format!(
+            "{}.section __TEXT,__const\n.p2align 3\n.globl _list{n}\n.no_dead_strip _list{n}\n\
+             _list{n}:\n{}l_end:\n",
+            table(&format!("_end{n}"), &["l_end"]),
+            ".quad 7\n".repeat(n)
+        )
+    };
+    let first = format!("{}{}", main_calling(&[]), unit(1));
+    let second = unit(2);
+    for dead_strip in [false, true] {
+        let exe = link_with(&[&first, &second], options(true, dead_strip));
+        for n in 1..=2 {
+            let [end] = pointers(&exe, &format!("_end{n}"));
+            assert_eq!(end, symbol(&exe, &format!("_list{n}")) + 8 * n as u64);
+        }
+    }
+}
+
+/// Only the `__const` sections of the read-only segments fold. Equal
+/// bytes stay apart in writable data, in a section that a program may walk
+/// from end to end, in a literal section, and across two output segments.
+#[test]
+fn only_constant_sections_fold() {
+    let places = [
+        ("__DATA", "__data", ".data"),
+        ("__DATA", "__registry", ".section __DATA,__registry"),
+        ("__TEXT", "__registry", ".section __TEXT,__registry"),
+        (
+            "__TEXT",
+            "__literal16",
+            ".section __TEXT,__literal16,16byte_literals",
+        ),
+    ];
+    let unit = |n: u32| {
+        let mut source = String::new();
+        let mut names = Vec::new();
+        for (i, (_, _, directive)) in places.iter().enumerate() {
+            source += &format!("{directive}\n.p2align 4\nl_copy{i}:\n{WORDS}");
+            names.push(format!("l_copy{i}"));
+        }
+        // Both spellings of the second one name the same output section.
+        let segment = ["__DATA", "__DATA_CONST"][n as usize - 1];
+        source += &format!(
+            ".section __TEXT,__const\n.p2align 4\nl_text:\n{WORDS}\
+             .section {segment},__const\n.p2align 4\nl_data:\n{WORDS}"
+        );
+        names.extend(["l_text".to_owned(), "l_data".to_owned()]);
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        source + &table(&format!("_table{n}"), &names)
+    };
+    let first = format!("{}{}", main_calling(&[]), unit(1));
+    let second = unit(2);
+    for dead_strip in [false, true] {
+        let exe = link_with(&[&first, &second], options(true, dead_strip));
+        let (one, two) = (
+            pointers::<6>(&exe, "_table1"),
+            pointers::<6>(&exe, "_table2"),
+        );
+        for (i, (segment, name, _)) in places.iter().enumerate() {
+            assert_ne!(one[i], two[i], "{segment},{name}");
+        }
+        // The two `__const` sections each keep one copy, of their own.
+        assert_eq!(one[4..], two[4..]);
+        assert_ne!(one[4], one[5]);
+        assert_eq!(section_in(&exe, "__TEXT", "__const").len(), 16);
+        assert_eq!(section_in(&exe, "__DATA_CONST", "__const").len(), 16);
+        // The name `__const` alone does not make a literal section fold.
+        // The assembler keeps that name for regular sections, so the type
+        // is set in the objects: the low byte of the section's flags.
+        let literals = |n: u32| {
+            let source = format!(
+                ".subsections_via_symbols\n{}.section __TEXT,__const\nl_literal:\n{WORDS}{}",
+                if n == 1 {
+                    main_calling(&[])
+                } else {
+                    String::new()
+                },
+                table(&format!("_table{n}"), &["l_literal"])
+            );
+            let mut object = keel_asm::assemble_object(&source).unwrap();
+            let name = object
+                .windows(32)
+                .position(|w| w[..16] == *b"__const\0\0\0\0\0\0\0\0\0" && w[16..22] == *b"__TEXT");
+            object[name.unwrap() + 64] = 0xe;
+            object
+        };
+        let objects = [literals(1), literals(2)];
+        let inputs = objects.each_ref().map(|bytes| Input {
+            name: "literals.o",
+            bytes,
+        });
+        let exe = keel_link::link(&inputs, options(true, dead_strip)).unwrap();
+        assert_eq!(section_in(&exe, "__TEXT", "__const").len(), 32);
+    }
+}
+
+/// Constants fold by what their pointers reach, to a fixed point: tables of
+/// functions that fold are one table, and a function and the table of
+/// offsets into it fold as a pair. A table that names another function, or
+/// the same function at another offset, stays apart.
+#[test]
+fn constants_fold_by_what_they_point_to() {
+    let unit = |n: u32| {
+        format!(
+            "_first{n}:\nadd x0,x0,#1\nret\n_second{n}:\nadd x0,x0,#2\nret\n\
+             .globl _switch{n}\n_switch{n}:\nadrp x1,l_offsets{n}@PAGE\nadd x1,x1,l_offsets{n}@PAGEOFF\nldr w2,[x1,x0,lsl #2]\nadd x1,x1,x2\nbr x1\nret\n\
+             .section __DATA,__const\n.p2align 3\n\
+             l_same{n}:\n.quad _first{n}, _second{n}\n\
+             l_other{n}:\n.quad _first{n}, _switch{n}\n\
+             l_offset{n}:\n.quad _first{n}, _second{n}+{}\n\
+             .section __TEXT,__const\n.p2align 2\n\
+             l_offsets{n}:\n.long _switch{n}-l_offsets{n}+20\n.long _switch{n}-l_offsets{n}+16\n{}",
+            4 * (n - 1),
+            table(
+                &format!("_table{n}"),
+                &[
+                    &format!("l_same{n}"),
+                    &format!("l_other{n}"),
+                    &format!("l_offset{n}"),
+                    &format!("l_offsets{n}")
+                ]
+            )
+        )
+    };
+    let source = format!(
+        "{}{}{}",
+        main_calling(&["_switch1", "_switch2"]),
+        unit(1),
+        unit(2)
+    );
+    for dead_strip in [false, true] {
+        let exe = link_with(&[&source], options(true, dead_strip));
+        let (one, two) = (
+            pointers::<4>(&exe, "_table1"),
+            pointers::<4>(&exe, "_table2"),
+        );
+        assert!(same(&exe, "_first1", "_first2"));
+        assert!(same(&exe, "_switch1", "_switch2"));
+        assert_eq!(one[0], two[0]);
+        assert_eq!(one[1], two[1]);
+        assert_ne!(one[2], two[2]);
+        assert_eq!(one[3], two[3]);
+        // The same pairs of pointers at offset 0 fold within a unit too.
+        assert_eq!(one[0], one[2]);
+        assert_ne!(one[0], one[1]);
+        assert_eq!(section_in(&exe, "__DATA_CONST", "__const").len(), 3 * 16);
+        assert_eq!(section_in(&exe, "__TEXT", "__const").len(), 8);
+        let off = link_with(&[&source], options(false, dead_strip));
+        assert_eq!(section_in(&off, "__DATA_CONST", "__const").len(), 6 * 16);
+    }
+}
+
+/// Of equal constants the one whose address is known to be the most
+/// aligned stays, wherever it is among the inputs, so that a reader which
+/// needs that alignment still gets it.
+#[test]
+fn the_most_aligned_copy_stays() {
+    // Byte 8 of a section aligned to 16, byte 4 of one aligned to 8, and
+    // byte 16 of one aligned to 16.
+    let loose = format!(
+        ".section __TEXT,__const\n.p2align 4\n.no_dead_strip _pad1\n_pad1:\n.quad 1\nl_loose:\n{WORDS}"
+    );
+    let looser = format!(
+        ".section __TEXT,__const\n.p2align 3\n.no_dead_strip _pad2\n_pad2:\n.long 2\nl_looser:\n{WORDS}"
+    );
+    let strict = format!(
+        ".section __TEXT,__const\n.p2align 4\n.no_dead_strip _pad3\n_pad3:\n.quad 3, 4\nl_strict:\n{WORDS}"
+    );
+    let units = [
+        format!("{loose}{}", table("_table1", &["l_loose"])),
+        format!("{looser}{}", table("_table2", &["l_looser"])),
+        format!("{strict}{}", table("_table3", &["l_strict"])),
+    ];
+    for order in [[0, 1, 2], [2, 1, 0], [1, 2, 0]] {
+        let mut sources = vec![main_calling(&[])];
+        sources.extend(order.map(|i| units[i].clone()));
+        let sources: Vec<&str> = sources.iter().map(String::as_str).collect();
+        for dead_strip in [false, true] {
+            let off = link_with(&sources, options(false, dead_strip));
+            let strict = pointers::<1>(&off, "_table3")[0];
+            assert_eq!(strict % 16, 0);
+            assert_ne!(pointers::<1>(&off, "_table1")[0] % 16, 0);
+            let on = link_with(&sources, options(true, dead_strip));
+            let kept = pointers::<1>(&on, "_table3")[0];
+            assert_eq!(kept % 16, 0, "{order:?}");
+            for name in ["_table1", "_table2"] {
+                assert_eq!(pointers::<1>(&on, name), [kept], "{order:?} {name}");
+            }
+            // The copy that stays is where it was without the others.
+            assert_eq!(kept - symbol(&on, "_pad3"), strict - symbol(&off, "_pad3"));
+        }
+    }
+    // An offset says no more than the section's alignment does: byte 32 of
+    // a section aligned to 8, placed after 8 other bytes, is at byte 40.
+    let eight = ".section __TEXT,__const\n.p2align 3\n.no_dead_strip _pad4\n_pad4:\n.quad 5\n";
+    let deep = format!(
+        ".section __TEXT,__const\n.p2align 3\n.no_dead_strip _pad5\n_pad5:\n.quad 6, 7, 8, 9\nl_deep:\n{WORDS}{}",
+        table("_table5", &["l_deep"])
+    );
+    let main = main_calling(&[]);
+    for dead_strip in [false, true] {
+        let sources = [main.as_str(), eight, deep.as_str(), units[2].as_str()];
+        let off = link_with(&sources, options(false, dead_strip));
+        assert_eq!(pointers::<1>(&off, "_table5")[0] % 16, 8);
+        let on = link_with(&sources, options(true, dead_strip));
+        let kept = pointers::<1>(&on, "_table3")[0];
+        assert_eq!(kept % 16, 0);
+        assert_eq!(pointers::<1>(&on, "_table5"), [kept]);
+    }
+}
+
+/// An exception table that an unwind record names stays, even when it is
+/// a constant without a name that equals another. Functions with equal
+/// tables still fold, and the table of the removed copy goes.
+#[test]
+fn exception_tables_among_the_constants_stay() {
+    let tabled = |name: &str| {
+        landing(name, "_p0", 1)
+            .replace(
+                ".section __TEXT,__gcc_except_tab",
+                ".section __TEXT,__const",
+            )
+            .replace("GCC_except_table_", "l_except_table_")
+    };
+    // The same table for a function with one more instruction at its end.
+    let longer = tabled("_longer").replace("Llonger_end:\n", "mov x0,#7\nLlonger_end:\n");
+    let source = format!(
+        "{}{}{}{longer}",
+        main_calling(&["_twin1", "_twin2", "_longer"]),
+        tabled("_twin1"),
+        tabled("_twin2")
+    );
+    let exe = link(&[&source], true);
+    assert!(same(&exe, "_twin1", "_twin2"));
+    assert!(!same(&exe, "_twin1", "_longer"));
+    let off = link(&[&source], false);
+    let all = section_in(&off, "__TEXT", "__const").len();
+    assert_eq!(all % 3, 0);
+    assert_eq!(section_in(&exe, "__TEXT", "__const").len(), all / 3 * 2);
+}
+
 /// A program whose functions fold still runs and unwinds: C++ templates
 /// that throw and catch through folded code, linked from Clang objects.
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -646,5 +1033,126 @@ int main(int argc, char **argv) {
         }
         assert!(sizes[1] < sizes[0], "{flags:?} {sizes:?}");
     }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// A C program whose constants fold still runs: Clang gives the lookup
+/// table of a switch and the initializer of a local array linker-private
+/// labels, and two files with the same static functions have equal ones.
+/// Named arrays with equal contents keep distinct addresses. The same
+/// image without its local symbols runs too.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn native_programs_with_folded_constants_run() {
+    use std::{fs, path::PathBuf, process::Command};
+    fn run(command: &mut Command) -> std::process::Output {
+        let output = command.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{command:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output
+    }
+    let dir = std::env::temp_dir().join(format!("keel-icf-data-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let unit = |name: &str| {
+        format!(
+            r#"typedef int (*op)(int);
+int f0(int), f1(int), f2(int), f3(int), f4(int);
+__attribute__((noinline)) static op pick(unsigned i) {{
+    switch (i) {{ case 0: return f0; case 1: return f1; case 2: return f2; case 3: return f3; default: return f4; }}
+}}
+__attribute__((noinline)) static long weigh(unsigned i) {{
+    const long weights[8] = {{3, 1, 4, 1, 5, 9, 2, 6}};
+    return weights[i & 7];
+}}
+const long named_{name}[2] = {{17, 23}};
+long run_{name}(unsigned i, int x) {{ return pick(i)(x) * weigh(i) + named_{name}[i & 1]; }}
+"#
+        )
+    };
+    let sources = [
+        ("one.c", unit("one")),
+        ("two.c", unit("two")),
+        (
+            "shared.c",
+            "int f0(int x) { return x + 1; }\nint f1(int x) { return x * 3; }\nint f2(int x) { return x - 7; }\n\
+             int f3(int x) { return x ^ 21; }\nint f4(int x) { return -x; }\n\
+             int differ(const void *a, const void *b) { return a != b; }\n"
+                .to_owned(),
+        ),
+        (
+            "main.c",
+            "#include <stdio.h>\nlong run_one(unsigned, int), run_two(unsigned, int);\n\
+             extern const long named_one[2], named_two[2];\nint differ(const void *, const void *);\n\
+             int main(int argc, char **argv) {\n    (void)argv;\n    long sum = 0;\n\
+             for (unsigned i = 0; i < 6; i++) sum += run_one(i, argc + 9) * 3 + run_two(i, argc + 4);\n\
+             printf(\"%ld %d\\n\", sum, differ(named_one, named_two));\n    return 0;\n}\n"
+                .to_owned(),
+        ),
+    ];
+    let mut objects = Vec::new();
+    for (name, source) in &sources {
+        fs::write(dir.join(name), source).unwrap();
+        let object = dir.join(name).with_extension("o");
+        run(Command::new("clang")
+            .args(["-O2", "-c"])
+            .arg(dir.join(name))
+            .arg("-o")
+            .arg(&object));
+        objects.push(fs::read(object).unwrap());
+    }
+    let sdk = run(Command::new("xcrun").arg("--show-sdk-path"));
+    let sdk = PathBuf::from(String::from_utf8(sdk.stdout).unwrap().trim());
+    let mut sizes = Vec::new();
+    for (icf, dead_strip, strip) in [
+        (false, true, false),
+        (true, true, false),
+        (true, false, false),
+        (true, true, true),
+    ] {
+        let inputs: Vec<_> = objects
+            .iter()
+            .map(|bytes| Input {
+                name: "unit.o",
+                bytes,
+            })
+            .collect();
+        let exe = keel_link::link(
+            &inputs,
+            Options {
+                icf,
+                dead_strip,
+                strip_local_symbols: strip,
+                dylibs: vec![Dylib::from_tbd(&sdk.join("usr/lib/libSystem.tbd"), &sdk).unwrap()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let path = dir.join(format!(
+            "program{}{}{}",
+            u8::from(icf),
+            u8::from(dead_strip),
+            u8::from(strip)
+        ));
+        keel_link::write_signed(&exe, &path).unwrap();
+        let output = run(&mut Command::new(&path));
+        assert_eq!(output.stdout, b"349 1\n", "icf {icf} strip {strip}");
+        run(Command::new("codesign")
+            .args(["--verify", "--strict"])
+            .arg(&path));
+        let nm = run(Command::new("nm").arg(&path));
+        let nm = String::from_utf8(nm.stdout).unwrap();
+        assert_eq!(nm.contains(" _pick"), !strip);
+        assert!(nm.contains(" _run_one"));
+        sizes.push([
+            section_in(&exe, "__TEXT", "__const").len(),
+            section_in(&exe, "__DATA_CONST", "__const").len(),
+        ]);
+    }
+    // One table of weights and one of functions go; the named arrays stay.
+    assert_eq!(sizes[0], [2 * 16 + 2 * 64, 2 * 32]);
+    assert_eq!(sizes[1..], [[2 * 16 + 64, 32]; 3]);
     fs::remove_dir_all(dir).unwrap();
 }

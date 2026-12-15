@@ -35,7 +35,7 @@ exports it, in command-line order. Supported options:
 | `-mmacosx-version-min VERSION` | Minimum deployment version, raised to the greatest input minimum. Without it, keel uses `MACOSX_DEPLOYMENT_TARGET`, then the SDK version, as Clang does. |
 | `--dead-strip`, `-dead_strip` | Opt-in garbage collection of unreferenced functions, data and sections. |
 | `--require-export SYMBOL` | Extra dead-strip root for symbols used only at runtime. |
-| `--icf` | Opt-in [identical code folding](#identical-code-folding). |
+| `--icf` | Opt-in [folding of identical code and constants](#identical-code-folding). |
 | `-x`, `--strip-local-symbols` | Leave [local symbols and private externs](#local-symbols) out of the symbol table. |
 | `--debug-map DIR` | Retain object snapshots in `DIR` for LLDB source debugging. |
 | `--dsym PATH` | Build a dSYM with `/usr/bin/dsymutil` after signing. |
@@ -656,12 +656,14 @@ References: [ld64 branch islands](https://github.com/apple-oss-distributions/ld6
 ## Identical code folding
 
 `--icf` (or `keel_link::Options::icf = true`) keeps one copy of functions that
-are the same and gives every name of the others the address of that copy. The
-default is off, and `--dead-strip` does not turn it on. The two options work
-alone or together. JIT images reject it.
+are the same and gives every name of the others the address of that copy. It
+does the same for [constants without a name](#constants). The default is off,
+and `--dead-strip` does not turn it on. The two options work alone or together.
+JIT images reject it.
 
 Folding makes two functions compare equal by address. Use it only for programs
-that never rely on distinct functions having distinct addresses.
+that never rely on distinct functions, or distinct constants without a name,
+having distinct addresses.
 
 The unit is the [dead-strip atom](#dead-stripping), so `--icf` alone has the
 same input rules as `--dead-strip` and reports the same errors with the prefix
@@ -696,16 +698,59 @@ folded function they call, identical recursive functions and identical
 cycles. Only the atoms that refer to a separated atom are compared again, so
 the depth of a call chain does not limit folding.
 
-The copy that stays is the first in input order. The others contribute no
-bytes, relocations, unwind records, FDEs or function starts. Under
-`--dead-strip`, an LSDA referenced only by a removed copy goes too. Every
+The copy of a function that stays is the first in input order. The others
+contribute no bytes, relocations, unwind records, FDEs or function starts.
+Under `--dead-strip`, an LSDA referenced only by a removed copy goes too. Every
 symbol of a removed copy stays in the symbol table and the export trie with
 the address of the copy that stays, at the same offset inside it. Debug maps
 describe only the copy that stays.
 
+### Constants
+
+An atom of data folds when all of these hold:
+
+- It is in a regular section named `__const` of `__TEXT`, `__DATA` or
+  `__DATA_CONST`. The image maps all three read-only. `__DATA,__const` and
+  `__DATA_CONST,__const` are one output section, and their atoms fold with
+  each other. An atom of `__TEXT,__const` never folds with one of
+  `__DATA_CONST,__const`.
+- Every symbol in it is a local, linker-private label: a name that starts with
+  `l`. Compilers give those to constants that have no identity in the
+  source, such as the table of a `switch`, the initializer of a local array, a
+  promoted literal or a virtual table. A constant with any other name, local,
+  private extern or exported, keeps its own address, because a program may
+  compare the addresses of two named objects or use one as a unique key. A
+  label marked `N_NO_DEAD_STRIP` also keeps its atom.
+- No unwind record names it as an LSDA. LSDAs compare, so that functions with
+  equal ones fold, and stay with their functions.
+- Its bytes, relocations and relocation targets equal those of another such
+  atom, under the rules above for code. The fixed point covers both: a table
+  of pointers to functions that fold is one table, a function and its jump
+  table fold as a pair, and functions that differ only in which copy of a
+  constant they read fold.
+
+The section's alignment and the atom's offset are not compared. Of the equal
+copies, the one whose address is known to be the most aligned stays, and of
+those the first in input order. An atom at offset `o` of a section with
+alignment `2^a` has an address that is a multiple of `2^min(a, t)`, where `t`
+is the number of trailing zero bits of `o`. Every reader that needed some
+alignment of a removed copy therefore still gets it.
+
+A folded constant has no entry in the symbol table, as before folding, and
+its pointers get no rebase or bind.
+
+Any other data stays as it is. Writable sections can never fold. Other
+read-only sections are left alone because a program may walk one from end to
+end, as a table of records between
+[section boundary symbols](#section-boundary-symbols), where a missing record
+changes what the program does. Literal sections are covered under
+[Not supported](#not-supported).
+
 Limits:
 
-- Data never folds.
+- A constant with a section-relative relocation, such as a pointer to a
+  `__cstring` literal in a Clang object, does not fold.
+- A constant without a name does not fold into an equal one with a name.
 - Functions that differ only in which public weak definition they call do not
   fold. For C++ objects, `-fvisibility=hidden` makes template instances
   private and lets their callers fold.
@@ -727,8 +772,8 @@ dynamic_lookup` and flat namespaces; framework search; reading
 local/absolute weak definitions; symbol aliases and resolvers; general
 interposition; Objective-C metadata; legacy TLS initializer sections;
 arm64e/PAC; data-in-code synthesis;
-`__literal4`, `__literal8` and `__literal16` deduplication; folding of
-identical data; relaxation
+`__literal4`, `__literal8` and `__literal16` deduplication, with or without
+`--icf`; relaxation
 other than GOT loads; LOH optimization; linker
 scripts and order files. Unsupported options and forms are diagnosed.
 
@@ -746,8 +791,8 @@ The Rust tests cover signing (buffered vs streaming equivalence, independent
 SuperBlob/CodeDirectory decoding, page hashes, short reads/writes, injected I/O
 failures, re-signing rejection, overflow bounds), CLI output with an explicit
 minimal SDK and empty `PATH`, input-as-output replacement, dead-strip graph
-rules, identical code folding, the symbol table with and without local
-symbols, and branch islands. Portable tests run on any host; runtime and `codesign --verify --strict`
+rules, folding of identical code and constants, the symbol table with and
+without local symbols, and branch islands. Portable tests run on any host; runtime and `codesign --verify --strict`
 assertions run only on macOS arm64, where tampered fresh inodes are also checked
 to fail verification and be killed at launch.
 

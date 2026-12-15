@@ -40,8 +40,10 @@ pub struct Options {
     /// Fold identical code: functions with equal bytes, equivalent
     /// relocation targets and equal unwind information share one copy, and
     /// every symbol of a folded function takes the address of the copy that
-    /// stays. Default off, and independent of `dead_strip`. Only for inputs
-    /// that never compare the addresses of two functions.
+    /// stays. Constants in `__const` sections fold the same way when they
+    /// have no name but linker-private labels. Default off, and independent
+    /// of `dead_strip`. Only for inputs that never compare the addresses of
+    /// two functions, or of two such constants.
     pub icf: bool,
     /// Leave out of the symbol table every definition that the image does
     /// not export: local symbols and private externs. Default off, because
