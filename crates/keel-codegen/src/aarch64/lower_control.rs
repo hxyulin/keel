@@ -1,5 +1,6 @@
 //! Lowering of calls, exception handling, branches, traps and returns.
 use super::*;
+use crate::regalloc::ValuePart;
 use crate::select::MaskTestSource;
 
 impl FunctionCompiler<'_> {
@@ -88,6 +89,38 @@ impl FunctionCompiler<'_> {
         after_noreturn && (self.next_block.is_some() || self.uses_trap)
     }
 
+    /// Emits the argument copies of the unwind edges that need them, after
+    /// the function's last block. Each runs between the unwinder's jump and
+    /// the landing pad, with every source where the call left it: an
+    /// argument is live across the call, so it is in a callee-saved register
+    /// that the unwinder restored, in the frame, or a constant. The copies
+    /// must keep the exception in x0 and the selector in x1 for the landing
+    /// pad. Their scratch registers are x16, x17 and v18, and no parameter
+    /// is in x0 or x1: a function with a personality allocates neither.
+    pub(super) fn unwind_stubs(&mut self) {
+        let func = self.func;
+        self.next_block = None;
+        for (label, inst) in std::mem::take(&mut self.eh.stubs) {
+            let InstData::Invoke { ref dests, .. } = *func.inst_data(inst) else {
+                unreachable!("only an invoke has an unwind edge")
+            };
+            self.current_inst = Some(inst);
+            self.allocation_index = self.alloc.edits.instruction_index(inst);
+            for &param in func.block_params(dests[1].block) {
+                for part in [ValuePart::low(param), ValuePart::high(param)] {
+                    let loc = self.alloc.param_loc(dests[1].block, part);
+                    assert!(
+                        !matches!(loc, Some(Loc::Reg(0 | 1))),
+                        "a landing pad parameter in a register that holds the exception"
+                    );
+                }
+            }
+            self.out.label(label);
+            self.block_args(&dests[1], 1);
+            self.jump_edge(BranchTarget::Block(dests[1].block));
+        }
+    }
+
     /// Calls, invokes and landing pads, tail calls, jumps, branches, switches,
     /// traps and returns.
     pub(super) fn control_inst(&mut self, inst: Inst, result: Option<Value>) {
@@ -128,14 +161,25 @@ impl FunctionCompiler<'_> {
                 self.out.label(format!("{site}_begin"));
                 self.branch_through(true, through, &decl.name);
                 self.out.label(format!("{site}_end"));
-                let pad = self.block_label(dests[1].block);
+                // The unwinder jumps straight to the label the call site
+                // names, so an unwind edge that copies arguments lands on
+                // the copies, which then branch to the pad.
+                let pad = if self.block_args_noop(&dests[1], 1) {
+                    self.block_label(dests[1].block)
+                } else {
+                    let stub = format!("{site}_unwind");
+                    self.eh.stubs.push((stub.clone(), inst));
+                    stub
+                };
                 self.eh.sites.push((site, pad, dests[1].block));
                 self.call_results(inst, &decl.sig, result, sret);
                 self.block_args(&dests[0], 0);
                 self.branch_unless_next(dests[0].block);
             }
             // The unwinder enters with the exception in x0 and the selector
-            // in x1, and the callee-saved registers restored.
+            // in x1, and the callee-saved registers restored. The copies of
+            // an unwind edge have run by now and left x0 and x1 alone; see
+            // `unwind_stubs`.
             InstData::LandingPad { .. } => {
                 let results = func.inst_results(inst);
                 let (exception, selector) = (results[0], results[1]);

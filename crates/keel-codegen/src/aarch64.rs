@@ -1899,6 +1899,7 @@ impl<'a> FunctionCompiler<'a> {
                     out.write_str("brk\t#1")
                 });
             }
+            self.unwind_stubs();
             let local = [self.local_prefix(), name].concat();
             self.out.label([&local, "_end"].concat());
             if self.linux {
@@ -5338,9 +5339,13 @@ struct ExceptionTable {
     actions: Vec<i8>,
     /// Each landing pad's first action, 1-based (0: cleanup only).
     pad_actions: Vec<(Block, u32)>,
-    /// Each invoke's call: its label prefix, its landing pad's label and
-    /// block, in code order.
+    /// Each invoke's call: its label prefix, the label the unwinder enters
+    /// and its landing pad's block, in code order. The label is the pad's
+    /// own unless the unwind edge copies arguments first.
     sites: Vec<(String, String, Block)>,
+    /// The invokes whose unwind edge copies arguments, each with the label
+    /// of the copies. They follow the function's last block.
+    stubs: Vec<(String, Inst)>,
 }
 
 impl ExceptionTable {
@@ -5351,6 +5356,7 @@ impl ExceptionTable {
             actions: Vec::new(),
             pad_actions: Vec::new(),
             sites: Vec::new(),
+            stubs: Vec::new(),
         };
         for (block, inst) in func.layout_insts() {
             let InstData::LandingPad { clauses } = func.inst_data(inst) else {

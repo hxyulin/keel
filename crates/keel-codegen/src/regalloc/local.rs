@@ -33,6 +33,12 @@ pub(super) fn allocate(input: &AllocationInput<'_>) -> Allocation {
     // Keep the established function-wide pinning rule for these rare functions.
     let has_vectors =
         (0..input.func.num_values()).any(|i| input.func.value_type(Value::new(i)).is_vector());
+    // An invoke's edges read their arguments from homes after its call,
+    // which this cache does not write for a value it keeps in a register.
+    let invoke_edge_args = input.func.layout_insts().any(|(_, i)| {
+        matches!(input.func.inst_data(i), InstData::Invoke { dests, .. }
+            if dests.iter().any(|dest| !dest.args.is_empty()))
+    });
     if input
         .func
         .layout_insts()
@@ -40,6 +46,7 @@ pub(super) fn allocate(input: &AllocationInput<'_>) -> Allocation {
         // Sparse cache copies currently move scalar halves only. Keep vector
         // functions on the baseline scan until these experiments model widths.
         || has_vectors
+        || invoke_edge_args
     {
         return allocate_tier_inner(
             input,

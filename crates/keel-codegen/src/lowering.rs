@@ -278,6 +278,18 @@ pub(crate) trait EdgeCopies<'a> {
             OperandKind::Def,
         )
     }
+    /// Where an edge of the terminator being lowered reads `arg`.
+    fn edge_arg(&self, arg: Value, high: bool) -> Loc {
+        let value = self.func().resolve(arg);
+        self.allocation()
+            .edge_arg_loc(
+                self.func(),
+                self.current_inst().expect("edge in a terminator"),
+                self.allocation_index(),
+                ValuePart { value, high },
+            )
+            .expect("operand in reachable code is allocated")
+    }
     fn edge_moves(&self, successor: usize) -> &[Transfer] {
         self.allocation().edits.edge(
             self.current_inst().expect("edge in a terminator"),
@@ -334,8 +346,8 @@ pub(crate) trait EdgeCopies<'a> {
                 .all(|(&param, &arg)| {
                     let low = alloc.param_loc(call.block, ValuePart::low(param));
                     let high = alloc.param_loc(call.block, ValuePart::high(param));
-                    low.is_none_or(|dst| dst == self.loc(arg))
-                        && high.is_none_or(|dst| dst == self.hi(arg))
+                    low.is_none_or(|dst| dst == self.edge_arg(arg, false))
+                        && high.is_none_or(|dst| dst == self.edge_arg(arg, true))
                 })
     }
 
@@ -352,9 +364,9 @@ pub(crate) trait EdgeCopies<'a> {
                 continue;
             };
             let hi = alloc.param_loc(call.block, ValuePart::high(param));
-            moves.push((dst, self.loc(arg)));
+            moves.push((dst, self.edge_arg(arg, false)));
             if let Some(hi) = hi {
-                moves.push((hi, self.hi(arg)));
+                moves.push((hi, self.edge_arg(arg, true)));
             }
         }
         self.emit_parallel_copy(&moves);

@@ -67,7 +67,8 @@
 //! first instruction. Block-call arguments are operands of the terminator,
 //! so they are read at the end of the predecessor. A value live out of a
 //! block is extended to the terminator's write point, past the copies onto
-//! the edge.
+//! the edge. An `invoke` copies the arguments of both edges after its call,
+//! so they extend to its write point as well.
 //!
 //! # Calls
 //!
@@ -77,6 +78,7 @@
 //! neither supported ABI preserves a full 128-bit SIMD register.
 //! A value with a hole where the call is does not cross it. The call's arguments end at the
 //! call and its result starts after it, so neither counts as crossing it.
+//! An argument on an edge of an `invoke` does cross the call.
 //!
 //! A call that returns twice, like `setjmp`, returns the second time from
 //! a `longjmp` made later, possibly from code where a value live across
@@ -1293,6 +1295,34 @@ fn extend(open: &mut [Option<(u32, u32)>], v: Value, point: u32, touched: &mut V
     });
 }
 
+/// Extends the arguments on an invoke's edges to its write point. Both edges
+/// copy them after the call: the normal edge once the results are in place,
+/// the unwind edge on the way into the landing pad. An argument therefore
+/// crosses the call, and a result that the normal edge passes starts at the
+/// write point like any other result.
+fn extend_invoke_edge_args(
+    func: &Function,
+    inst: keel_ir::Inst,
+    dests: &[keel_ir::BlockCall; 2],
+    open: &mut [Option<(u32, u32)>],
+    touched: &mut Vec<Value>,
+    read: u32,
+    write: u32,
+) {
+    let results = func.inst_results(inst);
+    for arg in dests.iter().flat_map(|dest| &dest.args) {
+        let arg = func.resolve(*arg);
+        if results.contains(&arg) {
+            // The operand walk opened it at the read point. Nothing reads
+            // it before the call returns.
+            debug_assert!(matches!(open[arg.index()], Some((from, _)) if from >= read));
+            open[arg.index()] = Some((write, write));
+        } else {
+            extend(open, arg, write, touched);
+        }
+    }
+}
+
 /// Numbers the program points (see the module docs) and records each block's
 /// bounds and segments in `scratch.lifetimes`, and the calls. Returns the
 /// number of slots.
@@ -1389,6 +1419,12 @@ fn compute_liveness(
                 record_effect(selection.gpr_effect(inst), read, gpr_effect_points);
             }
             selection.for_each_operand(func, inst, |v| extend(open, v, read, touched));
+            let data = func.inst_data(inst);
+            if let InstData::Invoke { dests, .. } = data
+                && dests.iter().any(|dest| !dest.args.is_empty())
+            {
+                extend_invoke_edge_args(func, inst, dests, open, touched, read, write);
+            }
             for &result in func.inst_results(inst) {
                 def_block[result.index()] = b;
                 // An alias's instruction is dead; its result goes nowhere,
@@ -1397,7 +1433,6 @@ fn compute_liveness(
                     extend(open, result, write, touched);
                 }
             }
-            let data = func.inst_data(inst);
             if is_call(data) {
                 calls.push(read);
                 if !selection.preserved_call_gprs.is_empty() {

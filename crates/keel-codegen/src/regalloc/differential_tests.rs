@@ -22,12 +22,15 @@ fn reference_liveness(
             if selection.covered(inst) {
                 continue;
             }
+            // Only an invoke reads a result of its own, on its normal
+            // edge, after it defines it.
+            let results = func.inst_results(inst);
             selection.for_each_operand(func, inst, |v| {
-                if !block_defs.contains(&v) {
+                if !block_defs.contains(&v) && !results.contains(&v) {
                     block_uses.insert(v);
                 }
             });
-            block_defs.extend(func.inst_results(inst));
+            block_defs.extend(results);
         }
         uses[block.index()] = block_uses;
         defs[block.index()] = block_defs;

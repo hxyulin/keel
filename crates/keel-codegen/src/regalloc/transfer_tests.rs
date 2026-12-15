@@ -127,8 +127,10 @@ pub(super) fn check_with_clobbers(
                 if let Some(dst) =
                     allocation.param_loc(dest.block, ValuePart { value: param, high })
                 {
+                    // An invoke's edges read their arguments here, after
+                    // its call clobbered and defined what it does.
                     let src = allocation
-                        .operand_loc(index, ValuePart { value: arg, high }, OperandKind::Use)
+                        .edge_arg_loc(func, term, index, ValuePart { value: arg, high })
                         .unwrap();
                     moves.push((dst, src));
                 }

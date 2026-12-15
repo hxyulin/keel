@@ -108,6 +108,9 @@ pub struct Operand {
 /// Duplicate reads are retained for cost accounting. All occurrences of the
 /// same value-half at a sequence boundary share a location; internal fixed-use
 /// copies are lowering's responsibility.
+///
+/// The arguments on the edges of an `invoke` are not operands. Its edges copy
+/// them after the call, from where [`Allocation::edge_arg_loc`] says.
 pub struct AllocationInput<'a> {
     pub func: &'a Function,
     pub pools: &'a Pools<'a>,
@@ -149,8 +152,21 @@ impl AllocationInput<'_> {
                 });
             }
         };
-        self.selection
-            .for_each_operand(self.func, inst, |v| emit(v, OperandKind::Use));
+        let edge_args = match self.func.inst_data(inst) {
+            InstData::Invoke { dests, .. } => dests.iter().map(|dest| dest.args.len()).sum(),
+            _ => 0,
+        };
+        if edge_args == 0 {
+            self.selection
+                .for_each_operand(self.func, inst, |v| emit(v, OperandKind::Use));
+        } else {
+            // The edge arguments end the operand list, also after folding,
+            // which removes the first occurrence of a call argument.
+            let operands = self.selection.operands(self.func, inst);
+            for &v in &operands[..operands.len() - edge_args] {
+                emit(v, OperandKind::Use);
+            }
+        }
         for &v in self.func.inst_results(inst) {
             if self.func.resolve(v) == v && !self.selection.omitted_defs.contains(&v) {
                 emit(v, OperandKind::Def);
@@ -365,6 +381,27 @@ impl Allocation {
         index
             .and_then(|i| self.edits.instruction(i).location(part, kind))
             .or_else(|| self.locs[usize::from(part.high)][part.value.index()])
+    }
+    /// Where an edge of the terminator `term`, at `index`, reads its argument
+    /// `part`. Edge arguments are operands of the terminator, except at an
+    /// `invoke`, which copies them after its call. No binding of a use applies
+    /// there: an argument is at its home, and a result of the invoke where
+    /// the invoke defines it.
+    #[inline]
+    pub fn edge_arg_loc(
+        &self,
+        func: &Function,
+        term: Inst,
+        index: Option<usize>,
+        part: ValuePart,
+    ) -> Option<Loc> {
+        if !matches!(func.inst_data(term), InstData::Invoke { .. }) {
+            self.operand_loc(index, part, OperandKind::Use)
+        } else if func.inst_results(term).contains(&part.value) {
+            self.operand_loc(index, part, OperandKind::Def)
+        } else {
+            self.operand_loc(None, part, OperandKind::Use)
+        }
     }
     #[inline]
     pub fn param_loc(&self, block: Block, part: ValuePart) -> Option<Loc> {
