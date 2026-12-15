@@ -84,8 +84,8 @@ Lmain_block3:
 	cset	w9, ne
 	; return v27
 	mov	x0, x9
-	ldp	x20, x19, [x29, #-16]
-	mov	sp, x29
+	ldp	x20, x19, [sp, #48]
+	add	sp, sp, #64
 	ldp	x29, x30, [sp], #16
 	ret
 Lmain_end:

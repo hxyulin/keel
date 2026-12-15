@@ -65,8 +65,8 @@ Lk_call_hfa3_block0:
 	fadd	d19, d19, d8
 	; return v12
 	mov	v0.16b, v19.16b
-	ldp	d9, d8, [x29, #-16]
-	mov	sp, x29
+	ldp	d9, d8, [sp, #0]
+	add	sp, sp, #16
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_call_hfa3_end:

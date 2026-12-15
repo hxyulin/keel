@@ -292,8 +292,8 @@ Lk_outer_block0:
 	madd	x9, x19, x20, x9
 	; return v4
 	mov	x0, x9
-	ldp	x20, x19, [x29, #-16]
-	mov	sp, x29
+	ldp	x20, x19, [sp, #0]
+	add	sp, sp, #16
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_outer_end:

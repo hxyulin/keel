@@ -163,6 +163,9 @@ use outline_calls::CompiledFunction;
 use output::Name;
 pub(crate) use output::Output;
 
+/// The largest offset an `ldp` or `stp` of 8-byte registers encodes.
+const MAX_PAIR_OFFSET: usize = 504;
+
 /// Where the frame keeps callee-saved pair `k`.
 fn saved_pair_address(k: usize) -> Address {
     Address::offset("x29", -16 * (k as i64 + 1))
@@ -1105,6 +1108,14 @@ struct FunctionCompiler<'a> {
     base: &'static str,
     /// The slot alignment the prologue rounds `sp` down to, when above 16.
     realign: Option<u32>,
+    /// The epilogue addresses the frame from `sp` instead of x29. A callee
+    /// reloads x29 from memory just before it returns, so a frame that finds
+    /// its record through x29 waits for that load, and its own reload of x29
+    /// waits in turn: calls in a loop form one chain of loads. The prologue
+    /// of the next call computes `sp` without any load. Set where `sp` stays
+    /// put after the prologue. Size-optimized functions keep x29, whose
+    /// epilogues do not depend on the frame size and so outline better.
+    epilogue_from_sp: bool,
     /// Offset from x29 of the first variadic argument: the next 8-byte slot
     /// after the named stack parameters.
     variadic_offset: usize,
@@ -1582,6 +1593,11 @@ impl<'a> FunctionCompiler<'a> {
             copy_temp: spills.copy_temp,
             base: if moves_sp { "x19" } else { "sp" },
             realign,
+            epilogue_from_sp: !linux
+                && goal == crate::CodegenGoal::Speed
+                && !moves_sp
+                && realign.is_none()
+                && !has_inline_asm,
             variadic_offset: 16 + (incoming as usize).next_multiple_of(8),
             frame_size,
             frameless,
@@ -3619,12 +3635,20 @@ impl<'a> FunctionCompiler<'a> {
             return;
         }
         let saves = self.saved_pairs();
-        // Load each pair from its fixed offset below x29, so no load waits
-        // on another's writeback. The loads read above `sp`, where a signal
+        let total = 16 * saves.len() + self.frame_size;
+        let from_sp = self.epilogue_from_sp && (1..1 << 12).contains(&total);
+        // Load each pair from its fixed offset, so no load waits on
+        // another's writeback. The loads read above `sp`, where a signal
         // frame cannot overwrite them; `sp` then moves up to the frame
         // record in one step.
         for (k, (class, pair)) in saves.iter().enumerate().rev() {
-            self.saved_pair_access(false, *class, pair, saved_pair_address(k));
+            let above_sp = total - 16 * (k + 1);
+            let address = if from_sp && above_sp <= MAX_PAIR_OFFSET {
+                Address::offset("sp", above_sp as i64)
+            } else {
+                saved_pair_address(k)
+            };
+            self.saved_pair_access(false, *class, pair, address);
             if self.linux {
                 for &register in pair {
                     self.cfi(Cfi::Restore(dwarf_register(*class, register)));
@@ -3633,7 +3657,10 @@ impl<'a> FunctionCompiler<'a> {
         }
         // With no saves and no frame, `sp` still points at the frame record.
         // Only a dynamic allocation moves it, and that saves x19.
-        if !saves.is_empty() || self.frame_size > 0 || self.has_inline_asm {
+        if from_sp {
+            let total = Arg::imm(total as i64);
+            self.mach("add", [Reg::SP.into(), Reg::SP.into(), total]);
+        } else if !saves.is_empty() || self.frame_size > 0 || self.has_inline_asm {
             self.native(
                 Opcode::ADD_64_addsub_imm,
                 [

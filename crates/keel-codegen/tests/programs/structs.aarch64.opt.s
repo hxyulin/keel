@@ -73,7 +73,7 @@ Lk_pass_s24_block0:
 	mov	x9, x0
 	; return v1
 	mov	x0, x9
-	mov	sp, x29
+	add	sp, sp, #32
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_pass_s24_end:
@@ -258,7 +258,7 @@ Lk_pass_big_block0:
 	mov	x9, x0
 	; return v1
 	mov	x0, x9
-	mov	sp, x29
+	add	sp, sp, #48
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_pass_big_end:
@@ -285,7 +285,7 @@ Lk_s8_block0:
 	mov	x9, x0
 	; return v1
 	mov	x0, x9
-	mov	sp, x29
+	add	sp, sp, #16
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_s8_end:
@@ -313,7 +313,7 @@ Lk_s16_block0:
 	mov	x9, x0
 	; return v1
 	mov	x0, x9
-	mov	sp, x29
+	add	sp, sp, #16
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_s16_end:
@@ -365,7 +365,7 @@ Lk_d2_block0:
 	mov	x9, x0
 	; return v1
 	mov	x0, x9
-	mov	sp, x29
+	add	sp, sp, #16
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_d2_end:
@@ -394,7 +394,7 @@ Lk_f3_block0:
 	mov	x9, x0
 	; return v1
 	mov	x0, x9
-	mov	sp, x29
+	add	sp, sp, #16
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_f3_end:
@@ -424,7 +424,7 @@ Lk_f4_block0:
 	mov	x9, x0
 	; return v1
 	mov	x0, x9
-	mov	sp, x29
+	add	sp, sp, #16
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_f4_end:
@@ -452,7 +452,7 @@ Lk_dl_block0:
 	mov	x9, x0
 	; return v1
 	mov	x0, x9
-	mov	sp, x29
+	add	sp, sp, #16
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_dl_end:
@@ -479,7 +479,7 @@ Lk_c3_block0:
 	mov	x9, x0
 	; return v1
 	mov	x0, x9
-	mov	sp, x29
+	add	sp, sp, #16
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_c3_end:
@@ -506,7 +506,7 @@ Lk_n8_block0:
 	mov	x9, x0
 	; return v1
 	mov	x0, x9
-	mov	sp, x29
+	add	sp, sp, #16
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_n8_end:
@@ -575,8 +575,8 @@ Lk_after7_block0:
 	mov	x9, x0
 	; return v9
 	mov	x0, x9
-	ldp	x20, x19, [x29, #-16]
-	mov	sp, x29
+	ldp	x20, x19, [sp, #16]
+	add	sp, sp, #32
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_after7_end:
@@ -676,10 +676,10 @@ Lk_after8_block0:
 	mov	x9, x0
 	; return v12
 	mov	x0, x9
-	ldp	x24, x23, [x29, #-48]
-	ldp	x22, x21, [x29, #-32]
-	ldp	x20, x19, [x29, #-16]
-	mov	sp, x29
+	ldp	x24, x23, [sp, #48]
+	ldp	x22, x21, [sp, #64]
+	ldp	x20, x19, [sp, #80]
+	add	sp, sp, #96
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_after8_end:
@@ -733,8 +733,8 @@ Lk_pass_after7_block0:
 	mov	x9, x0
 	; return v9
 	mov	x0, x9
-	ldp	x20, x19, [x29, #-16]
-	mov	sp, x29
+	ldp	x20, x19, [sp, #32]
+	add	sp, sp, #48
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_pass_after7_end:
@@ -785,7 +785,7 @@ Lk_pass_fafter_block0:
 	mov	x9, x0
 	; return v9
 	mov	x0, x9
-	mov	sp, x29
+	add	sp, sp, #32
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_pass_fafter_end:
@@ -863,10 +863,10 @@ Lk_pass_after8_block0:
 	mov	x9, x0
 	; return v12
 	mov	x0, x9
-	ldp	x24, x23, [x29, #-48]
-	ldp	x22, x21, [x29, #-32]
-	ldp	x20, x19, [x29, #-16]
-	mov	sp, x29
+	ldp	x24, x23, [sp, #80]
+	ldp	x22, x21, [sp, #96]
+	ldp	x20, x19, [sp, #112]
+	add	sp, sp, #128
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_pass_after8_end:
@@ -912,7 +912,7 @@ Lk_fstack_block0:
 	mov	x9, x0
 	; return v11
 	mov	x0, x9
-	mov	sp, x29
+	add	sp, sp, #16
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_fstack_end:
@@ -973,7 +973,7 @@ Lk_pass_fstack_block0:
 	mov	x9, x0
 	; return v11
 	mov	x0, x9
-	mov	sp, x29
+	add	sp, sp, #32
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_pass_fstack_end:
@@ -1007,8 +1007,8 @@ Lk_scribble_big_block0:
 	mov	x9, x0
 	; return v2
 	mov	x0, x9
-	ldp	x20, x19, [x29, #-16]
-	mov	sp, x29
+	ldp	x20, x19, [sp, #0]
+	add	sp, sp, #16
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_scribble_big_end:
@@ -1045,8 +1045,8 @@ Lk_scribble_s16_block0:
 	mov	x9, x0
 	; return v2
 	mov	x0, x9
-	ldp	x20, x19, [x29, #-16]
-	mov	sp, x29
+	ldp	x20, x19, [sp, #16]
+	add	sp, sp, #32
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_scribble_s16_end:
@@ -1106,8 +1106,8 @@ Lk_k_big_block0:
 	mov	x9, x0
 	; return_call @h_big(v0)
 	mov	x0, x19
-	ldp	x20, x19, [x29, #-16]
-	mov	sp, x29
+	ldp	x20, x19, [sp, #48]
+	add	sp, sp, #64
 	ldp	x29, x30, [sp], #16
 	b	_h_big
 Lk_k_big_end:
@@ -1135,7 +1135,7 @@ Lk_make_s16_block0:
 	; return
 	ldr	x0, [sp, #0]
 	ldr	x1, [sp, #8]
-	mov	sp, x29
+	add	sp, sp, #16
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_make_s16_end:
@@ -1187,7 +1187,7 @@ Lk_make_d2_block0:
 	; return
 	ldr	d0, [sp, #0]
 	ldr	d1, [sp, #8]
-	mov	sp, x29
+	add	sp, sp, #16
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_make_d2_end:
@@ -1216,7 +1216,7 @@ Lk_make_f3_block0:
 	ldr	s0, [sp, #0]
 	ldr	s1, [sp, #4]
 	ldr	s2, [sp, #8]
-	mov	sp, x29
+	add	sp, sp, #16
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_make_f3_end:
@@ -1243,7 +1243,7 @@ Lk_make_c3_block0:
 	bl	_fill_c3
 	; return
 	ldr	x0, [sp, #0]
-	mov	sp, x29
+	add	sp, sp, #16
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_make_c3_end:
@@ -1296,7 +1296,7 @@ Lk_get_s16_block0:
 	str	x0, [x16, #0]
 	str	x1, [x16, #8]
 	; return
-	mov	sp, x29
+	add	sp, sp, #16
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_get_s16_end:
@@ -1349,7 +1349,7 @@ Lk_get_d2_block0:
 	str	d0, [x16, #0]
 	str	d1, [x16, #8]
 	; return
-	mov	sp, x29
+	add	sp, sp, #16
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_get_d2_end:
@@ -1379,7 +1379,7 @@ Lk_get_f3_block0:
 	str	s1, [x16, #4]
 	str	s2, [x16, #8]
 	; return
-	mov	sp, x29
+	add	sp, sp, #16
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_get_f3_end:
@@ -1409,7 +1409,7 @@ Lk_get_c3_block0:
 	lsr	x17, x0, #16
 	strb	w17, [x16, #2]
 	; return
-	mov	sp, x29
+	add	sp, sp, #16
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_get_c3_end:
@@ -1468,9 +1468,9 @@ Lk_roundtrip_block0:
 	add	x9, x19, x9
 	; return v5
 	mov	x0, x9
-	ldp	x22, x21, [x29, #-32]
-	ldp	x20, x19, [x29, #-16]
-	mov	sp, x29
+	ldp	x22, x21, [sp, #112]
+	ldp	x20, x19, [sp, #128]
+	add	sp, sp, #144
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_roundtrip_end:

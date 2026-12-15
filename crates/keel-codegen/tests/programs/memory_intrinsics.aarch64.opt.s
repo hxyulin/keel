@@ -121,7 +121,7 @@ Lmain_block0:
 	csel	w9, w11, w10, ne
 	; return v49
 	mov	x0, x9
-	mov	sp, x29
+	add	sp, sp, #16
 	ldp	x29, x30, [sp], #16
 	ret
 Lmain_end:

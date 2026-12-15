@@ -308,9 +308,9 @@ Ltree_across_call_block0:
 	madd	x9, x19, x20, x21
 	; return v4
 	mov	x0, x9
-	ldp	x22, x21, [x29, #-32]
-	ldp	x20, x19, [x29, #-16]
-	mov	sp, x29
+	ldp	x22, x21, [sp, #0]
+	ldp	x20, x19, [sp, #16]
+	add	sp, sp, #32
 	ldp	x29, x30, [sp], #16
 	ret
 Ltree_across_call_end:

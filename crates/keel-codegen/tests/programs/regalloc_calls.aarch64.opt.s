@@ -50,10 +50,10 @@ Lacross_block0:
 	add	x9, x19, x9
 	; return v13
 	mov	x0, x9
-	ldp	x24, x23, [x29, #-48]
-	ldp	x22, x21, [x29, #-32]
-	ldp	x20, x19, [x29, #-16]
-	mov	sp, x29
+	ldp	x24, x23, [sp, #0]
+	ldp	x22, x21, [sp, #16]
+	ldp	x20, x19, [sp, #32]
+	add	sp, sp, #48
 	ldp	x29, x30, [sp], #16
 	ret
 Lacross_end:
@@ -100,9 +100,9 @@ Lnested_block0:
 	add	x9, x19, x9
 	; return v10
 	mov	x0, x9
-	ldp	x22, x21, [x29, #-32]
-	ldp	x20, x19, [x29, #-16]
-	mov	sp, x29
+	ldp	x22, x21, [sp, #0]
+	ldp	x20, x19, [sp, #16]
+	add	sp, sp, #32
 	ldp	x29, x30, [sp], #16
 	ret
 Lnested_end:
@@ -159,9 +159,9 @@ Lcall_loop_block2:
 Lcall_loop_block3:
 	; return v6
 	mov	x0, x22
-	ldp	x22, x21, [x29, #-32]
-	ldp	x20, x19, [x29, #-16]
-	mov	sp, x29
+	ldp	x22, x21, [sp, #0]
+	ldp	x20, x19, [sp, #16]
+	add	sp, sp, #32
 	ldp	x29, x30, [sp], #16
 	ret
 Lcall_loop_end:

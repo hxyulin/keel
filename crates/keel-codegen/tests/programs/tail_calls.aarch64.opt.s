@@ -196,11 +196,11 @@ Lk_to_c_block0:
 	mov	x5, x24
 	mov	x6, x25
 	mov	x7, x26
-	ldp	x26, x25, [x29, #-64]
-	ldp	x24, x23, [x29, #-48]
-	ldp	x22, x21, [x29, #-32]
-	ldp	x20, x19, [x29, #-16]
-	mov	sp, x29
+	ldp	x26, x25, [sp, #0]
+	ldp	x24, x23, [sp, #16]
+	ldp	x22, x21, [sp, #32]
+	ldp	x20, x19, [sp, #48]
+	add	sp, sp, #64
 	ldp	x29, x30, [sp], #16
 	b	_c_sum8
 Lk_to_c_end:
@@ -235,8 +235,8 @@ Lk_to_c_indirect_block0:
 	mov	x6, x20
 	mov	x7, x20
 	mov	x16, x19
-	ldp	x20, x19, [x29, #-16]
-	mov	sp, x29
+	ldp	x20, x19, [sp, #0]
+	add	sp, sp, #16
 	ldp	x29, x30, [sp], #16
 	br	x16
 Lk_to_c_indirect_end:

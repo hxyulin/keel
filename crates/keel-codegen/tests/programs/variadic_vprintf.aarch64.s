@@ -28,7 +28,7 @@ Lk_printf_block0:
 	mov	x9, x0
 	; return v3
 	mov	x0, x9
-	mov	sp, x29
+	add	sp, sp, #16
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_printf_end:

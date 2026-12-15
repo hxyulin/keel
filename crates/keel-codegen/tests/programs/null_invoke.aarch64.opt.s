@@ -40,15 +40,15 @@ Lnull_invoke_block2:
 	bl	___cxa_end_catch
 	; return v2
 	mov	x0, x19
-	ldp	x20, x19, [x29, #-16]
-	mov	sp, x29
+	ldp	x20, x19, [sp, #0]
+	add	sp, sp, #16
 	ldp	x29, x30, [sp], #16
 	ret
 Lnull_invoke_block1:
 	; return v2
 	mov	x0, x19
-	ldp	x20, x19, [x29, #-16]
-	mov	sp, x29
+	ldp	x20, x19, [sp, #0]
+	add	sp, sp, #16
 	ldp	x29, x30, [sp], #16
 	ret
 Lnull_invoke_end:

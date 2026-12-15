@@ -146,9 +146,9 @@ Lk_call_block0:
 	add	x9, x19, x9
 	; return v14
 	mov	x0, x9
-	ldp	x22, x21, [x29, #-32]
-	ldp	x20, x19, [x29, #-16]
-	mov	sp, x29
+	ldp	x22, x21, [sp, #0]
+	ldp	x20, x19, [sp, #16]
+	add	sp, sp, #32
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_call_end:
@@ -507,13 +507,13 @@ Lk_fast_block0:
 	madd	x9, x9, x11, x10
 	; return v76
 	mov	x0, x9
-	ldp	d15, d14, [x29, #-96]
-	ldp	d13, d12, [x29, #-80]
-	ldp	d11, d10, [x29, #-64]
-	ldp	d9, d8, [x29, #-48]
-	ldp	x22, x21, [x29, #-32]
-	ldp	x20, x19, [x29, #-16]
-	mov	sp, x29
+	ldp	d15, d14, [sp, #0]
+	ldp	d13, d12, [sp, #16]
+	ldp	d11, d10, [sp, #32]
+	ldp	d9, d8, [sp, #48]
+	ldp	x22, x21, [sp, #64]
+	ldp	x20, x19, [sp, #80]
+	add	sp, sp, #96
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_fast_end:

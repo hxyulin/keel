@@ -60,9 +60,9 @@ Lnull_probe_block0:
 	add	x9, x9, x10
 	; return v13
 	mov	x0, x9
-	ldp	x22, x21, [x29, #-32]
-	ldp	x20, x19, [x29, #-16]
-	mov	sp, x29
+	ldp	x22, x21, [sp, #16]
+	ldp	x20, x19, [sp, #32]
+	add	sp, sp, #48
 	ldp	x29, x30, [sp], #16
 	ret
 Lnull_probe_end:
@@ -198,8 +198,8 @@ Lnull_setjmp_block2:
 	movz	x9, #0x0
 	; return v2
 	mov	x0, x9
-	ldp	x20, x19, [x29, #-16]
-	mov	sp, x29
+	ldp	x20, x19, [sp, #0]
+	add	sp, sp, #16
 	ldp	x29, x30, [sp], #16
 	ret
 Lnull_setjmp_block1:

@@ -423,11 +423,34 @@ from which the system assembler derives the same encoding.
 Linux unwinds from `.eh_frame` alone: it pairs the used registers in ascending
 order (`stp x19, x20`), and an odd one out is stored alone in its 16 bytes.
 
-The epilogue loads each pair from the same offset, then runs
-`mov sp, x29` and `ldp x29, x30, [sp], #16`. No save or restore waits on
-another's `sp` writeback, the restores read memory above `sp`, and the
-sequence does not depend on the size of the rest of the frame or on dynamic
-allocation. On Linux, x29 stays the CFA register until the frame record's
+The epilogue loads each pair from the same place, moves `sp` up to the frame
+record and runs `ldp x29, x30, [sp], #16`. No save or restore waits on
+another's `sp` writeback, and the restores read memory above `sp`. There are
+two forms of the same length:
+
+```text
+from x29                        from sp
+ldp x22, x21, [x29, #-32]       ldp x22, x21, [sp, #frame]
+ldp x20, x19, [x29, #-16]       ldp x20, x19, [sp, #(frame+16)]
+mov sp, x29                     add sp, sp, #(32+frame)
+ldp x29, x30, [sp], #16         ldp x29, x30, [sp], #16
+```
+
+Every callee has just loaded x29 from its own frame record. In the first form
+the restores and the new `sp` wait for that load, and so do the prologue and
+the frame record of the next call. A loop that makes calls becomes one chain
+of stores and loads, and a whole saved pair lengthens it: the store of a pair
+forwards to a load only when both registers are ready. In the second form `sp`
+depends on no load. Darwin functions compiled for speed use it when `sp` stays
+where the prologue left it: no `stack_alloc`, no realigned frame, no inline
+assembly. The save area and the frame together must be under 4096 bytes, the
+range of one `add`. A pair more than 504 bytes above `sp` is out of reach of
+`ldp` and is loaded from x29.
+
+The first form does not depend on the size of the frame or on dynamic
+allocation. Functions compiled for size keep it, because equal epilogues are
+what the outliner shares. Linux functions keep it as well: the second form has
+been measured on Apple cores only. On Linux, x29 stays the CFA register until the frame record's
 pop, and each restore is followed by its `.cfi_restore`. A function that uses
 `stack_alloc` addresses its fixed frame from x19, which dynamic allocation
 does not move. A function reads its own stack parameters at `x29 + 16`.

@@ -726,8 +726,91 @@ block0(v0: i64):
     let asm = keel_codegen::compile(&module, Target::Aarch64AppleDarwin).unwrap();
     let (plain, framed) = asm.split_once("_framed:").unwrap();
     assert!(plain.contains("\tldp\tx29, x30, [sp], #16\n"), "{asm}");
-    assert!(!plain.contains("mov\tsp, x29"), "{asm}");
-    assert!(framed.contains("\tmov\tsp, x29\n"), "{asm}");
+    assert!(!plain.contains("\tsp, "), "{asm}");
+    assert!(framed.contains("\tadd\tsp, sp, #16\n"), "{asm}");
+}
+
+#[test]
+fn darwin_epilogues_address_the_frame_from_a_fixed_sp() {
+    // Each function keeps v0 in x19 across the call; `body` sets the frame.
+    let epilogue = |body: &str, target, goal| {
+        let module = keel_ir::parse(&format!(
+            "decl @g(ptr) -> i64
+func @f(i64, i64) -> i64 cc(c) {{
+{body}
+ v3 = call @g(v2)
+ v4 = iadd v3, v0
+ return v4
+}}"
+        ))
+        .unwrap();
+        keel_ir::verify_module(&module).unwrap();
+        let pipeline = CodegenPipeline {
+            selector: &SelectionTier::Full,
+            allocator: &AllocationTier::Full,
+        };
+        let mut options = keel_codegen::EmissionOptions::default();
+        options.goal = goal;
+        let request = keel_codegen::Request::new(target, pipeline).emission(options);
+        let text = request.text(&module).unwrap();
+        let end = text.find("\tldp\tx29, x30, [sp], #16\n").expect(&text);
+        let lines = text[..end].lines().filter(|line| !line.contains(".cfi"));
+        let lines: Vec<_> = lines.map(|line| line.trim().replace('\t', " ")).collect();
+        lines[lines.len() - 2..].join("; ")
+    };
+    let slot = |size: usize, align: usize| {
+        format!(
+            " ss0 = stack_slot {size}, align {align}\nblock0(v0: i64, v1: i64):\n v2 = stack_addr ss0"
+        )
+    };
+    let dynamic = "block0(v0: i64, v1: i64):\n v2 = intrinsic stack_alloc(v1)";
+    let (darwin, linux) = (Target::Aarch64AppleDarwin, Target::Aarch64LinuxGnu);
+    let (speed, size) = (
+        keel_codegen::CodegenGoal::Speed,
+        keel_codegen::CodegenGoal::Size,
+    );
+    let from_x29 = "ldp x20, x19, [x29, #-16]; mov sp, x29";
+    for (body, target, goal, expected) in [
+        (
+            slot(16, 8),
+            darwin,
+            speed,
+            "ldp x20, x19, [sp, #16]; add sp, sp, #32",
+        ),
+        // The last offset a pair load encodes, and the first it does not.
+        (
+            slot(496, 8),
+            darwin,
+            speed,
+            "ldp x20, x19, [sp, #496]; add sp, sp, #512",
+        ),
+        (
+            slot(512, 8),
+            darwin,
+            speed,
+            "ldp x20, x19, [x29, #-16]; add sp, sp, #528",
+        ),
+        // The last frame one `add` releases, and the first it does not.
+        (
+            slot(4064, 8),
+            darwin,
+            speed,
+            "ldp x20, x19, [x29, #-16]; add sp, sp, #4080",
+        ),
+        (slot(4080, 8), darwin, speed, from_x29),
+        // `sp` moves by an amount the epilogue does not know.
+        (slot(64, 64), darwin, speed, from_x29),
+        (dynamic.to_owned(), darwin, speed, from_x29),
+        (slot(16, 8), darwin, size, from_x29),
+        (
+            slot(16, 8),
+            linux,
+            speed,
+            "ldr x19, [x29, #-16]; mov sp, x29",
+        ),
+    ] {
+        assert_eq!(epilogue(&body, target, goal), expected, "{body}");
+    }
 }
 
 #[test]

@@ -221,12 +221,12 @@ Lpressure_block0:
 	add	x9, x9, x17
 	; return v98
 	mov	x0, x9
-	ldp	x28, x27, [x29, #-80]
-	ldp	x26, x25, [x29, #-64]
-	ldp	x24, x23, [x29, #-48]
-	ldp	x22, x21, [x29, #-32]
-	ldp	x20, x19, [x29, #-16]
-	mov	sp, x29
+	ldp	x28, x27, [sp, #80]
+	ldp	x26, x25, [sp, #96]
+	ldp	x24, x23, [sp, #112]
+	ldp	x22, x21, [sp, #128]
+	ldp	x20, x19, [sp, #144]
+	add	sp, sp, #160
 	ldp	x29, x30, [sp], #16
 	ret
 Lpressure_end:
@@ -467,12 +467,12 @@ Lpressure_call_block0:
 	add	x9, x9, x17
 	; return v98
 	mov	x0, x9
-	ldp	x28, x27, [x29, #-80]
-	ldp	x26, x25, [x29, #-64]
-	ldp	x24, x23, [x29, #-48]
-	ldp	x22, x21, [x29, #-32]
-	ldp	x20, x19, [x29, #-16]
-	mov	sp, x29
+	ldp	x28, x27, [sp, #112]
+	ldp	x26, x25, [sp, #128]
+	ldp	x24, x23, [sp, #144]
+	ldp	x22, x21, [sp, #160]
+	ldp	x20, x19, [sp, #176]
+	add	sp, sp, #192
 	ldp	x29, x30, [sp], #16
 	ret
 Lpressure_call_end:

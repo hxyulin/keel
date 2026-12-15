@@ -196,10 +196,11 @@ block0(v0: ptr,v1: {shape}):
                     2,
                     "{text}"
                 );
+                // The epilogue's own `add` releases a 16-byte frame.
                 assert!(
-                    !text
-                        .lines()
-                        .any(|line| line.contains("\tadd\t") && line.ends_with("#16")),
+                    !text.lines().any(|line| line.contains("\tadd\t")
+                        && line.ends_with("#16")
+                        && !line.contains("\tadd\tsp, sp, ")),
                     "{text}"
                 );
             }

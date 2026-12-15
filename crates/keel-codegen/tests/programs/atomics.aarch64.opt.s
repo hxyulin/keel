@@ -1254,8 +1254,8 @@ Lk_drop_block0:
 	; v15 = atomic_rmw.umax seq_cst v9, v3
 	ldumaxalh	w12, w9, [x20]
 	; return
-	ldp	x20, x19, [x29, #-16]
-	mov	sp, x29
+	ldp	x20, x19, [sp, #0]
+	add	sp, sp, #16
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_drop_end:

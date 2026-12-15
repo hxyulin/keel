@@ -248,10 +248,10 @@ Lk_matmul_block3:
 	b	Lk_matmul_block1
 Lk_matmul_block4:
 	; return
-	ldp	x24, x23, [x29, #-48]
-	ldp	x22, x21, [x29, #-32]
-	ldp	x20, x19, [x29, #-16]
-	mov	sp, x29
+	ldp	x24, x23, [sp, #0]
+	ldp	x22, x21, [sp, #16]
+	ldp	x20, x19, [sp, #32]
+	add	sp, sp, #48
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_matmul_end:
@@ -362,8 +362,8 @@ Lsigned_dot32_block2:
 Lsigned_dot32_block3:
 	; return v52
 	mov	x0, x13
-	ldp	x20, x19, [x29, #-16]
-	mov	sp, x29
+	ldp	x20, x19, [sp, #0]
+	add	sp, sp, #16
 	ldp	x29, x30, [sp], #16
 	ret
 Lsigned_dot32_end:
@@ -471,8 +471,8 @@ Lsigned_dot64_block2:
 Lsigned_dot64_block3:
 	; return v49
 	mov	x0, x13
-	ldp	x20, x19, [x29, #-16]
-	mov	sp, x29
+	ldp	x20, x19, [sp, #0]
+	add	sp, sp, #16
 	ldp	x29, x30, [sp], #16
 	ret
 Lsigned_dot64_end:
@@ -531,8 +531,8 @@ Ldiv_loop_block2:
 Ldiv_loop_block3:
 	; return v18
 	mov	x0, x13
-	ldp	x20, x19, [x29, #-16]
-	mov	sp, x29
+	ldp	x20, x19, [sp, #0]
+	add	sp, sp, #16
 	ldp	x29, x30, [sp], #16
 	ret
 Ldiv_loop_trap:

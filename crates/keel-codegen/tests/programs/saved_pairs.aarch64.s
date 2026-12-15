@@ -42,9 +42,9 @@ Lp_args_block0:
 	add	x9, x22, x9
 	; return v7
 	mov	x0, x9
-	ldp	x22, x21, [x29, #-32]
-	ldp	x20, x19, [x29, #-16]
-	mov	sp, x29
+	ldp	x22, x21, [sp, #0]
+	ldp	x20, x19, [sp, #16]
+	add	sp, sp, #32
 	ldp	x29, x30, [sp], #16
 	ret
 Lp_args_end:
@@ -84,8 +84,8 @@ Lp_wrap_block0:
 	mov	x7, x19
 	bl	_p_body
 	; return
-	ldp	x20, x19, [x29, #-16]
-	mov	sp, x29
+	ldp	x20, x19, [sp, #0]
+	add	sp, sp, #16
 	ldp	x29, x30, [sp], #16
 	ret
 Lp_wrap_end:
@@ -130,8 +130,8 @@ Lp_slot_block0:
 	add	x9, x9, x19
 	; return v8
 	mov	x0, x9
-	ldp	x20, x19, [x29, #-16]
-	mov	sp, x29
+	ldp	x20, x19, [sp, #16]
+	add	sp, sp, #32
 	ldp	x29, x30, [sp], #16
 	ret
 Lp_slot_end:
@@ -267,9 +267,9 @@ Lp_wide_block0:
 	add	x9, x10, x9
 	; return v8
 	mov	x0, x9
-	ldp	x22, x21, [x29, #-32]
-	ldp	x20, x19, [x29, #-16]
-	mov	sp, x29
+	ldp	x22, x21, [sp, #0]
+	ldp	x20, x19, [sp, #16]
+	add	sp, sp, #32
 	ldp	x29, x30, [sp], #16
 	ret
 Lp_wide_end:

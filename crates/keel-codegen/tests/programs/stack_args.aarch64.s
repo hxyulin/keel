@@ -199,10 +199,10 @@ Lk_many_block0:
 	fadd	d19, d19, d25
 	; return v92
 	mov	v0.16b, v19.16b
-	ldp	x24, x23, [x29, #-48]
-	ldp	x22, x21, [x29, #-32]
-	ldp	x20, x19, [x29, #-16]
-	mov	sp, x29
+	ldp	x24, x23, [sp, #0]
+	ldp	x22, x21, [sp, #16]
+	ldp	x20, x19, [sp, #32]
+	add	sp, sp, #48
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_many_end:
@@ -322,11 +322,11 @@ Lk_call_many_block0:
 	mov	v19.16b, v0.16b
 	; return v33
 	mov	v0.16b, v19.16b
-	ldp	x26, x25, [x29, #-64]
-	ldp	x24, x23, [x29, #-48]
-	ldp	x22, x21, [x29, #-32]
-	ldp	x20, x19, [x29, #-16]
-	mov	sp, x29
+	ldp	x26, x25, [sp, #48]
+	ldp	x24, x23, [sp, #64]
+	ldp	x22, x21, [sp, #80]
+	ldp	x20, x19, [sp, #96]
+	add	sp, sp, #112
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_call_many_end:
@@ -436,10 +436,10 @@ Lk_print_block0:
 	bl	_printf
 	mov	x9, x0
 	; return
-	ldp	x24, x23, [x29, #-48]
-	ldp	x22, x21, [x29, #-32]
-	ldp	x20, x19, [x29, #-16]
-	mov	sp, x29
+	ldp	x24, x23, [sp, #96]
+	ldp	x22, x21, [sp, #112]
+	ldp	x20, x19, [sp, #128]
+	add	sp, sp, #144
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_print_end:
@@ -489,7 +489,7 @@ Lk_vsum_block0:
 	mov	x9, x0
 	; return v8
 	mov	x0, x9
-	mov	sp, x29
+	add	sp, sp, #64
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_vsum_end:
@@ -535,7 +535,7 @@ Lk_vtail_block0:
 	mov	x9, x0
 	; return v5
 	mov	x0, x9
-	mov	sp, x29
+	add	sp, sp, #32
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_vtail_end:
@@ -633,7 +633,7 @@ Lk_call_small_block0:
 	mov	x9, x0
 	; return v5
 	mov	x0, x9
-	mov	sp, x29
+	add	sp, sp, #16
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_call_small_end:

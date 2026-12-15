@@ -46,8 +46,8 @@ Lk_catch_block4:
 	movn	w9, #0x0
 	; return v15
 	mov	x0, x9
-	ldp	x20, x19, [x29, #-16]
-	mov	sp, x29
+	ldp	x20, x19, [sp, #0]
+	add	sp, sp, #16
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_catch_block3:
@@ -65,8 +65,8 @@ Lk_catch_block3:
 	add	w9, w10, w9
 	; return v14
 	mov	x0, x9
-	ldp	x20, x19, [x29, #-16]
-	mov	sp, x29
+	ldp	x20, x19, [sp, #0]
+	add	sp, sp, #16
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_catch_block1:
@@ -75,8 +75,8 @@ Lk_catch_block1:
 	add	w9, w9, #1
 	; return v5
 	mov	x0, x9
-	ldp	x20, x19, [x29, #-16]
-	mov	sp, x29
+	ldp	x20, x19, [sp, #0]
+	add	sp, sp, #16
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_catch_end:
@@ -138,8 +138,8 @@ Lk_cleanup_inst2_end:
 Lk_cleanup_block1:
 	; return v3
 	mov	x0, x9
-	ldp	x20, x19, [x29, #-16]
-	mov	sp, x29
+	ldp	x20, x19, [sp, #0]
+	add	sp, sp, #16
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_cleanup_block2:
@@ -231,9 +231,9 @@ Lk_two_block3:
 	movz	w9, #0x64
 	; return v11
 	mov	x0, x9
-	ldp	x22, x21, [x29, #-32]
-	ldp	x20, x19, [x29, #-16]
-	mov	sp, x29
+	ldp	x22, x21, [sp, #0]
+	ldp	x20, x19, [sp, #16]
+	add	sp, sp, #32
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_two_block1:
@@ -262,9 +262,9 @@ Lk_two_block4:
 	movz	w9, #0xc8
 	; return v15
 	mov	x0, x9
-	ldp	x22, x21, [x29, #-32]
-	ldp	x20, x19, [x29, #-16]
-	mov	sp, x29
+	ldp	x22, x21, [sp, #0]
+	ldp	x20, x19, [sp, #16]
+	add	sp, sp, #32
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_two_block2:
@@ -274,9 +274,9 @@ Lk_two_block2:
 	add	w9, w9, w10
 	; return v7
 	mov	x0, x9
-	ldp	x22, x21, [x29, #-32]
-	ldp	x20, x19, [x29, #-16]
-	mov	sp, x29
+	ldp	x22, x21, [sp, #0]
+	ldp	x20, x19, [sp, #16]
+	add	sp, sp, #32
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_two_end:
@@ -405,10 +405,10 @@ Lk_invoke_storage_block2:
 	ldr	x9, [sp, #64]
 	; return v17
 	mov	x0, x9
-	ldp	x24, x23, [x29, #-48]
-	ldp	x22, x21, [x29, #-32]
-	ldp	x20, x19, [x29, #-16]
-	mov	sp, x29
+	ldp	x24, x23, [sp, #80]
+	ldp	x22, x21, [sp, #96]
+	ldp	x20, x19, [sp, #112]
+	add	sp, sp, #128
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_invoke_storage_block1:
@@ -417,10 +417,10 @@ Lk_invoke_storage_block1:
 	ldr	x9, [sp, #64]
 	; return v13
 	mov	x0, x9
-	ldp	x24, x23, [x29, #-48]
-	ldp	x22, x21, [x29, #-32]
-	ldp	x20, x19, [x29, #-16]
-	mov	sp, x29
+	ldp	x24, x23, [sp, #80]
+	ldp	x22, x21, [sp, #96]
+	ldp	x20, x19, [sp, #112]
+	add	sp, sp, #128
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_invoke_storage_end:
@@ -507,7 +507,7 @@ Lk_slot_pad_block2:
 	add	w9, w10, w9
 	; return v10
 	mov	x0, x9
-	mov	sp, x29
+	add	sp, sp, #16
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_slot_pad_block1:
@@ -515,7 +515,7 @@ Lk_slot_pad_block1:
 	; intrinsic lifetime_end(v14)
 	; return v3
 	mov	x0, x9
-	mov	sp, x29
+	add	sp, sp, #16
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_slot_pad_end:
@@ -595,10 +595,10 @@ Lk_through_block0:
 	add	w9, w9, w10
 	; return v11
 	mov	x0, x9
-	ldp	d9, d8, [x29, #-48]
-	ldp	x22, x21, [x29, #-32]
-	ldp	x20, x19, [x29, #-16]
-	mov	sp, x29
+	ldp	d9, d8, [sp, #0]
+	ldp	x22, x21, [sp, #16]
+	ldp	x20, x19, [sp, #32]
+	add	sp, sp, #48
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_through_end:
@@ -678,15 +678,15 @@ Lk_restore_block2:
 	add	w9, w9, w10
 	; return v16
 	mov	x0, x9
-	ldp	x20, x19, [x29, #-16]
-	mov	sp, x29
+	ldp	x20, x19, [sp, #0]
+	add	sp, sp, #16
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_restore_block1:
 	; return v9
 	mov	x0, x9
-	ldp	x20, x19, [x29, #-16]
-	mov	sp, x29
+	ldp	x20, x19, [sp, #0]
+	add	sp, sp, #16
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_restore_end:
@@ -784,8 +784,8 @@ Lk_edges_block4:
 	neg	w9, w9
 	; return v21
 	mov	x0, x9
-	ldp	x20, x19, [x29, #-16]
-	mov	sp, x29
+	ldp	x20, x19, [sp, #0]
+	add	sp, sp, #16
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_edges_block3:
@@ -796,8 +796,8 @@ Lk_edges_block3:
 	madd	w9, w9, w10, w20
 	; return v12
 	mov	x0, x9
-	ldp	x20, x19, [x29, #-16]
-	mov	sp, x29
+	ldp	x20, x19, [sp, #0]
+	add	sp, sp, #16
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_edges_end:
@@ -909,10 +909,10 @@ Lk_swap_block2:
 	madd	w9, w10, w9, w22
 	; return v24
 	mov	x0, x9
-	ldp	x24, x23, [x29, #-48]
-	ldp	x22, x21, [x29, #-32]
-	ldp	x20, x19, [x29, #-16]
-	mov	sp, x29
+	ldp	x24, x23, [sp, #0]
+	ldp	x22, x21, [sp, #16]
+	ldp	x20, x19, [sp, #32]
+	add	sp, sp, #48
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_swap_end:
@@ -998,8 +998,8 @@ Lk_kinds_block2:
 	fsub	d19, d19, d8
 	; return v21
 	mov	v0.16b, v19.16b
-	ldp	d9, d8, [x29, #-16]
-	mov	sp, x29
+	ldp	d9, d8, [sp, #0]
+	add	sp, sp, #16
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_kinds_block1:
@@ -1011,8 +1011,8 @@ Lk_kinds_block1:
 	fadd	d19, d19, d9
 	; return v11
 	mov	v0.16b, v19.16b
-	ldp	d9, d8, [x29, #-16]
-	mov	sp, x29
+	ldp	d9, d8, [sp, #0]
+	add	sp, sp, #16
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_kinds_end:
@@ -1190,12 +1190,12 @@ Lk_rotate_block2:
 	madd	w9, w10, w9, w16
 	; return v67
 	mov	x0, x9
-	ldp	x28, x27, [x29, #-80]
-	ldp	x26, x25, [x29, #-64]
-	ldp	x24, x23, [x29, #-48]
-	ldp	x22, x21, [x29, #-32]
-	ldp	x20, x19, [x29, #-16]
-	mov	sp, x29
+	ldp	x28, x27, [sp, #32]
+	ldp	x26, x25, [sp, #48]
+	ldp	x24, x23, [sp, #64]
+	ldp	x22, x21, [sp, #80]
+	ldp	x20, x19, [sp, #96]
+	add	sp, sp, #112
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_rotate_end:

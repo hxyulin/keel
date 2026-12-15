@@ -48,7 +48,7 @@ Lk_sum_block2:
 Lk_sum_block3:
 	; return v5
 	mov	x0, x12
-	mov	sp, x29
+	add	sp, sp, #32
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_sum_end:
@@ -108,7 +108,7 @@ Lk_pairs_block2:
 Lk_pairs_block3:
 	; return v5
 	mov	v0.16b, v19.16b
-	mov	sp, x29
+	add	sp, sp, #32
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_pairs_end:
@@ -156,7 +156,7 @@ Lk_tail_block0:
 	add	x9, x10, x9
 	; return v16
 	mov	x0, x9
-	mov	sp, x29
+	add	sp, sp, #32
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_tail_end:
@@ -189,7 +189,7 @@ Lk_sum_three_block0:
 	mov	x9, x0
 	; return v4
 	mov	x0, x9
-	mov	sp, x29
+	add	sp, sp, #32
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_sum_three_end:

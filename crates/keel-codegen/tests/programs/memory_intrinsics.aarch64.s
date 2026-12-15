@@ -164,11 +164,11 @@ Lmain_block0:
 	csel	w9, w12, w9, ne
 	; return v49
 	mov	x0, x9
-	ldp	x26, x25, [x29, #-64]
-	ldp	x24, x23, [x29, #-48]
-	ldp	x22, x21, [x29, #-32]
-	ldp	x20, x19, [x29, #-16]
-	mov	sp, x29
+	ldp	x26, x25, [sp, #32]
+	ldp	x24, x23, [sp, #48]
+	ldp	x22, x21, [sp, #64]
+	ldp	x20, x19, [sp, #80]
+	add	sp, sp, #96
 	ldp	x29, x30, [sp], #16
 	ret
 Lmain_end:

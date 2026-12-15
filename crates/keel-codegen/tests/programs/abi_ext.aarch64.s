@@ -71,7 +71,7 @@ Lk_pass_stack_block0:
 	mov	x9, x0
 	; return v4
 	mov	x0, x9
-	mov	sp, x29
+	add	sp, sp, #16
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_pass_stack_end:

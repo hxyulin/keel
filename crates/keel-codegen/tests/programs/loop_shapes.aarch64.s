@@ -79,8 +79,8 @@ Lk_isort_block6:
 	b	Lk_isort_block1
 Lk_isort_block3:
 	; return
-	ldp	x20, x19, [x29, #-16]
-	mov	sp, x29
+	ldp	x20, x19, [sp, #0]
+	add	sp, sp, #16
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_isort_end:
@@ -189,9 +189,9 @@ Lk_matmul_block3:
 	b	Lk_matmul_block1
 Lk_matmul_block4:
 	; return
-	ldp	x22, x21, [x29, #-32]
-	ldp	x20, x19, [x29, #-16]
-	mov	sp, x29
+	ldp	x22, x21, [sp, #0]
+	ldp	x20, x19, [sp, #16]
+	add	sp, sp, #32
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_matmul_end:
@@ -363,8 +363,8 @@ Ldiv_loop_block2:
 Ldiv_loop_block3:
 	; return v6
 	mov	x0, x14
-	ldp	x20, x19, [x29, #-16]
-	mov	sp, x29
+	ldp	x20, x19, [sp, #0]
+	add	sp, sp, #16
 	ldp	x29, x30, [sp], #16
 	ret
 Ldiv_loop_trap:

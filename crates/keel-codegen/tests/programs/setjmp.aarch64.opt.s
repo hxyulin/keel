@@ -111,12 +111,12 @@ Lk_setjmp_block2:
 	madd	x9, x19, x10, x9
 	; return v100
 	mov	x0, x9
-	ldp	x28, x27, [x29, #-80]
-	ldp	x26, x25, [x29, #-64]
-	ldp	x24, x23, [x29, #-48]
-	ldp	x22, x21, [x29, #-32]
-	ldp	x20, x19, [x29, #-16]
-	mov	sp, x29
+	ldp	x28, x27, [sp, #224]
+	ldp	x26, x25, [sp, #240]
+	ldp	x24, x23, [sp, #256]
+	ldp	x22, x21, [sp, #272]
+	ldp	x20, x19, [sp, #288]
+	add	sp, sp, #304
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_setjmp_block1:
@@ -344,12 +344,12 @@ Lk_setjmp_swapped_block2:
 	madd	x9, x19, x10, x9
 	; return v100
 	mov	x0, x9
-	ldp	x28, x27, [x29, #-80]
-	ldp	x26, x25, [x29, #-64]
-	ldp	x24, x23, [x29, #-48]
-	ldp	x22, x21, [x29, #-32]
-	ldp	x20, x19, [x29, #-16]
-	mov	sp, x29
+	ldp	x28, x27, [sp, #224]
+	ldp	x26, x25, [sp, #240]
+	ldp	x24, x23, [sp, #256]
+	ldp	x22, x21, [sp, #272]
+	ldp	x20, x19, [sp, #288]
+	add	sp, sp, #304
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_setjmp_swapped_block1:

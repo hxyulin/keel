@@ -119,7 +119,7 @@ Lprivate_acc_block3:
 	add	x9, x10, x9
 	; return v31
 	mov	x0, x9
-	mov	sp, x29
+	add	sp, sp, #32
 	ldp	x29, x30, [sp], #16
 	ret
 Lprivate_acc_end:

@@ -50,7 +50,7 @@ Lchecked_peek_block5:
 	; return v19
 	mov	x0, x9
 Lchecked_peek_return_epilogue:
-	mov	sp, x29
+	add	sp, sp, #160
 	ldp	x29, x30, [sp], #16
 	ret
 Lchecked_peek_block6:

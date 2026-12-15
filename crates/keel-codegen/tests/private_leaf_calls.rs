@@ -91,14 +91,18 @@ fn proven_leaf_removes_caller_spills_with_both_allocators() {
             };
             let a = emit(&m);
             let b = emit(&old);
-            let body = |s: String| {
+            // Without the pair loads: the epilogue's read the save area from
+            // `sp`, and a caller spill still shows by its store.
+            let body = |s: String| -> String {
                 s.split("_caller:\n")
                     .nth(1)
                     .unwrap()
                     .split("Lcaller_end:")
                     .next()
                     .unwrap()
-                    .to_owned()
+                    .split_inclusive('\n')
+                    .filter(|line| !line.starts_with("\tldp\t"))
+                    .collect()
             };
             let (a, b) = (body(a), body(b));
             assert!(!a.contains("[sp, #0]"), "{a}");

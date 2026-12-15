@@ -148,16 +148,16 @@ Lk_through_block0:
 	add	x9, x9, x10
 	; return v58
 	mov	x0, x9
-	ldp	d15, d14, [x29, #-144]
-	ldp	d13, d12, [x29, #-128]
-	ldp	d11, d10, [x29, #-112]
-	ldp	d9, d8, [x29, #-96]
-	ldp	x28, x27, [x29, #-80]
-	ldp	x26, x25, [x29, #-64]
-	ldp	x24, x23, [x29, #-48]
-	ldp	x22, x21, [x29, #-32]
-	ldp	x20, x19, [x29, #-16]
-	mov	sp, x29
+	ldp	d15, d14, [sp, #0]
+	ldp	d13, d12, [sp, #16]
+	ldp	d11, d10, [sp, #32]
+	ldp	d9, d8, [sp, #48]
+	ldp	x28, x27, [sp, #64]
+	ldp	x26, x25, [sp, #80]
+	ldp	x24, x23, [sp, #96]
+	ldp	x22, x21, [sp, #112]
+	ldp	x20, x19, [sp, #128]
+	add	sp, sp, #144
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_through_end:

@@ -155,9 +155,9 @@ Lcall_c_block0:
 	fadd	d19, d19, d9
 	; return v8
 	mov	v0.16b, v19.16b
-	ldp	d11, d10, [x29, #-32]
-	ldp	d9, d8, [x29, #-16]
-	mov	sp, x29
+	ldp	d11, d10, [sp, #0]
+	ldp	d9, d8, [sp, #16]
+	add	sp, sp, #32
 	ldp	x29, x30, [sp], #16
 	ret
 Lcall_c_end:
@@ -361,8 +361,8 @@ Lcompare_block0:
 	orr	w9, w9, w19, lsl #7
 	; return v38
 	mov	x0, x9
-	ldp	x20, x19, [x29, #-16]
-	mov	sp, x29
+	ldp	x20, x19, [sp, #0]
+	add	sp, sp, #16
 	ldp	x29, x30, [sp], #16
 	ret
 Lcompare_end:
@@ -871,11 +871,11 @@ Lpressure_block0:
 	fadd	d19, d19, d17
 	; return v39
 	mov	v0.16b, v19.16b
-	ldp	d15, d14, [x29, #-64]
-	ldp	d13, d12, [x29, #-48]
-	ldp	d11, d10, [x29, #-32]
-	ldp	d9, d8, [x29, #-16]
-	mov	sp, x29
+	ldp	d15, d14, [sp, #96]
+	ldp	d13, d12, [sp, #112]
+	ldp	d11, d10, [sp, #128]
+	ldp	d9, d8, [sp, #144]
+	add	sp, sp, #160
 	ldp	x29, x30, [sp], #16
 	ret
 Lpressure_end:

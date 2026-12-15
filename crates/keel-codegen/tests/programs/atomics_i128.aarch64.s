@@ -836,8 +836,8 @@ Lk_bump_block1:
 	b.ne	Lk_bump_block1
 Lk_bump_block2:
 	; return
-	ldp	x20, x19, [x29, #-16]
-	mov	sp, x29
+	ldp	x20, x19, [sp, #0]
+	add	sp, sp, #16
 	ldp	x29, x30, [sp], #16
 	ret
 Lk_bump_end:
