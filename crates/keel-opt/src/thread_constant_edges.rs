@@ -1,7 +1,7 @@
 //! Route known incoming edges around a shared integer status check.
 use crate::const_fold::{constant, constant_ref, fold};
 use crate::ir_edit::substitute_inputs;
-use keel_ir::{Block, BlockCall, ConvertOp, Function, Inst, InstData, Value, ValueDef};
+use keel_ir::{Block, BlockCall, ConvertOp, Function, Inst, InstData, IntCC, Value, ValueDef};
 
 const MAX_CHECK_INSTRUCTIONS: usize = 3;
 
@@ -41,10 +41,10 @@ fn run_with_policy(f: &mut Function, policy: Policy) -> bool {
                 && f.block_insts(block)
                     .split_last()
                     .is_some_and(|(&term, body)| {
-                        (match policy {
-                            Policy::ConstantStatus => body.len() <= MAX_CHECK_INSTRUCTIONS,
-                            Policy::BooleanBranch => body.is_empty(),
-                        }) && matches!(f.inst_data(term), InstData::Brif { .. })
+                        body.len() <= MAX_CHECK_INSTRUCTIONS
+                            && matches!(*f.inst_data(term), InstData::Brif { cond, .. }
+                                if policy == Policy::ConstantStatus
+                                    || boolean_test(f, block, cond).is_some())
                     })
         })
         .collect();
@@ -121,8 +121,51 @@ enum Route {
     Comparison(Value),
 }
 
+/// How a join's branch reads the parameter that carries a boolean.
+struct BooleanTest {
+    param: usize,
+    /// The branch takes its first edge when the boolean is false.
+    inverted: bool,
+    /// The branch compares with one, which a sign-extended boolean never is.
+    one: bool,
+}
+
+/// `cond` as a test of a parameter of `join`: the parameter itself, or its
+/// comparison in `join` with 0 or 1, as `flag != true` leaves.
+fn boolean_test(f: &Function, join: Block, cond: Value) -> Option<BooleanTest> {
+    if let Some(param) = parameter_index(f, join, cond) {
+        return Some(BooleanTest {
+            param,
+            inverted: false,
+            one: false,
+        });
+    }
+    let ValueDef::Result(test, 0) = f.value_def(f.resolve(cond)) else {
+        return None;
+    };
+    let InstData::Icmp {
+        cond: cc @ (IntCC::Eq | IntCC::Ne),
+        args,
+    } = *f.inst_data(test)
+    else {
+        return None;
+    };
+    let one = match crate::ir_match::int_bits(f, args[1])? {
+        0 => false,
+        1 => true,
+        _ => return None,
+    };
+    (f.inst_block(test) == join).then_some(())?;
+    Some(BooleanTest {
+        param: parameter_index(f, join, args[0])?,
+        inverted: (cc == IntCC::Eq) != one,
+        one,
+    })
+}
+
 /// Find the original comparison when its nonzero value is forwarded by a jump.
-fn local_comparison(f: &Function, pred: Block, mut value: Value) -> Option<Value> {
+/// `exact` asks for a value that is one when the comparison holds.
+fn local_comparison(f: &Function, pred: Block, mut value: Value, exact: bool) -> Option<Value> {
     // Widening a comparison preserves zero and one. Only move the branch
     // where native selection can already pair it with the comparison.
     loop {
@@ -136,10 +179,10 @@ fn local_comparison(f: &Function, pred: Block, mut value: Value) -> Option<Value
         match *f.inst_data(inst) {
             InstData::Icmp { .. } | InstData::Fcmp { .. } => return Some(value),
             InstData::Convert {
-                op: ConvertOp::Uext | ConvertOp::Sext,
+                op: op @ (ConvertOp::Uext | ConvertOp::Sext),
                 arg,
                 ..
-            } => value = arg,
+            } if !exact || op == ConvertOp::Uext => value = arg,
             _ => return None,
         }
     }
@@ -159,6 +202,15 @@ fn thread(
         return false;
     };
     let cond = *cond;
+    let boolean = (policy == Policy::BooleanBranch)
+        .then(|| boolean_test(f, join, cond))
+        .flatten();
+    // A constant of the join can move above it, so others may read it.
+    let literal = |v: Value| {
+        boolean.is_some()
+            && matches!(f.value_def(f.resolve(v)), ValueDef::Result(i, _)
+                if body.contains(&i) && matches!(f.inst_data(i), InstData::Iconst { .. }))
+    };
     if dests[0].block == dests[1].block
         || dests.iter().any(|dest| dest.block == join)
         || !body.iter().all(|&inst| {
@@ -176,7 +228,7 @@ fn thread(
         || dests
             .iter()
             .flat_map(|dest| &dest.args)
-            .any(|&arg| defined_by(f, body, arg))
+            .any(|&arg| defined_by(f, body, arg) && !literal(arg))
     {
         return false;
     }
@@ -207,8 +259,9 @@ fn thread(
                     {
                         return None;
                     }
-                    let param = parameter_index(f, join, cond)?;
-                    local_comparison(f, pred, incoming.args[param]).map(Route::Comparison)
+                    let test = boolean.as_ref()?;
+                    local_comparison(f, pred, incoming.args[test.param], test.one)
+                        .map(Route::Comparison)
                 });
             if let Some(route) = route {
                 edges.push((source, edge, route));
@@ -237,6 +290,10 @@ fn thread(
     });
     let mut passed = [Vec::new(), Vec::new()];
     let mut users = Vec::new();
+    let mut literals = dests
+        .iter()
+        .flat_map(|dest| &dest.args)
+        .any(|&arg| literal(arg));
     for (block, inst) in analysis
         .possible_users(f, join)
         .flat_map(|b| f.block_insts(b).iter().map(move |&i| (b, i)))
@@ -258,7 +315,11 @@ fn thread(
                     valid = false;
                 }
             } else if defined_by(f, body, v) {
-                valid = false;
+                if literal(v) {
+                    literals |= !body.contains(&inst);
+                } else {
+                    valid &= body.contains(&inst);
+                }
             }
         });
         if !valid {
@@ -283,6 +344,17 @@ fn thread(
     *work = left;
 
     let mut dests = dests.clone();
+    if literals {
+        let mut constants = body.to_vec();
+        constants.retain(|&inst| matches!(f.inst_data(inst), InstData::Iconst { .. }));
+        let above = analysis.dom.idom(join).expect("a join below the entry");
+        let &end = f.block_insts(above).last().expect("a terminator");
+        let at = crate::gcm::before_branch(f, end);
+        for inst in constants {
+            f.move_inst(inst, at);
+        }
+    }
+    let inverted = boolean.is_some_and(|test| test.inverted);
     let params = f.block_params(join).to_vec();
     let mut replacements = [Vec::new(), Vec::new()];
     for (arm, dest) in dests.iter_mut().enumerate() {
@@ -322,7 +394,7 @@ fn thread(
                 source,
                 InstData::Brif {
                     cond,
-                    dests: Box::new([target(0), target(1)]),
+                    dests: Box::new([target(inverted.into()), target((!inverted).into())]),
                 },
             ),
         }

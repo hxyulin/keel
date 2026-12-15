@@ -683,6 +683,72 @@ block5:
 }
 
 #[test]
+fn threads_a_boolean_join_that_compares_the_boolean() {
+    // Two joined tests as a front end writes `flag != true`. The second join
+    // and the last block read the constant of the first.
+    let template = r#"
+func @f(i64, i64, i64) -> i64 {
+block0(v0: i64, v1: i64, v2: i64):
+    v3 = icmp.eq v0, v1
+    brif v3, block1, block2
+block1:
+    v4 = iconst.i8 TRUE
+    jump block4(v4)
+block2:
+    v5 = icmp.uge v0, v2
+    WIDEN
+block4(v6: TYPE):
+    v7 = iconst.TYPE CONST
+    v8 = icmp.COND v6, v7
+    brif v8, block5(v7), block6
+block5(v9: TYPE):
+    v10 = uext.i64 v9
+    return v10
+block6:
+    v11 = iconst.i64 40
+    v12 = uext.i64 v7
+    v13 = iadd v11, v12
+    return v13
+}
+"#;
+    for (cond, constant) in [("eq", 0), ("ne", 0), ("eq", 1), ("ne", 1), ("eq", 2)] {
+        for (ty, widen) in [
+            ("i8", "jump block4(v5)"),
+            ("i32", "v20 = uext.i32 v5\n jump block4(v20)"),
+            ("i32", "v20 = sext.i32 v5\n jump block4(v20)"),
+        ] {
+            let source = template
+                .replace("v4 = iconst.i8 TRUE", &format!("v4 = iconst.{ty} 1"))
+                .replace("WIDEN", widen)
+                .replace("TYPE", ty)
+                .replace("CONST", &constant.to_string())
+                .replace("COND", cond);
+            let before = keel_ir::parse(&source).unwrap();
+            keel_ir::verify_module(&before).unwrap();
+            let mut after = before.clone();
+            keel_opt::run_passes_for_target(
+                &mut after,
+                &["thread-boolean-edges"],
+                keel_opt::VectorTarget::Aarch64Neon,
+            )
+            .unwrap();
+            keel_ir::verify_module(&after).unwrap();
+            // A sign-extended flag is 0 or -1, so only zero tests it.
+            let threads = constant == 0 || constant == 1 && !widen.contains("sext");
+            let text = after.to_string();
+            assert_eq!(text.matches("icmp").count() == 2, threads, "{source}{text}");
+            for input in [[3, 3, 9], [3, 4, 3], [3, 4, 4], [9, 4, 4], [0, 1, 0]] {
+                assert_eq!(
+                    execute(&before.functions[0], &input),
+                    execute(&after.functions[0], &input),
+                    "{input:?} {source}{text}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn boolean_threading_keeps_nonlocal_comparisons_self_edges_and_merged_users() {
     let local = "func @f(i32, i32) -> i32 {
         block0(v0: i32, v1: i32):
