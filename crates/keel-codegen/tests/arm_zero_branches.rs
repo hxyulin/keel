@@ -564,3 +564,155 @@ fn masked_tests_preserve_live_results_signed_conditions_and_unencodable_masks() 
         assert!(text.contains("\tcmp\t"), "{text}");
     }
 }
+
+#[test]
+fn wide_compares_branch_on_the_flags_they_set() {
+    let mut source = String::new();
+    let mut declarations = String::new();
+    let mut checks = String::new();
+    for (cond, operator, signed) in [
+        ("eq", "==", false),
+        ("ne", "!=", false),
+        ("slt", "<", true),
+        ("sle", "<=", true),
+        ("sgt", ">", true),
+        ("sge", ">=", true),
+        ("ult", "<", false),
+        ("ule", "<=", false),
+        ("ugt", ">", false),
+        ("uge", ">=", false),
+    ] {
+        for (constant, setup, rhs) in [(false, "", "v1"), (true, "v2=iconst.i128 1\n ", "v2")] {
+            let name = format!("{cond}_{}", u8::from(constant));
+            // The values on the edges keep moves between the compare and the
+            // branch targets.
+            source.push_str(&format!("func @{name}(i128,i128) -> i64 {{\nblock0(v0:i128,v1:i128):\n v3=trunc.i64 v0\n v4=trunc.i64 v1\n {setup}v5=icmp.{cond} v0,{rhs}\n brif v5,block1(v3),block2(v4)\nblock1(v6:i64):\n v7=iconst.i64 5\n v8=xor v6,v7\n return v8\nblock2(v9:i64):\n return v9\n}}\n"));
+            declarations.push_str(&format!("extern uint64_t {name}(u128,u128);\n"));
+            let ty = if signed { "__int128" } else { "u128" };
+            let rhs = if constant { "1" } else { "b" };
+            checks.push_str(&format!("assert({name}(a,b)==((({ty})a {operator} ({ty}){rhs})?(uint64_t)a^5:(uint64_t)b));\n"));
+        }
+    }
+    let oracle = format!(
+        "#include <assert.h>\n#include <stdint.h>\ntypedef unsigned __int128 u128;\n{declarations}int main(void) {{ uint64_t v[]={{0,1,2,INT64_MAX,(uint64_t)INT64_MIN,UINT64_MAX}}; for(int i=0;i<1296;i++){{ u128 a=(u128)v[i%6]<<64|v[i/6%6], b=(u128)v[i/36%6]<<64|v[i/216]; {checks} }} }}\n"
+    );
+    let prepared = native_oracle::PreparedOracle::new("wide-branches", &oracle, &["-O2"]);
+    for (tier, allocation, pools) in codegen::matrix(
+        &[SelectionTier::Baseline, SelectionTier::Full],
+        &[&SPILLED, &keel_codegen::aarch64::REGISTERS],
+    ) {
+        let (text, object) = compile(&source, tier, allocation, pools);
+        if tier == SelectionTier::Full {
+            assert!(!text.contains("\tcset\t"), "{text}");
+        }
+        prepared.run(&object, "wide compare branches");
+    }
+}
+
+/// One flag, read by the branches of two blocks.
+fn distant_source(name: &str, ty: &str, compare: &str, twice: bool) -> String {
+    let again = if twice {
+        "brif v4,block3,block4"
+    } else {
+        "jump block4"
+    };
+    format!(
+        "func @{name}({ty},{ty}) -> i64 {{\nblock0(v0:{ty},v1:{ty}):\n v2=iconst.{ty} 0\n v3=iconst.{ty} 7\n v4={compare}\n v5=icmp.ult v1,v3\n brif v5,block1,block2\nblock1:\n v6=iconst.i64 1\n brif v4,block5(v6),block2\nblock2:\n {again}\nblock3:\n v7=iconst.i64 2\n jump block5(v7)\nblock4:\n v8=iconst.i64 4\n jump block5(v8)\nblock5(v9:i64):\n return v9\n}}\n"
+    )
+}
+
+#[test]
+fn branches_apart_from_their_compare_read_its_operand() {
+    let mut source = String::new();
+    let mut declarations = String::new();
+    let mut checks = String::new();
+    for (bits, ty) in [(8, "i8"), (16, "i16"), (32, "i32"), (64, "i64")] {
+        for (cond, literal, operator, signed) in [
+            ("eq", "v2", "==0", false),
+            ("ne", "v2", "!=0", false),
+            ("ugt", "v3", ">7", false),
+            ("slt", "v3", "<7", true),
+            ("slt", "v2", "<0", true),
+        ] {
+            for twice in [false, true] {
+                let name = format!("{cond}{literal}_{ty}_{}", u8::from(twice));
+                let compare = format!("icmp.{cond} v0,{literal}");
+                let function = distant_source(&name, ty, &compare, twice);
+                let (text, _) = compile(
+                    &function,
+                    SelectionTier::Full,
+                    AllocationTier::Full,
+                    &keel_codegen::aarch64::REGISTERS,
+                );
+                // Only tests in one instruction move to another block.
+                let direct = literal == "v2" && (bits >= 32 || cond == "slt");
+                assert_eq!(text.contains("\tcset\t"), !direct, "{text}");
+                source.push_str(&function);
+                let sign = if signed { "" } else { "u" };
+                let other = if twice { "(t?2:4)" } else { "4" };
+                declarations.push_str(&format!(
+                    "extern uint64_t {name}(uint{bits}_t,uint{bits}_t);\n"
+                ));
+                checks.push_str(&format!("{{ int t=({sign}int{bits}_t)a{operator}; assert({name}((uint{bits}_t)a,(uint{bits}_t)b)==(((uint{bits}_t)b<7&&t)?1:{other})); }}\n"));
+            }
+        }
+    }
+    let oracle = format!(
+        "#include <assert.h>\n#include <stdint.h>\n{declarations}int main(void) {{ uint64_t v[]={{0,1,6,7,8,127,128,255,256,32767,32768,65535,65536,INT32_MAX,2147483648u,UINT32_MAX,1ull<<32,INT64_MAX,(uint64_t)INT64_MIN,UINT64_MAX}}; for(int i=0;i<400;i++){{ uint64_t a=v[i%20],b=v[i/20]; {checks} }} }}\n"
+    );
+    let prepared = native_oracle::PreparedOracle::new("distant-branches", &oracle, &["-O2"]);
+    for (tier, allocation, pools) in codegen::matrix(
+        &[SelectionTier::Baseline, SelectionTier::Full],
+        &[&SPILLED, &keel_codegen::aarch64::REGISTERS],
+    ) {
+        let (_, object) = compile(&source, tier, allocation, pools);
+        prepared.run(&object, "distant compare branches");
+    }
+}
+
+#[test]
+fn a_call_between_a_compare_and_its_branch_needs_no_flag() {
+    for (compare, test) in [
+        ("icmp.ugt v0,v1", "\tcmp\t"),
+        ("icmp.eq v0,v1", "\tcmp\t"),
+        ("icmp.slt v0,v2", "\ttb"),
+    ] {
+        let source = format!(
+            "decl @g(i64) -> i64\nfunc @f(i64) -> i64 {{\nblock0(v0:i64):\n v1=iconst.i64 7\n v2=iconst.i64 0\n v3={compare}\n v4=call @g(v0)\n brif v3,block1,block2\nblock1:\n v5=iconst.i64 1\n return v5\nblock2:\n return v4\n}}\n"
+        );
+        let (text, _) = compile(
+            &source,
+            SelectionTier::Full,
+            AllocationTier::Full,
+            &keel_codegen::aarch64::REGISTERS,
+        );
+        assert!(!text.contains("\tcset\t") && text.contains(test), "{text}");
+    }
+}
+
+#[test]
+fn flags_with_other_readers_and_register_compares_stay_flags() {
+    for (compare, result) in [
+        // Two registers would stay live in place of one flag.
+        ("icmp.ne v0,v1", "v9"),
+        // The return needs the flag as a value.
+        ("icmp.ne v0,v2", "v10"),
+    ] {
+        let source = distant_source("f", "i64", compare, false).replace(
+            "return v9",
+            &format!("v11=uext.i64 v4\n v10=iadd v9,v11\n return {result}"),
+        );
+        let source = if result == "v9" {
+            source.replace("v11=uext.i64 v4\n v10=iadd v9,v11\n ", "")
+        } else {
+            source
+        };
+        let (text, _) = compile(
+            &source,
+            SelectionTier::Full,
+            AllocationTier::Full,
+            &keel_codegen::aarch64::REGISTERS,
+        );
+        assert!(text.contains("\tcset\t"), "{text}");
+    }
+}

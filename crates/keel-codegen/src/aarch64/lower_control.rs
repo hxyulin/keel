@@ -269,10 +269,19 @@ impl FunctionCompiler<'_> {
                         Some(cas) if matches!(func.inst_data(cas), InstData::AtomicCas { .. }) => {
                             BrifTest::Flags("ne")
                         }
-                        Some(compare) => self
-                            .compare_bit_test(compare)
-                            .or_else(|| self.compare_zero_test(compare))
-                            .unwrap_or_else(|| BrifTest::Flags(invert_cond(self.compare(compare)))),
+                        // A fused wide compare already set the flags.
+                        Some(compare) => match self.wide_compare(compare) {
+                            Some(cond) => {
+                                let (cond, _) = lowering::wide_compare(cond);
+                                BrifTest::Flags(invert_cond(cond_code(cond)))
+                            }
+                            None => self
+                                .compare_bit_test(compare)
+                                .or_else(|| self.compare_zero_test(compare))
+                                .unwrap_or_else(|| {
+                                    BrifTest::Flags(invert_cond(self.compare(compare)))
+                                }),
+                        },
                         // CBZ reads the whole register, so a narrow value
                         // needs known zero bits above its width.
                         _ if !self.has_inline_asm

@@ -4,7 +4,7 @@
 	.p2align	2
 _known_bits:
 Lknown_bits_begin:
-	; regalloc: v0=x9 v1=x10 v2=x11 v3=x12 v4=x11 v5=x12 v7=x10:x12 v8=x13:x14 v9=x10 v10=x10 v11=x9 v12=x10 v13=x9 v14=x9
+	; regalloc: v0=x9 v1=x10 v2=x11 v3=x12 v4=x11 v5=x12 v7=x10:x12 v8=x13:x14 v10=x10 v11=x9 v12=x10 v13=x9 v14=x9
 	.cfi_startproc
 	stp	x29, x30, [sp, #-16]!
 	mov	x29, sp
@@ -44,9 +44,8 @@ Lknown_bits_block1:
 	mov	x3, x14
 	cmp	x0, x2
 	sbcs	xzr, x1, x3
-	cset	w10, lo
 	; brif v9, block2, block4
-	cbz	w10, Lknown_bits_block4
+	b.hs	Lknown_bits_block4
 Lknown_bits_block2:
 	; v10 = iconst.i64 15
 	; v11 = and v0, v10
@@ -75,7 +74,7 @@ Lknown_bits_end:
 	.p2align	2
 _known_add:
 Lknown_add_begin:
-	; regalloc: v0=x9 v1=x10 v2=x9 v3=x9:x10 v4=x11:x12 v5=x9:x10 v6=x11:x12 v7=x11 v8=x9
+	; regalloc: v0=x9 v1=x10 v2=x9 v3=x9:x10 v4=x11:x12 v5=x9:x10 v6=x11:x12 v8=x9
 	.cfi_startproc
 	stp	x29, x30, [sp, #-16]!
 	mov	x29, sp
@@ -119,9 +118,8 @@ Lknown_add_block0:
 	mov	x3, x12
 	cmp	x0, x2
 	sbcs	xzr, x1, x3
-	cset	w11, lo
 	; brif v7, block1, block2
-	cbz	w11, Lknown_add_block2
+	b.hs	Lknown_add_block2
 Lknown_add_block1:
 	; v8 = trunc.i64 v5
 	; return v8

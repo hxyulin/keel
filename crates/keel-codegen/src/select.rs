@@ -973,6 +973,20 @@ impl Selection {
             return false;
         }
         args.remove(i);
+        args.extend(self.compare_leaves(func, folds, compare));
+        self.claim(cover, consumer);
+        self.set_remaining_operands(consumer, args);
+        self.cover(compare);
+        true
+    }
+
+    /// The registers that `compare` reads once its immediates are encoded.
+    fn compare_leaves(
+        &self,
+        func: &Function,
+        folds: &impl Fn(&InstData) -> Vec<Value>,
+        compare: Inst,
+    ) -> Vec<Value> {
         let mut leaves = self.operands(func, compare);
         let mut folded = folds(self.folded_data(func, compare));
         self.remaining_folds(func, compare, &mut folded);
@@ -981,47 +995,170 @@ impl Selection {
                 leaves.remove(i);
             }
         }
-        args.extend(leaves);
-        self.claim(cover, consumer);
-        self.set_remaining_operands(consumer, args);
-        self.cover(compare);
-        true
+        leaves
+    }
+
+    /// Compares of one register with an immediate that only branches read:
+    /// each branch reads the register in place of the flag, so as many values
+    /// stay live and no instruction makes the flag. Runs after the adjacent
+    /// pairs of [`Self::fuse_compares`] and returns the flags.
+    ///
+    /// A branch that tests the register in one instruction may be anywhere, and
+    /// there may be several: `cbz` and `cbnz` test a whole register for zero,
+    /// `tbz` and `tbnz` a sign. Other compares must be in the block of their
+    /// only branch, which may be in a loop that the flag is computed before.
+    pub(crate) fn fuse_distant_compares(
+        &mut self,
+        func: &Function,
+        folds: impl Fn(&InstData) -> Vec<Value>,
+        uses: &[u8],
+    ) -> HashSet<Value> {
+        struct Flag {
+            value: Value,
+            compare: Inst,
+            branches: Vec<Inst>,
+            uses: usize,
+        }
+        let mut fused = HashSet::default();
+        // Debug locations keep the instruction that a line stops at.
+        if func.first_inst_loc().is_some() {
+            return fused;
+        }
+        let saturated = usize::from(crate::fold::MAX_USES);
+        let mut flags: Vec<Flag> = Vec::new();
+        let mut shared: HashMap<Value, usize> = HashMap::default();
+        let mut recount = false;
+        for block in func.blocks() {
+            let Some(&branch) = func.block_insts(block).last() else {
+                continue;
+            };
+            let InstData::Brif { cond, .. } = *func.inst_data(branch) else {
+                continue;
+            };
+            let value = func.resolve(cond);
+            let ValueDef::Result(compare, 0) = func.value_def(value) else {
+                continue;
+            };
+            let InstData::Icmp { cond, args } = *func.inst_data(compare) else {
+                continue;
+            };
+            let ty = func.value_type(func.resolve(args[0]));
+            let one_instruction = crate::fold::iconst(func, args[1]) == Some(0)
+                && match cond {
+                    IntCC::Eq | IntCC::Ne => matches!(ty, Type::I32 | Type::I64 | Type::Ptr),
+                    IntCC::Slt | IntCC::Sge => self.trees && !func.attrs.optnone,
+                    _ => false,
+                };
+            let uses = usize::from(uses[value.index()]);
+            let local = uses == 1 && func.inst_block(compare) == block;
+            let available = self.is_free(compare)
+                || local
+                    && self.owner(compare) == Some(Cover::Aarch64MaskTest)
+                    && !self.covered(compare)
+                    && !self.has_constraint(compare);
+            if !available
+                || !self.is_free(branch)
+                || ty == Type::I128
+                || !(local || one_instruction)
+            {
+                continue;
+            }
+            if uses > 1 {
+                if let Some(&known) = shared.get(&value) {
+                    flags[known].branches.push(branch);
+                    continue;
+                }
+                shared.insert(value, flags.len());
+                recount |= uses == saturated;
+            }
+            flags.push(Flag {
+                value,
+                compare,
+                branches: vec![branch],
+                uses: if uses == saturated { 0 } else { uses },
+            });
+        }
+        if recount {
+            for (_, inst) in func.layout_insts() {
+                func.inst_data(inst).for_each_operand(|v| {
+                    let v = func.resolve(v);
+                    if usize::from(uses[v.index()]) == saturated
+                        && let Some(&known) = shared.get(&v)
+                    {
+                        flags[known].uses += 1;
+                    }
+                });
+            }
+        }
+        for flag in flags {
+            let leaves = self.compare_leaves(func, &folds, flag.compare);
+            let [source] = leaves[..] else {
+                continue;
+            };
+            if flag.uses != flag.branches.len() {
+                continue;
+            }
+            for branch in flag.branches {
+                let mut args = self.operands(func, branch);
+                args.retain(|&v| v != flag.value);
+                args.push(source);
+                self.claim(Cover::CompareBranch, branch);
+                self.set_remaining_operands(branch, args);
+            }
+            self.cover(flag.compare);
+            fused.insert(flag.value);
+        }
+        fused
     }
 
     /// A compare-and-swap's flag whose only use is the `brif` right after
     /// it: the branch tests the flags the compare-and-swap leaves, eq when
     /// it stored, and the flag gets no register. Allocator moves between the
-    /// two keep the flags, as for a fused compare. `uses` are
+    /// two keep the flags, as for a fused compare. With `wide_compares` the
+    /// same holds for an `i128` compare, which keeps its position because
+    /// its lowering needs the argument registers. `uses` are
     /// `crate::fold::use_counts` of `func`.
-    pub(crate) fn fuse_cas_branches(&mut self, func: &Function, uses: &[u8]) -> HashSet<Value> {
+    pub(crate) fn fuse_flag_branches(
+        &mut self,
+        func: &Function,
+        uses: &[u8],
+        wide_compares: bool,
+    ) -> HashSet<Value> {
         let mut fused = HashSet::default();
         for block in func.blocks() {
-            for pair in func.block_insts(block).windows(2) {
-                let (cas, branch) = (pair[0], pair[1]);
-                let (InstData::AtomicCas { .. }, &InstData::Brif { cond, .. }) =
-                    (func.inst_data(cas), func.inst_data(branch))
-                else {
-                    continue;
-                };
-                let flag = func.inst_results(cas)[1];
-                if func.resolve(cond) != flag
-                    || uses[flag.index()] != 1
-                    || self.covered(cas)
-                    || self.covered(branch)
-                    || self.has_constraint(branch)
+            // A branch ends its block.
+            let &[.., producer, branch] = func.block_insts(block) else {
+                continue;
+            };
+            let &InstData::Brif { cond, .. } = func.inst_data(branch) else {
+                continue;
+            };
+            let flag = match *func.inst_data(producer) {
+                InstData::AtomicCas { .. } => func.inst_results(producer)[1],
+                InstData::Icmp { args, .. }
+                    if wide_compares && func.value_type(func.resolve(args[0])) == Type::I128 =>
                 {
-                    continue;
+                    func.first_result(producer)
                 }
-                let mut args = self.operands(func, branch);
-                let Some(i) = args.iter().position(|&v| v == flag) else {
-                    continue;
-                };
-                args.remove(i);
-                self.claim(Cover::CompareBranch, branch);
-                self.set_remaining_operands(branch, args);
-                self.omitted_defs.insert(flag);
-                fused.insert(flag);
+                _ => continue,
+            };
+            if func.resolve(cond) != flag
+                || uses[flag.index()] != 1
+                || self.covered(producer)
+                || self.covered(branch)
+                || self.has_constraint(branch)
+            {
+                continue;
             }
+            let mut args = self.operands(func, branch);
+            let Some(i) = args.iter().position(|&v| v == flag) else {
+                continue;
+            };
+            args.remove(i);
+            self.claim(Cover::CompareBranch, branch);
+            self.set_remaining_operands(branch, args);
+            self.omitted_defs.insert(flag);
+            fused.insert(flag);
         }
         fused
     }

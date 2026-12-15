@@ -587,8 +587,15 @@ impl Covers {
         } else {
             HashSet::default()
         };
-        if present.atomic_cas && present.brif && compare_branch {
-            fused_compares.extend(selection.fuse_cas_branches(func, uses));
+        if present.compare && present.brif && compare_branch && !present.inline_asm {
+            fused_compares.extend(selection.fuse_distant_compares(
+                func,
+                |data| immediate_operand(data).collect(),
+                uses,
+            ));
+        }
+        if (present.atomic_cas || present.compare) && present.brif && compare_branch {
+            fused_compares.extend(selection.fuse_flag_branches(func, uses, true));
         }
         if selection.enabled(Cover::Aarch64SignedLoad) {
             selection.fold_signed_loads(func, uses, Cover::Aarch64SignedLoad);

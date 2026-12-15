@@ -710,7 +710,7 @@ impl Covers {
             HashSet::default()
         };
         if present.atomic_cas && present.brif && compare_branch {
-            fused_compares.extend(selection.fuse_cas_branches(func, uses));
+            fused_compares.extend(selection.fuse_flag_branches(func, uses, false));
         }
         if present.select && select_compare {
             selection.fuse_x86_selects(func, |data| folds(func, data), uses, present.inline_asm);

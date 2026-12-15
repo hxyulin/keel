@@ -2576,7 +2576,6 @@ impl<'a> FunctionCompiler<'a> {
             }
             InstData::Icmp { cond, args } if wide(self, args[0]) => {
                 self.operands(&args);
-                let d = self.def_reg(result);
                 let (cond, swap) = lowering::wide_compare(cond);
                 match cond {
                     IntCC::Eq | IntCC::Ne => {
@@ -2606,6 +2605,10 @@ impl<'a> FunctionCompiler<'a> {
                         );
                     }
                 }
+                if result.is_some_and(|r| self.fused_compares.contains(&r)) {
+                    return true;
+                }
+                let d = self.def_reg(result);
                 let code = cond_code(cond);
                 self.mach("cset", [(Reg::w(d)).into(), (code).into()]);
                 self.def_done(result, d);
@@ -5313,6 +5316,14 @@ impl<'a> FunctionCompiler<'a> {
         self.call_setup.as_mut()?.sequences.as_mut()
     }
 
+    /// The condition of an `i128` compare.
+    fn wide_compare(&self, inst: Inst) -> Option<IntCC> {
+        match *self.func.inst_data(inst) {
+            InstData::Icmp { cond, args } if self.ty(args[0]) == Type::I128 => Some(cond),
+            _ => None,
+        }
+    }
+
     // These fused branches read NZCV set by an earlier IR instruction.
     fn branch_flags_producer(&self, branch: Inst) -> Option<Inst> {
         if let Some(&(producer, _)) = self.selection.overflow_branches.get(&branch) {
@@ -5324,7 +5335,8 @@ impl<'a> FunctionCompiler<'a> {
         let condition = self.func.resolve(cond);
         if self.fused_compares.contains(&condition)
             && let ValueDef::Result(producer, _) = self.func.value_def(condition)
-            && matches!(self.func.inst_data(producer), InstData::AtomicCas { .. })
+            && (matches!(self.func.inst_data(producer), InstData::AtomicCas { .. })
+                || self.wide_compare(producer).is_some())
         {
             return Some(producer);
         }
