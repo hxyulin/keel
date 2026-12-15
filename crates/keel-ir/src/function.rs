@@ -1521,6 +1521,8 @@ impl Function {
     /// old room behind. For a function that has stopped growing, such as
     /// one about to be compiled; handles stay valid.
     pub fn shrink_to_fit(&mut self) {
+        self.sig.params.shrink_to_fit();
+        self.sig.returns.shrink_to_fit();
         self.blocks.shrink_to_fit();
         self.insts.shrink_to_fit();
         self.values.shrink_to_fit();
