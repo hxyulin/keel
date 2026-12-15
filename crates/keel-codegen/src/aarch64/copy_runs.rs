@@ -4,7 +4,10 @@
 //! each. Loading the second word before the first store is valid only when
 //! that store cannot change it, which the front end knew and the IR does not
 //! say. This pass proves it again for places the function can tell apart,
-//! and then copies sixteen bytes with each register.
+//! and then loads before it stores, so that each side can be one pair.
+//!
+//! Four words go through two vector registers. Two words stay in general
+//! registers: a pair of those is as small as one vector.
 use std::borrow::Cow;
 
 use keel_ir::{
@@ -177,8 +180,9 @@ fn step(func: &Function, uses: &[u8], list: &[Inst], at: usize) -> Option<(Step,
 }
 
 /// Regroups each run of word copies between places that are apart. The
-/// loads of up to four words come first, as two vectors, and their stores
-/// follow, so that each side can be one paired access.
+/// loads of up to four words come first and their stores follow, so that
+/// each side can be one paired access: of two vectors for four words, and of
+/// two general registers for two.
 pub(super) fn widen(func: Cow<'_, Function>, enabled: bool) -> Cow<'_, Function> {
     let skipped = |level| matches!(level, Some(FunctionOptLevel::None | FunctionOptLevel::Fast));
     if !enabled || keel_ir::FunctionPolicy::resolve(&func.attrs).map_or(true, |p| skipped(p.level))
@@ -253,6 +257,10 @@ pub(super) fn widen(func: Cow<'_, Function>, enabled: bool) -> Cow<'_, Function>
     let ty = Type::Vector(VectorType::I8x16);
     for run in runs {
         for unit in run.chunks(4) {
+            if let [first, second] = unit {
+                pair_words(&mut output, &mut uses, first, second);
+                continue;
+            }
             let at = InsertPoint::Before(unit[unit.len() - 1].store);
             let loaded: Vec<Value> = unit
                 .chunks(2)
@@ -280,6 +288,85 @@ pub(super) fn widen(func: Cow<'_, Function>, enabled: bool) -> Cow<'_, Function>
         }
     }
     Cow::Owned(output)
+}
+
+/// Regroups a copy of two words as two word loads, then their two stores.
+/// Pairing makes each side one `ldp` or `stp` of x registers.
+fn pair_words(func: &mut Function, uses: &mut [u8], first: &Step, second: &Step) {
+    let at = InsertPoint::Before(second.store);
+    let from = beside(func, uses, at, first.from, second.from);
+    let to = beside(func, uses, at, first.to, second.to);
+    let [low, high] = [
+        (first.from, first.flags[0]),
+        (from.unwrap_or(second.from), second.flags[0]),
+    ]
+    .map(|(addr, flags)| {
+        let ty = Type::I64;
+        let load = func.insert_inst(at, InstData::Load { ty, addr, flags });
+        func.first_result(load)
+    });
+    for (value, addr, flags) in [
+        (low, first.to, first.flags[1]),
+        (high, to.unwrap_or(second.to), second.flags[1]),
+    ] {
+        func.insert_inst(at, InstData::Store { value, addr, flags });
+    }
+    for step in [first, second] {
+        func.remove_inst(step.store);
+        func.remove_inst(step.load);
+    }
+    for (new, old) in [(from, second.from), (to, second.to)] {
+        if new.is_some() {
+            release(func, uses, old);
+        }
+    }
+}
+
+/// A new address for the word after `first`, in place of `second`, where a
+/// pair could not form with `second`. None where it can.
+///
+/// A pair needs both addresses as offsets from one base. An address with
+/// another use stays in a register of its own, and so does the one that the
+/// other is computed from.
+fn beside(
+    func: &mut Function,
+    uses: &mut [u8],
+    at: InsertPoint,
+    first: Value,
+    second: Value,
+) -> Option<Value> {
+    let parts = |value| match func.value_def(value) {
+        ValueDef::Result(inst, 0) => match *func.inst_data(inst) {
+            InstData::Binary {
+                op: BinaryOp::Ptradd,
+                args: [base, offset],
+            } => Some((func.resolve(base), crate::fold::iconst(func, offset)?)),
+            _ => None,
+        },
+        _ => None,
+    };
+    let (first, second) = (func.resolve(first), func.resolve(second));
+    let shared = uses[second.index()] > 1;
+    let (base, offset) = match (parts(second)?, parts(first)) {
+        // Only the copy uses `first`: neither address needs a register.
+        ((base, _), Some((root, offset)))
+            if base == first
+                && !shared
+                && uses[first.index()] == 2
+                && (-512..=504).contains(&offset) =>
+        {
+            (root, offset + 8)
+        }
+        (address, _) if shared => address,
+        _ => return None,
+    };
+    let offset = func.insert_inst(at, InstData::iconst(Type::I64, offset));
+    let args = [base, func.first_result(offset)];
+    let op = BinaryOp::Ptradd;
+    let address = func.insert_inst(at, InstData::Binary { op, args });
+    let count = &mut uses[base.index()];
+    *count = (*count + 1).min(crate::fold::MAX_USES);
+    Some(func.first_result(address))
 }
 
 /// Takes one use from `value`, and removes the offset arithmetic that
@@ -387,21 +474,27 @@ mod tests {
         text.matches(what).count()
     }
 
+    /// The loads (`l`) and stores (`s`) of the function, in order.
+    fn order(text: &str) -> String {
+        text.lines()
+            .filter_map(|line| match line {
+                _ if line.contains("load.") => Some('l'),
+                _ if line.contains("store ") => Some('s'),
+                _ => None,
+            })
+            .collect()
+    }
+
     #[test]
-    fn a_copy_between_a_result_and_a_by_value_argument_takes_vectors() {
+    fn a_copy_between_a_result_and_a_by_value_argument_takes_pairs() {
         let text = widened(&format!(
             "func @f(ptr sret [6 x i64], ptr byval [6 x i64]) cc(c) {{\nblock0(v0: ptr, v1: ptr):\n{} return\n}}",
             copy("v1", "v0", 0..6, "trap_ub", 10)
         ));
-        assert_eq!(count(&text, "load.i8x16"), 3, "{text}");
-        assert_eq!(count(&text, "load.i64"), 0, "{text}");
-        // Two loads, their two stores, then the last sixteen bytes.
-        let order: Vec<bool> = text
-            .lines()
-            .filter(|l| l.contains("load.") || l.contains("store "))
-            .map(|l| l.contains("load."))
-            .collect();
-        assert_eq!(order, [true, true, false, false, true, false], "{text}");
+        // Four words as two vectors, then the last two as words.
+        assert_eq!(count(&text, "load.i8x16"), 2, "{text}");
+        assert_eq!(count(&text, "load.i64"), 2, "{text}");
+        assert_eq!(order(&text), "llssllss", "{text}");
     }
 
     #[test]
@@ -437,7 +530,7 @@ mod tests {
                 "func @f({signature}) cc(c) {{\nblock0(v0: ptr, v1: ptr):\n{} return\n}}",
                 copy("v1", "v0", 0..6, flags, 10)
             ));
-            assert_eq!(count(&text, "load.i8x16"), 0, "{signature} {flags}\n{text}");
+            assert_eq!(order(&text), "lslslslslsls", "{signature} {flags}\n{text}");
         }
     }
 
@@ -461,27 +554,26 @@ mod tests {
                     v + 3
                 );
             }
-            widened(&format!(
+            order(&widened(&format!(
                 "func @f(ptr) cc(c) {{\n ss0 = stack_slot 48, align 8\nblock0(v0: ptr):\n v1 = stack_addr ss0\n{body} store notrap v1, v0\n return\n}}"
-            ))
+            )))
         };
         // Moving the words up by one makes the first store write the second
         // word before its load.
-        assert_eq!(count(&slot(0, 8), "load.i8x16"), 0);
-        assert_eq!(count(&slot(0, 16), "load.i8x16"), 1);
-        assert_eq!(count(&slot(32, 0), "load.i8x16"), 1);
+        assert_eq!(slot(0, 8), "lslss");
+        assert_eq!(slot(0, 16), "llsss");
+        assert_eq!(slot(32, 0), "llsss");
     }
 
     #[test]
     fn a_word_that_is_read_again_keeps_its_load() {
         // The second word is also stored past the copy, so its load has two
-        // uses and the vector load cannot replace it.
+        // uses and no regrouped load can replace it.
         let text = widened(&format!(
             "func @f(ptr sret [3 x i64], ptr byval [2 x i64]) cc(c) {{\nblock0(v0: ptr, v1: ptr):\n{} v30 = iconst.i64 16\n v31 = ptradd v0, v30\n store trap_ub v17, v31\n return\n}}",
             copy("v1", "v0", 0..2, "trap_ub", 10)
         ));
-        assert_eq!(count(&text, "load.i8x16"), 0, "{text}");
-        assert_eq!(count(&text, "load.i64"), 2, "{text}");
+        assert_eq!(order(&text), "lslss", "{text}");
     }
 
     #[test]
@@ -508,17 +600,57 @@ mod tests {
             let text = widened(&format!(
                 "func @f(ptr) cc(c) {{\nblock0(v0: ptr):\n{body} return\n}}"
             ));
-            count(&text, "load.i8x16")
+            order(&text)
         };
         // The second range ends at the largest offset.
-        assert_eq!(copied(i64::MAX - 32, i64::MAX - 16), 1);
+        assert_eq!(copied(i64::MAX - 32, i64::MAX - 16), "llss");
         // One byte further, the end of a range is no offset: the sum that
         // would compare it with the other range wraps.
-        assert_eq!(copied(i64::MAX - 31, i64::MAX - 15), 0);
-        assert_eq!(copied(i64::MAX - 15, i64::MAX - 31), 0);
+        assert_eq!(copied(i64::MAX - 31, i64::MAX - 15), "lsls");
+        assert_eq!(copied(i64::MAX - 15, i64::MAX - 31), "lsls");
         // These words overlap by four bytes, so the second load must see
         // the first store.
-        assert_eq!(copied(i64::MAX - 15, i64::MAX - 11), 0);
+        assert_eq!(copied(i64::MAX - 15, i64::MAX - 11), "lsls");
+    }
+
+    #[test]
+    fn the_second_word_is_addressed_from_the_base_of_the_first() {
+        // An array element of two words: the second word's address is an
+        // offset from the first one's, which is an offset from the slot.
+        let element = |offset: i64, extra: &str| {
+            widened(&format!(
+                "func @f(ptr) cc(c) {{
+ ss0 = stack_slot 1024, align 8
+block0(v0: ptr):
+ v1 = stack_addr ss0
+ v2 = iconst.i64 {offset}
+ v3 = ptradd v1, v2
+ v4 = iconst.i64 8
+ v5 = load.i64 trap_ub v0
+ store trap_ub v5, v3
+ v6 = ptradd v0, v4
+ v7 = ptradd v3, v4
+ v8 = load.i64 trap_ub v6
+ store trap_ub v8, v7
+{extra} return
+}}"
+            ))
+        };
+        let text = element(16, "");
+        assert_eq!(order(&text), "llss", "{text}");
+        // 16 and 24 from the slot, and 8 from the argument.
+        assert_eq!(count(&text, "ptradd"), 3, "{text}");
+        assert!(text.contains("iconst.i64 24"), "{text}");
+        // A pair cannot reach the first offset, so it stays in a register
+        // and the second word is addressed from it.
+        let text = element(512, "");
+        assert_eq!(order(&text), "llss", "{text}");
+        assert!(!text.contains("iconst.i64 520"), "{text}");
+        // The second address has another use. The copy takes its own, which
+        // folds into the store.
+        let text = element(16, " store trap_ub v7, v0\n");
+        assert_eq!(order(&text), "llsss", "{text}");
+        assert_eq!(count(&text, "ptradd"), 4, "{text}");
     }
 
     #[test]

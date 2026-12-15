@@ -524,10 +524,14 @@ reloads from adjacent spill slots. None of these rules applies in a function
 with a large dense switch. A paired load takes about four cycles longer to
 read a value that was just stored, and interpreters do that in each case.
 
-Under the same two settings, a run of word copies becomes 16-byte vector
-copies when the two places cannot overlap. A word copy is an `i64` load whose
-only use is the store that follows it, and a run copies consecutive words.
-Two loads come before their two stores, so that each side can be one pair.
+Under the same two settings, a run of word copies loads before it stores when
+the two places cannot overlap, so that each side can be one pair. A word copy
+is an `i64` load whose only use is the store that follows it, and a run copies
+consecutive words. Four words move as two vectors. Two words move as a pair of
+general registers, which is as small as one vector. On Apple M5, a copy of
+words that were just stored, and that are read back as words, takes about one
+cycle longer through one 16-byte access than through a pair.
+
 Two places are apart when they are different stack slots, when one is a stack
 slot or a by-value argument and the other a pointer the caller passed, or when
 they are disjoint ranges from one base. Accesses outside the slot or the

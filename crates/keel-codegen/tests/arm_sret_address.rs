@@ -272,7 +272,7 @@ fn word_copy(from: &str, to: &str, words: usize, base: usize) -> String {
 }
 
 #[test]
-fn word_copies_between_places_that_are_apart_take_vector_pairs() {
+fn word_copies_between_places_that_are_apart_take_pairs() {
     use keel_codegen::{CodegenGoal, CodegenPipeline, EmissionOptions, Request, Target};
     // A 48-byte struct with one byte changed, a copy through a stack slot,
     // and a copy between two pointers that the caller may have overlapped.
@@ -339,16 +339,17 @@ block0(v0: ptr, v1: ptr):
             let pairs = [
                 count(&with_flag, "ldp\tq"),
                 count(&with_flag, "stp\tq"),
-                count(&with_flag, "ldr\tq"),
-                count(&with_flag, "str\tq"),
+                count(&with_flag, "ldp\tx"),
+                count(&with_flag, "stp\tx"),
             ];
             if widened {
                 // The result pointer leaves x8, the byte is built and stored,
-                // 32 bytes move as pairs and 16 alone. No frame: both structs
-                // stay in the caller's memory.
+                // 32 bytes move as a pair of vectors and 16 as a pair of
+                // words. No frame: both structs stay in the caller's memory.
                 assert_eq!(pairs, [1; 4], "{goal:?} {target:?}\n{text}");
                 assert!(with_flag.len() <= 9, "{goal:?} {target:?}\n{text}");
                 assert_eq!(count(&with_flag, "stp\tx29"), 0, "{goal:?}\n{text}");
+                assert_eq!(count(&with_flag, "ldr\tq"), 0, "{goal:?}\n{text}");
             } else {
                 assert_eq!(pairs, [0; 4], "{goal:?} {target:?}\n{text}");
                 assert_eq!(count(&with_flag, "ldr\tx"), 6, "{goal:?}\n{text}");
