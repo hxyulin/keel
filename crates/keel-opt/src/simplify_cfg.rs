@@ -342,10 +342,12 @@ pub(crate) fn skip_forwarding_blocks(func: &mut Function) -> bool {
             if dest.block == block || !eligible[dest.block.index()] {
                 continue;
             }
-            // An invoke's destinations take no arguments.
-            let invoke = matches!(func.inst_data(term), InstData::Invoke { .. });
+            // No pass gives arguments to an invoke edge that has none, so a
+            // module that does not use them keeps its blocks.
+            let bare_invoke =
+                dest.args.is_empty() && matches!(func.inst_data(term), InstData::Invoke { .. });
             if let Some(target) = forwarding_target(func, dest)
-                && !(invoke && !target.args.is_empty())
+                && !(bare_invoke && !target.args.is_empty())
             {
                 func.replace_branch_dest_preserving_contracts(term, i, target);
                 changed = true;

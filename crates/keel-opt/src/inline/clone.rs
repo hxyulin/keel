@@ -276,6 +276,20 @@ pub(super) fn inline_call_before(
         for &old in callee.block_insts(block) {
             let mut inst = callee.inst_data(old).clone();
             let mut split = None;
+            // An invoke can pass its own results on its normal edge. They
+            // have no copy until the instruction does, so those arguments
+            // leave the edge here and return below, at the same places.
+            let mut own_results = Vec::new();
+            if let InstData::Invoke { dests, .. } = &mut inst {
+                let results = callee.inst_results(old);
+                let mut at = 0;
+                dests[0].args.retain(|&arg| {
+                    let own = results.iter().position(|&r| r == callee.resolve(arg));
+                    own_results.extend(own.map(|n| (at, n)));
+                    at += 1;
+                    own.is_none()
+                });
+            }
             inst.for_each_operand_mut(|v| *v = values[&callee.resolve(*v)]);
             for edge in inst.branch_dests_mut() {
                 edge.block = blocks[&edge.block];
@@ -349,6 +363,13 @@ pub(super) fn inline_call_before(
                 .zip(caller.inst_results(new))
             {
                 values.insert(old_v, new_v);
+            }
+            if !own_results.is_empty() {
+                let results = caller.inst_results(new).to_vec();
+                let args = &mut caller.inst_data_mut(new).branch_dests_mut()[0].args;
+                for (at, n) in own_results {
+                    args.insert(at, results[n]);
+                }
             }
             let loc = callee
                 .inst_loc(old)

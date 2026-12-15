@@ -165,8 +165,8 @@ fn promote_private(
         return false;
     }
     // Each invoke's block with its normal destination and its landing pad.
-    // Neither edge takes arguments, so a field cannot reach a destination
-    // as a block parameter: see `forwarded` below.
+    // This pass adds no argument to an invoke's own edges, so a field does
+    // not reach a destination as a block parameter: see `forwarded` below.
     let invokes: Vec<_> = blocks
         .iter()
         .filter_map(|&b| match f.inst_data(*f.block_insts(b).last()?) {
@@ -433,7 +433,7 @@ fn promote_private(
         // cannot write a private slot, so the field is unchanged on both
         // edges. A normal destination with other predecessors gets the
         // field as a parameter through a block that splits the edge. A
-        // landing pad has no such edge. One that several invokes share
+        // landing pad gets no parameter here. One that several invokes share
         // reads the value its immediate dominator leaves, which is the
         // value at every invoke when no path from that block to an invoke
         // writes the field or starts its slot's lifetime. Otherwise the
@@ -477,17 +477,22 @@ fn promote_private(
         for (b, normal) in split {
             let term = *f.block_insts(b).last().expect("block has a terminator");
             let edge = f.create_block();
+            // The arguments the invoke already passes move to the jump with
+            // the edge. A result among them is defined in the new block,
+            // which only the invoke enters.
+            let dest = &mut f.inst_data_mut(term).branch_dests_mut()[0];
+            dest.block = edge;
+            let args = std::mem::take(&mut dest.args);
             let jump = f.append_inst(
                 edge,
                 InstData::Jump {
                     dest: keel_ir::BlockCall {
                         block: normal,
-                        args: Vec::new(),
+                        args,
                     },
                 },
             );
             f.set_inst_loc(jump, f.inst_loc(term));
-            f.inst_data_mut(term).branch_dests_mut()[0].block = edge;
             let count = f.num_blocks();
             if let Some(counts) = &mut f.profile
                 && counts.blocks.len() + 1 == count

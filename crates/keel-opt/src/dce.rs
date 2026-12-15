@@ -140,6 +140,7 @@ fn uses_except_branch_args(func: &Function, inst: Inst, mut visit: impl FnMut(Va
         InstData::Jump { .. } => {}
         InstData::Brif { cond, .. } => visit(*cond),
         InstData::Switch { arg, .. } => visit(*arg),
+        InstData::Invoke { args, .. } => args.iter().copied().for_each(visit),
         data => data.for_each_operand(visit),
     }
 }
