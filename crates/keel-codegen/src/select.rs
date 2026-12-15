@@ -1089,7 +1089,7 @@ impl Selection {
     /// some away. The folds already applied stay on record. Each took its
     /// operand out of the list, so a later scan must not apply it again to
     /// another operand that reads the same value.
-    fn set_remaining_operands(&mut self, inst: Inst, operands: Vec<Value>) {
+    pub(crate) fn set_remaining_operands(&mut self, inst: Inst, operands: Vec<Value>) {
         self.allocation_operands.insert(inst, operands);
     }
 

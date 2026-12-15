@@ -346,6 +346,38 @@ block0(v0: ptr, v1: i64, v2: i64):
     assert_eq!(instruction_count(&scaled(4), "shl"), 1);
 }
 #[test]
+fn x86_reads_a_null_base_that_the_store_also_folds_as_its_immediate() {
+    // The store folds the null pointer as an immediate and takes the base
+    // and the index of its address as operands. The base is the same null,
+    // read from a register, so its definition stays.
+    let src = "func @f(i64) {
+block0(v0: i64):
+ v1 = iconst.i64 0
+ v2 = inttoptr.ptr v1
+ v3 = iconst.i64 3
+ v4 = shl v0, v3
+ v5 = ptradd v2, v4
+ v6 = iconst.i64 16
+ v7 = ptradd v5, v6
+ store v2, v7
+ return
+}";
+    let module = keel_ir::parse(src).unwrap();
+    keel_ir::verify_module(&module).unwrap();
+    let pipeline = keel_codegen::CodegenPipeline {
+        selector: &keel_codegen::SelectionTier::Full,
+        allocator: &keel_codegen::regalloc::AllocationTier::Bounded,
+    };
+    let mut emission = keel_codegen::EmissionOptions::default();
+    emission.pressure_schedule = true;
+    let asm = keel_codegen::Request::new(Target::X86_64LinuxGnu, pipeline)
+        .emission(emission)
+        .text(&module)
+        .unwrap();
+    assert_eq!(asm.matches(" * 8 + 16], ").count(), 1, "{asm}");
+    assert_eq!(instruction_count(&asm, "xor"), 1, "{asm}");
+}
+#[test]
 fn x86_keeps_addresses_that_escape_or_are_hoisted_outside_a_loop() {
     let escaped = "decl @g(ptr)
 func @f(ptr, i64) -> i64 {

@@ -166,7 +166,10 @@ pub(super) fn fold(
                     .addresses
                     .insert(access.address, (address.base, i64::from(offset)));
             }
-            selection.set_operands(access.inst, operands);
+            // A store keeps the record of a value folded as an immediate:
+            // the base or the index may be that same value, read here from
+            // a register.
+            selection.set_remaining_operands(access.inst, operands);
         }
         if selection.owner(inst).is_none() {
             selection.claim(cover, inst);
