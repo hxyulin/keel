@@ -1062,6 +1062,8 @@ struct FunctionCompiler<'a> {
     constant_shifts: HashMap<Inst, u32>,
     packed_absolute_values: HashMap<Inst, Value>,
     paired_memory_second: Option<Inst>,
+    /// The result of `find_lone_stores`, once a load asks for it.
+    lone_stores: std::cell::OnceCell<HashSet<lower_memory::Word>>,
     memory_pairs: bool,
     aggregate_pairs: bool,
     size_optimized: bool,
@@ -1596,6 +1598,7 @@ impl<'a> FunctionCompiler<'a> {
             replicate_loads,
             constant_shifts,
             paired_memory_second: None,
+            lone_stores: Default::default(),
             memory_pairs,
             aggregate_pairs,
             size_optimized,

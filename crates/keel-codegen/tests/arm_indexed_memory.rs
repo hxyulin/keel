@@ -131,6 +131,70 @@ block0(v0: ptr, v1: ptr):
 }
 
 #[test]
+fn words_that_a_store_writes_alone_load_alone_for_speed() {
+    use keel_codegen::{
+        CodegenGoal, CodegenPipeline, EmissionOptions, Request, SelectionTier, Target,
+    };
+
+    // A vector's capacity and length, and a push that writes the length.
+    let push = |stores: &str| {
+        format!(
+            "func @f(ptr, i64) -> i64 cc(c) {{
+block0(v0: ptr, v1: i64):
+ v2 = iconst.i64 8
+ v3 = ptradd v0, v2
+ v4 = load.i64 trap_ub v0
+ v5 = load.i64 trap_ub v3
+ v6 = iadd v5, v1
+ v7 = icmp.ult v5, v4
+ brif v7, block1, block2
+block1:
+{stores} jump block2
+block2:
+ v8 = iadd v4, v5
+ return v8
+}}"
+        )
+    };
+    let length = " store trap_ub v6, v3\n";
+    let both = " store trap_ub v6, v0\n store trap_ub v6, v3\n";
+    let other = " v9 = iconst.i64 16\n v10 = ptradd v0, v9\n store trap_ub v6, v10\n";
+    let narrow = " v9 = trunc.i32 v6\n store trap_ub v9, v0\n";
+    for (stores, alone) in [
+        (length.to_owned(), true),
+        (" store trap_ub v6, v0\n".to_owned(), true),
+        // A store of two words at once is as slow for either load.
+        (both.to_owned(), false),
+        // The pair takes the first two of three words.
+        (format!("{both}{other}"), false),
+        (format!("{both} v11 = iadd v6, v1\n{length}"), true),
+        // Another word is no reason to split these. Half of one is.
+        (other.to_owned(), false),
+        (String::new(), false),
+        (narrow.to_owned(), true),
+    ] {
+        let module = codegen::parse(&push(&stores));
+        for goal in [CodegenGoal::Size, CodegenGoal::Speed] {
+            let mut options = EmissionOptions::default();
+            options.goal = goal;
+            options.pressure_schedule = goal == CodegenGoal::Speed;
+            let text = Request::new(
+                Target::Aarch64AppleDarwin,
+                CodegenPipeline {
+                    selector: &SelectionTier::Full,
+                    allocator: &AllocationTier::Full,
+                },
+            )
+            .emission(options)
+            .text(&module)
+            .unwrap();
+            let paired = goal == CodegenGoal::Size || !alone;
+            assert_eq!(text.contains("\tldp\tx"), paired, "{stores}\n{text}");
+        }
+    }
+}
+
+#[test]
 fn size_pairs_consecutive_spill_reloads_in_parallel_copies() {
     use keel_codegen::{
         CodegenGoal, CodegenPipeline, EmissionOptions, Request, SelectionTier, Target,

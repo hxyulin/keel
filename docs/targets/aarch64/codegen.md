@@ -554,6 +554,9 @@ destination when the offset fits. Parallel copies can pair successive integer
 reloads from adjacent spill slots. None of these rules applies in a function
 with a large dense switch. A paired load takes about four cycles longer to
 read a value that was just stored, and interpreters do that in each case.
+For the same reason, integer loads outside Size mode do not pair when one of
+their words is written anywhere in the function by a store without its
+neighbour, as a vector's length is by each push.
 
 Under the same two settings, a run of word copies loads before it stores when
 the two places cannot overlap, so that each side can be one pair. A word copy

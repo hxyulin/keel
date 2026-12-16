@@ -1,6 +1,10 @@
 //! Lowering of variadic arguments, loads, stores, atomics and fences.
 use super::*;
 
+/// The register that an access names, or none for the frame base, and the
+/// byte offset from it.
+pub(super) type Word = (Option<Value>, i64);
+
 impl FunctionCompiler<'_> {
     /// Pair consecutive scalar or vector accesses when their fault flags permit it.
     /// Pair operands must already have registers, with distinct load results.
@@ -64,27 +68,8 @@ impl FunctionCompiler<'_> {
         {
             return false;
         }
-        let address = |v| {
-            let v = f.resolve(v);
-            let addresses = &self.selection.addresses;
-            let field = addresses.get(&v).copied();
-            // A field of a slot has no base register to pair through.
-            if (self.memory_pairs || field.is_some())
-                && let Some((_, offset)) =
-                    folded_offset(f, &self.stack_slot_offsets, addresses, v, ty)
-            {
-                return Some((None, offset as i64));
-            }
-            if let Some((base, offset)) = field {
-                Some((Some(base), offset))
-            } else if self.selection.indexed_addresses.contains_key(&v) {
-                None
-            } else {
-                Some((Some(v), 0))
-            }
-        };
         let (Some((base, offset)), Some((other_base, other_offset))) =
-            (address(addr), address(other_addr))
+            (self.word_at(addr, ty), self.word_at(other_addr, ty))
         else {
             return false;
         };
@@ -103,6 +88,12 @@ impl FunctionCompiler<'_> {
             || base.is_some_and(|base| self.alloc.loc(base).is_none())
         {
             return false;
+        }
+        if load && scalar && !self.size_optimized {
+            let stores = self.lone_stores.get_or_init(|| self.find_lone_stores());
+            if stores.contains(&(base, offset)) || stores.contains(&(base, higher)) {
+                return false;
+            }
         }
         let location = |inst, value| {
             if !load && folded_imm(f, f.inst_data(inst), self.size_optimized).is_some() {
@@ -185,6 +176,71 @@ impl FunctionCompiler<'_> {
         );
         self.paired_memory_second = Some(next);
         true
+    }
+
+    /// The register, if not the frame base, and the offset from it that an
+    /// access of type `ty` at `addr` names. None for an indexed address.
+    fn word_at(&self, addr: Value, ty: Type) -> Option<Word> {
+        let f = self.func;
+        let addr = f.resolve(addr);
+        let addresses = &self.selection.addresses;
+        let field = addresses.get(&addr).copied();
+        // A field of a slot has no base register to pair through.
+        if (self.memory_pairs || field.is_some())
+            && let Some((_, offset)) =
+                folded_offset(f, &self.stack_slot_offsets, addresses, addr, ty)
+        {
+            return Some((None, offset as i64));
+        }
+        if let Some((base, offset)) = field {
+            Some((Some(base), offset))
+        } else if self.selection.indexed_addresses.contains_key(&addr) {
+            None
+        } else {
+            Some((Some(addr), 0))
+        }
+    }
+
+    /// The words that some store writes without the word beside it, such as
+    /// the length of a vector that grows.
+    ///
+    /// Apple cores forward such a word to a later load of it alone within a
+    /// cycle or two. A load of two words at once takes about four cycles
+    /// longer, so loads of these words do not pair.
+    fn find_lone_stores(&self) -> HashSet<Word> {
+        let f = self.func;
+        let mut lone = HashSet::default();
+        for block in f.blocks() {
+            let mut previous: Option<(Word, i64)> = None;
+            for &inst in f.block_insts(block) {
+                if self.selection.covered(inst) {
+                    continue;
+                }
+                let word = match *f.inst_data(inst) {
+                    InstData::Store { addr, value, .. } => {
+                        let ty = f.value_type(f.resolve(value));
+                        let bytes = if ty == Type::I32 { 4 } else { 8 };
+                        matches!(ty, Type::I32 | Type::I64 | Type::Ptr)
+                            .then(|| self.word_at(addr, ty))
+                            .flatten()
+                            .map(|word| (word, bytes))
+                    }
+                    _ => None,
+                };
+                if let (Some((first, size)), Some((second, bytes))) = (previous, word)
+                    && first.0 == second.0
+                    && size == bytes
+                    && first.1.abs_diff(second.1) == bytes as u64
+                {
+                    previous = None;
+                    continue;
+                }
+                lone.extend(previous.map(|(word, _)| word));
+                previous = word;
+            }
+            lone.extend(previous.map(|(word, _)| word));
+        }
+        lone
     }
 
     /// Darwin uses a stack cursor. Linux keeps the same cursor in the
