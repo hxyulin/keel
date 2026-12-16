@@ -35,7 +35,8 @@ const AARCH64: Option<Target> = Some(Target::Aarch64);
 
 covers! {
     // Selection stage. These run only with tree selection.
-    /// A single-use `ptradd` of a constant offset, encoded in its memory access.
+    /// A `ptradd` of a constant offset that only memory accesses read, encoded
+    /// in each of them.
     OffsetAddress = "offset-address", None;
     /// A single-use `ptradd` of an optionally shifted index, encoded in its
     /// memory access.

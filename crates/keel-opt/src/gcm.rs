@@ -731,7 +731,7 @@ fn folds_offset(func: &Function, user: Inst, address: Value, k: i64) -> bool {
 
 /// Gives loads and stores among `users` of `inst`, a `ptradd` of constant
 /// `offset`, their own copy of both, just before the access and with its
-/// location. Selection folds an offset only into the single use of a `ptradd`
+/// location. Every backend folds the offset into the single use of a `ptradd`
 /// in the same block, on the same line. An access in a block with another
 /// user of `inst` keeps `inst`: it is computed there anyway, and a copy would
 /// only lengthen the base's life. With no other users, `inst` keeps one access,

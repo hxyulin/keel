@@ -503,12 +503,18 @@ Size mode can encode a dense switch as byte indices followed by one
 register copies keep separate destinations. The saved bytes must cover
 the index load, address adjustment and padding.
 
-Loads and stores consume a single-use, same-block `ptradd` of a constant that
-is a multiple of the access size up to 4,095 units, or any offset from -256 to
-255 (`ldur` and `stur`). An address with several uses folds the same way when
-every use is a load or a store in its block that can encode the offset. Each
-access then addresses from the base, and the sum takes no register. An address
-that is also a value, such as a call argument, stays in a register.
+Loads and stores name a base register and a constant: a multiple of the access
+size up to 4,095 units, or any offset from -256 to 255 (`ldur` and `stur`). A
+`ptradd` of a constant that only loads and stores read takes no register. They
+address from its base, in any block. In a chain of such steps, each access adds
+up the constants from the nearest base that stays in a register. An address
+that is also a value, such as a call argument, stays in a register, and so does
+one that the steps after it need to come within reach. A step whose source line
+differs from that of a reader stays as well. Functions marked `optnone` fold
+only a single-use step in the block of its access. A function with a jump table
+of 64 cases or more folds a step only when nothing but accesses in its own
+block reads it, which leaves the interpreter's loop values in the registers
+they had.
 
 When the base of a folded offset is the address of a stack slot, the access
 names the field from the frame base, as `[sp, #48]`, if it can encode the

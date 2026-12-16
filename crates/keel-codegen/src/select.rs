@@ -209,7 +209,8 @@ pub struct Selection {
     pub(crate) call_argument_gprs: HashMap<Inst, u8>,
     pub matches: InstMatches,
     covered: Vec<bool>,
-    /// Single-use ptradd results encoded at their original memory consumer.
+    /// The base and constant offset of each `ptradd` result that its memory
+    /// accesses encode.
     pub(crate) addresses: HashMap<Value, (Value, i64)>,
     pub(crate) indexed_addresses: HashMap<Value, IndexedAddress>,
     /// An outer zero test uses the original integer compare, optionally inverted.
@@ -1425,11 +1426,9 @@ impl Selection {
             Some(uses) => std::borrow::Cow::Borrowed(uses),
             None => std::borrow::Cow::Owned(crate::fold::use_counts(func)),
         };
-        if options.trees
-            && target == Target::Aarch64
-            && (plan.enabled(Cover::IndexedAddress) || plan.enabled(Cover::OffsetAddress))
-        {
-            crate::aarch64::indexed_address::select(func, &mut plan, &uses);
+        if options.trees && target == Target::Aarch64 {
+            crate::aarch64::address_offsets::select(func, &mut plan);
+            crate::aarch64::indexed_address::select(func, &mut plan);
         }
         let facts = crate::value_bits::ValueBits::new(func);
         let opaque_flags = std::cell::OnceCell::new();

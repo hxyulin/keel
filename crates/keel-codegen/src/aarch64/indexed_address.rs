@@ -1,5 +1,4 @@
-//! Fold indexed addresses and shared constant offsets into ordinary AArch64
-//! memory accesses.
+//! Fold indexed addresses into ordinary AArch64 memory accesses.
 //! Every use of a covered definition must be accounted for before allocation.
 use crate::cover::Cover;
 use crate::select::{IndexedAddress, Selection};
@@ -30,11 +29,11 @@ enum IndexFold {
     Extend(ConvertOp),
 }
 
-pub(crate) fn select(func: &Function, plan: &mut Selection, raw_uses: &[u8]) {
-    let indexed = plan.enabled(Cover::IndexedAddress);
-    let shared_offset = plan.enabled(Cover::OffsetAddress) && !func.attrs.optnone;
+pub(crate) fn select(func: &Function, plan: &mut Selection) {
+    if !plan.enabled(Cover::IndexedAddress) {
+        return;
+    }
     let mut accesses = HashMap::<Value, Vec<Access>>::default();
-    let mut offsets = HashMap::<Value, Vec<Access>>::default();
     for (_, inst) in func.layout_insts() {
         let (addr, ty) = match *func.inst_data(inst) {
             InstData::Load { addr, ty, .. } => (addr, ty),
@@ -62,29 +61,11 @@ pub(crate) fn select(func: &Function, plan: &mut Selection, raw_uses: &[u8]) {
             inst,
             scale: size.ilog2() as u8,
         };
-        match crate::fold::iconst(func, offset) {
-            None if indexed => accesses.entry(addr).or_default().push(access),
-            // Tree selection folds an address with one use. One with several
-            // folds when each use is an access of its block that can encode
-            // the offset: an unscaled signed one, or an unsigned multiple of
-            // the access size. A use that is left out here fails the count
-            // below.
-            Some(offset)
-                if shared_offset
-                    && raw_uses[addr.index()] > 1
-                    && func.inst_block(address) == func.inst_block(inst)
-                    && same_source(func, address, inst)
-                    && ((-256..256).contains(&offset)
-                        || offset >= 0
-                            && offset % i64::from(size) == 0
-                            && offset / i64::from(size) < 4096) =>
-            {
-                offsets.entry(addr).or_default().push(access);
-            }
-            _ => {}
+        if crate::fold::iconst(func, offset).is_none() {
+            accesses.entry(addr).or_default().push(access);
         }
     }
-    if accesses.is_empty() && offsets.is_empty() {
+    if accesses.is_empty() {
         return;
     }
 
@@ -111,33 +92,6 @@ pub(crate) fn select(func: &Function, plan: &mut Selection, raw_uses: &[u8]) {
                 .or_default()
                 .push(func.inst_index(inst));
         }
-    }
-
-    for (value, accesses) in offsets {
-        let Some(inst) = definition(func, value) else {
-            continue;
-        };
-        let InstData::Binary {
-            args: [base, offset],
-            ..
-        } = *func.inst_data(inst)
-        else {
-            continue;
-        };
-        if uses[value.index()] != accesses.len() || !plan.is_free(inst) {
-            continue;
-        }
-        let base = func.resolve(base);
-        let offset = crate::fold::iconst(func, offset).expect("constant offset");
-        for Access { inst, .. } in accesses {
-            let mut operands = plan.operands(func, inst);
-            let at = operands.iter().position(|&v| v == value);
-            operands[at.expect("memory address")] = base;
-            plan.set_operands(inst, operands);
-        }
-        plan.addresses.insert(value, (base, offset));
-        plan.claim(Cover::OffsetAddress, inst);
-        plan.cover(inst);
     }
 
     let mut addresses = Vec::new();
@@ -254,7 +208,7 @@ fn definition(func: &Function, value: Value) -> Option<Inst> {
     }
 }
 
-fn memory_size(ty: Type) -> Option<u32> {
+pub(super) fn memory_size(ty: Type) -> Option<u32> {
     match ty {
         Type::Ptr => Some(8),
         Type::Vector(_) => ty.bytes(),
@@ -262,7 +216,7 @@ fn memory_size(ty: Type) -> Option<u32> {
     }
 }
 
-fn same_source(func: &Function, producer: Inst, access: Inst) -> bool {
+pub(super) fn same_source(func: &Function, producer: Inst, access: Inst) -> bool {
     match (func.inst_loc(producer), func.inst_loc(access)) {
         (Some(_), None) => false,
         (Some(a), Some(b)) => a.file == b.file && a.line == b.line,

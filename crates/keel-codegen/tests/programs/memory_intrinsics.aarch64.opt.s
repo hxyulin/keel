@@ -4,7 +4,7 @@
 	.p2align	2
 _main:
 Lmain_begin:
-	; regalloc: v1=x9 v4=x10 v23=x11 v24=x12 v26=x12 v28=x11 v29=x12 v31=x13 v32=x11 v33=x12 v34=x13 v36=x14 v37=x11 v38=x9 v39=x10 v40=x10 v42=x12 v43=x10 v44=x9 v45=x9 v46=x9 v48=x11 v49=x9 v52=x11 v57=x11 v67=x13 v70=x14 v73=x15
+	; regalloc: v1=x9 v4=x10 v23=x11 v24=x12 v28=x11 v29=x12 v31=x13 v32=x11 v33=x12 v34=x13 v36=x14 v37=x11 v38=x9 v39=x10 v40=x10 v42=x12 v43=x10 v44=x9 v45=x9 v46=x9 v48=x11 v49=x9 v52=x11 v57=x11 v67=x12 v70=x13 v73=x14
 	.cfi_startproc
 	stp	x29, x30, [sp, #-16]!
 	mov	x29, sp
@@ -51,28 +51,27 @@ Lmain_block0:
 	str	x12, [x10]
 	; v25 = iconst.i64 1
 	; v26 = ptradd v1, v25
-	add	x12, x9, #1
 	; v67 = load.i32 notrap trap_ub v4
-	ldr	w13, [x10]
+	ldr	w12, [x10]
 	; v68 = iconst.i64 12
 	; v69 = ptradd v1, v68
 	; v70 = load.i16 notrap trap_ub v69
-	ldrh	w14, [sp, #12]
+	ldrh	w13, [sp, #12]
 	; v71 = iconst.i64 14
 	; v72 = ptradd v1, v71
 	; v73 = load.i8 notrap trap_ub v72
-	ldrb	w15, [sp, #14]
+	ldrb	w14, [sp, #14]
 	; store notrap trap_ub v23, v26
-	str	x11, [x12]
+	str	x11, [x9, #1]
 	; v75 = ptradd v26, v3
 	; store notrap trap_ub v67, v75
-	str	w13, [x12, #8]
+	str	w12, [x9, #9]
 	; v77 = ptradd v26, v68
 	; store notrap trap_ub v70, v77
-	strh	w14, [x12, #12]
+	strh	w13, [x9, #13]
 	; v79 = ptradd v26, v71
 	; store notrap trap_ub v73, v79
-	strb	w15, [x12, #14]
+	strb	w14, [sp, #15]
 	; v28 = load.i64 notrap v1
 	ldr	x11, [sp, #0]
 	; v29 = iconst.i64 433757350076153856

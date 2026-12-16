@@ -120,6 +120,7 @@ use keel_ir::{
 };
 use std::fmt::Write;
 mod absolute_diff;
+pub(crate) mod address_offsets;
 mod aggregate_inputs;
 mod aggregate_outputs;
 mod compare_chain;
@@ -310,11 +311,7 @@ fn pairs_memory(func: &Function, enabled: bool) -> bool {
     enabled
         && !func.attrs.optnone
         && !func.attrs.preserve_memory_faults
-        && !(func.num_blocks() >= 64
-            && func
-                .blocks()
-                .filter_map(|block| func.block_insts(block).last())
-                .any(|&inst| crate::dispatch_tail::is_large_dense_switch(func, inst)))
+        && !crate::dispatch_tail::has_large_dense_switch(func)
 }
 
 pub(crate) fn compile_output<'module>(

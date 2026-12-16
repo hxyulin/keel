@@ -93,17 +93,16 @@ fn displacement_limits_and_selection_tiers() {
     }
 }
 #[test]
-fn shared_displacements_fold_and_x86_also_folds_across_blocks() {
+fn shared_and_cross_block_displacements_fold() {
     let shared = source("i8", 8, "v4 = load.i8 v2\n v5 = iadd v3, v4\n return v5");
     let cross =
         source("i8", 8, "return v3").replace("v3 = load", "jump block1\nblock1:\n v3 = load");
     for target in [Target::Aarch64AppleDarwin, Target::X86_64LinuxGnu] {
-        for (src, arm_matches) in [(&shared, true), (&cross, false)] {
+        for src in [&shared, &cross] {
             let selected = output(src, target, SelectionOptions::ALL);
             let baseline = output(src, target, SelectionOptions::default());
-            let matches = target == Target::X86_64LinuxGnu || arm_matches;
             assert_eq!(
-                instruction_count(&selected, "add") + usize::from(matches),
+                instruction_count(&selected, "add") + 1,
                 instruction_count(&baseline, "add"),
                 "{selected}"
             );
@@ -625,8 +624,8 @@ block0(v0: ptr):
 #[test]
 fn gcm_copies_of_a_shared_field_address_fold_into_each_access() {
     // One field address from an incoming pointer serves a load and a store
-    // in two blocks of a loop. Shared, it needs its own register; after GCM
-    // gives the store a copy, both accesses fold the offset.
+    // in two blocks of a loop. Selection folds it there only on AArch64. On
+    // x86 it needs its own register, until GCM gives the store a copy.
     let src = "func @f(ptr, i64) -> i64 {
 block0(v0: ptr, v1: i64):
  v2 = iconst.i64 24
@@ -652,7 +651,7 @@ block3:
         let split = compile_with_options(&module, target, SelectionOptions::ALL).unwrap();
         assert_eq!(
             instruction_count(&split, "add"),
-            instruction_count(&shared, "add") - 1,
+            instruction_count(&shared, "add") - usize::from(target == Target::X86_64LinuxGnu),
             "{split}"
         );
         let folded = if target == Target::Aarch64AppleDarwin {

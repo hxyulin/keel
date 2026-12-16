@@ -14,6 +14,16 @@ pub(crate) fn large_switch(func: &Function, block: Block) -> Option<Inst> {
     is_large_dense_switch(func, switch).then_some(switch)
 }
 
+/// Whether `func` dispatches like an interpreter: a block ends in a switch
+/// with a jump table of at least 64 cases.
+pub(crate) fn has_large_dense_switch(func: &Function) -> bool {
+    func.num_blocks() >= 64
+        && func
+            .blocks()
+            .filter_map(|block| func.block_insts(block).last())
+            .any(|&inst| is_large_dense_switch(func, inst))
+}
+
 pub(crate) fn is_large_dense_switch(func: &Function, switch: Inst) -> bool {
     is_dense_switch(func, switch, 64)
 }

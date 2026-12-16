@@ -167,7 +167,7 @@ Lcall_c_end:
 	.p2align	2
 _unary:
 Lunary_begin:
-	; regalloc: v0=d19 v1=x9 v3=d20 v4=x9 v5=d20 v6=x9 v7=d20 v8=x9 v9=d20 v10=x9 v11=d20 v12=x9 v13=d20 v15=d19
+	; regalloc: v0=d19 v1=x9 v3=d20 v5=d20 v7=d20 v9=d20 v11=d20 v13=d20 v15=d19
 	.cfi_startproc
 	.cfi_def_cfa_offset 0
 	mov	v19.16b, v0.16b
@@ -179,40 +179,35 @@ Lunary_block0:
 	; store v3, v1
 	str	d20, [x9]
 	; v4 = ptradd v1, v2
-	add	x9, x9, #8
 	; v5 = fceil v0
 	frintp	d20, d19
 	; store v5, v4
-	str	d20, [x9]
+	str	d20, [x9, #8]
 	; v6 = ptradd v4, v2
-	add	x9, x9, #8
 	; v7 = ffloor v0
 	frintm	d20, d19
 	; store v7, v6
-	str	d20, [x9]
+	str	d20, [x9, #16]
 	; v8 = ptradd v6, v2
-	add	x9, x9, #8
 	; v9 = ftrunc v0
 	frintz	d20, d19
 	; store v9, v8
-	str	d20, [x9]
+	str	d20, [x9, #24]
 	; v10 = ptradd v8, v2
-	add	x9, x9, #8
 	; v11 = fnearest v0
 	frintn	d20, d19
 	; store v11, v10
-	str	d20, [x9]
+	str	d20, [x9, #32]
 	; v12 = ptradd v10, v2
-	add	x9, x9, #8
 	; v13 = fneg v0
 	fneg	d20, d19
 	; store v13, v12
-	str	d20, [x9]
+	str	d20, [x9, #40]
 	; v14 = ptradd v12, v2
 	; v15 = fabs v0
 	fabs	d19, d19
 	; store v15, v14
-	str	d19, [x9, #8]
+	str	d19, [x9, #48]
 	; return
 	ret
 Lunary_end:
@@ -222,7 +217,7 @@ Lunary_end:
 	.p2align	2
 _unary32:
 Lunary32_begin:
-	; regalloc: v0=d19 v1=d20 v2=x9 v4=d21 v5=x9 v6=d21 v7=x9 v8=d21 v10=d19
+	; regalloc: v0=d19 v1=d20 v2=x9 v4=d21 v6=d21 v8=d21 v10=d19
 	.cfi_startproc
 	.cfi_def_cfa_offset 0
 	mov	v19.16b, v0.16b
@@ -235,22 +230,20 @@ Lunary32_block0:
 	; store v4, v2
 	str	s21, [x9]
 	; v5 = ptradd v2, v3
-	add	x9, x9, #4
 	; v6 = fnearest v0
 	frintn	s21, s19
 	; store v6, v5
-	str	s21, [x9]
+	str	s21, [x9, #4]
 	; v7 = ptradd v5, v3
-	add	x9, x9, #4
 	; v8 = fneg v0
 	fneg	s21, s19
 	; store v8, v7
-	str	s21, [x9]
+	str	s21, [x9, #8]
 	; v9 = ptradd v7, v3
 	; v10 = fdiv v0, v1
 	fdiv	s19, s19, s20
 	; store v10, v9
-	str	s19, [x9, #4]
+	str	s19, [x9, #12]
 	; return
 	ret
 Lunary32_end:
@@ -400,7 +393,7 @@ Lcompare32_end:
 	.p2align	2
 _to_int:
 Lto_int_begin:
-	; regalloc: v0=d19 v1=x9 v3=x10 v4=x10 v5=x9 v6=x10 v7=x9 v8=x10 v9=x10 v11=x10
+	; regalloc: v0=d19 v1=x9 v3=x10 v4=x10 v6=x10 v8=x10 v9=x10 v11=x10
 	.cfi_startproc
 	.cfi_def_cfa_offset 0
 	mov	v19.16b, v0.16b
@@ -414,24 +407,22 @@ Lto_int_block0:
 	; store v4, v1
 	str	x10, [x9]
 	; v5 = ptradd v1, v2
-	add	x9, x9, #8
 	; v6 = fptosi.i64 v0
 	fcvtzs	x10, d19
 	; store v6, v5
-	str	x10, [x9]
+	str	x10, [x9, #8]
 	; v7 = ptradd v5, v2
-	add	x9, x9, #8
 	; v8 = fptoui.i32 v0
 	fcvtzu	w10, d19
 	; v9 = uext.i64 v8
 	mov	w10, w10
 	; store v9, v7
-	str	x10, [x9]
+	str	x10, [x9, #16]
 	; v10 = ptradd v7, v2
 	; v11 = fptoui.i64 v0
 	fcvtzu	x10, d19
 	; store v11, v10
-	str	x10, [x9, #8]
+	str	x10, [x9, #24]
 	; return
 	ret
 Lto_int_end:
@@ -458,7 +449,7 @@ Lto_int32_end:
 	.p2align	2
 _from_int:
 Lfrom_int_begin:
-	; regalloc: v0=x9 v1=x10 v2=x11 v4=d19 v5=x11 v6=d19 v7=x9 v8=d19 v9=x9 v10=d19 v12=d19 v13=d19
+	; regalloc: v0=x9 v1=x10 v2=x11 v4=d19 v6=d19 v8=d19 v10=d19 v12=d19 v13=d19
 	.cfi_startproc
 	.cfi_def_cfa_offset 0
 	mov	x9, x0
@@ -472,31 +463,28 @@ Lfrom_int_block0:
 	; store v4, v2
 	str	d19, [x11]
 	; v5 = ptradd v2, v3
-	add	x11, x11, #8
 	; v6 = uitofp.f64 v0
 	uxtb	w16, w9
 	ucvtf	d19, w16
 	; store v6, v5
-	str	d19, [x11]
+	str	d19, [x11, #8]
 	; v7 = ptradd v5, v3
-	add	x9, x11, #8
 	; v8 = sitofp.f64 v1
 	scvtf	d19, x10
 	; store v8, v7
-	str	d19, [x9]
+	str	d19, [x11, #16]
 	; v9 = ptradd v7, v3
-	add	x9, x9, #8
 	; v10 = uitofp.f64 v1
 	ucvtf	d19, x10
 	; store v10, v9
-	str	d19, [x9]
+	str	d19, [x11, #24]
 	; v11 = ptradd v9, v3
 	; v12 = uitofp.f32 v1
 	ucvtf	s19, x10
 	; v13 = fpext.f64 v12
 	fcvt	d19, s19
 	; store v13, v11
-	str	d19, [x9, #8]
+	str	d19, [x11, #32]
 	; return
 	ret
 Lfrom_int_end:
@@ -885,7 +873,7 @@ Lpressure_end:
 	.p2align	2
 _consts:
 Lconsts_begin:
-	; regalloc: v0=x9 v4=d19 v5=x9 v8=d19 v9=x9 v11=d19 v12=x9 v14=d19 v15=x9 v17=d19 v19=x9 v21=d19 v22=x9 v23=x10 v24=x9 v28=d19 v29=x9 v31=d19
+	; regalloc: v0=x9 v4=d19 v8=d19 v11=d19 v14=d19 v17=d19 v21=d19 v23=x10 v28=d19 v31=d19
 	.cfi_startproc
 	.cfi_def_cfa_offset 0
 	mov	x9, x0
@@ -900,7 +888,6 @@ Lconsts_block0:
 	; store v4, v0
 	str	d19, [x9]
 	; v5 = ptradd v0, v1
-	add	x9, x9, #8
 	; v8 = fconst.f64 0.3333333333333333
 	movz	x16, #0x5555
 	movk	x16, #0x5555, lsl #16
@@ -908,9 +895,8 @@ Lconsts_block0:
 	movk	x16, #0x3fd5, lsl #48
 	fmov	d19, x16
 	; store v8, v5
-	str	d19, [x9]
+	str	d19, [x9, #8]
 	; v9 = ptradd v5, v1
-	add	x9, x9, #8
 	; v11 = fconst.f64 1.4142135623730951
 	movz	x16, #0x3bcd
 	movk	x16, #0x667f, lsl #16
@@ -918,51 +904,45 @@ Lconsts_block0:
 	movk	x16, #0x3ff6, lsl #48
 	fmov	d19, x16
 	; store v11, v9
-	str	d19, [x9]
+	str	d19, [x9, #16]
 	; v12 = ptradd v9, v1
-	add	x9, x9, #8
 	; v14 = fconst.f64 -2.0
 	fmov	d19, #-2.0
 	; store v14, v12
-	str	d19, [x9]
+	str	d19, [x9, #24]
 	; v15 = ptradd v12, v1
-	add	x9, x9, #8
 	; v17 = fconst.f64 -0.0
 	movz	x16, #0x8000, lsl #48
 	fmov	d19, x16
 	; store v17, v15
-	str	d19, [x9]
+	str	d19, [x9, #32]
 	; v19 = ptradd v15, v1
-	add	x9, x9, #8
 	; v21 = fconst.f64 inf
 	movz	x16, #0x7ff0, lsl #48
 	fmov	d19, x16
 	; store v21, v19
-	str	d19, [x9]
+	str	d19, [x9, #40]
 	; v22 = ptradd v19, v1
-	add	x9, x9, #8
 	; v23 = iconst.i64 9223372036854775807
 	movn	x10, #0x8000, lsl #48
 	; store v23, v22
-	str	x10, [x9]
+	str	x10, [x9, #48]
 	; v24 = ptradd v22, v1
-	add	x9, x9, #8
 	; v28 = fconst.f64 16777216.0
 	movz	x16, #0x4170, lsl #48
 	fmov	d19, x16
 	; store v28, v24
-	str	d19, [x9]
+	str	d19, [x9, #56]
 	; v29 = ptradd v24, v1
-	add	x9, x9, #8
 	; v31 = fconst.f64 1.8446744073709552e19
 	movz	x16, #0x43f0, lsl #48
 	fmov	d19, x16
 	; store v31, v29
-	str	d19, [x9]
+	str	d19, [x9, #64]
 	; v32 = ptradd v29, v1
 	; v35 = iconst.i64 0
 	; store v35, v32
-	str	xzr, [x9, #8]
+	str	xzr, [x9, #72]
 	; return
 	ret
 Lconsts_end:
