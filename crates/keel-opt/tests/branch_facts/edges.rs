@@ -1,5 +1,5 @@
 //! Edges that skip a join whose branch they already decide.
-use keel_ir::{InstData, Module};
+use keel_ir::{InstData, Module, ValueDef};
 use keel_ir_interp::{Interpreter, Outcome, Val};
 
 /// Runs `thread-edges` on `@f` and checks its results for every pair of
@@ -276,4 +276,58 @@ block11:
  return v18",
     );
     assert_eq!(left, 1, "{after}");
+}
+
+#[test]
+fn a_shared_landing_pad_receives_the_value_of_each_path() {
+    // Both edges into block3 pick a successor. The landing pad reads the
+    // join's parameter, so each invoke passes the value of its own path.
+    let mut module = keel_ir::parse(
+        "decl @__gxx_personality_v0()
+decl @effect(i64)
+decl @caught(i64) nounwind
+func @f(i64, i64) cc(c) personality @__gxx_personality_v0 {
+block0(v0: i64, v1: i64):
+ v2 = iconst.i64 0
+ v3 = iconst.i64 1
+ brif v0, block1, block2
+block1:
+ jump block3(v3, v0)
+block2:
+ jump block3(v2, v1)
+block3(v4: i64, v5: i64):
+ brif v4, block4, block5
+block4:
+ invoke @effect(v2), block6, block7
+block5:
+ invoke @effect(v3), block6, block7
+block6:
+ return
+block7:
+ v6, v7 = landingpad cleanup
+ call @caught(v5)
+ return
+}",
+    )
+    .unwrap();
+    keel_ir::verify_module(&module).unwrap();
+    keel_opt::run_passes(&mut module, &["thread-edges"]).unwrap();
+    keel_ir::verify_module(&module).unwrap();
+
+    let f = &module.functions[0];
+    let mut paths = Vec::new();
+    for (_, inst) in f.layout_insts() {
+        if let InstData::Invoke { args, dests, .. } = f.inst_data(inst) {
+            let ValueDef::Result(constant, 0) = f.value_def(f.resolve(args[0])) else {
+                panic!("{module}");
+            };
+            let InstData::Iconst { imm, .. } = *f.inst_data(constant) else {
+                panic!("{module}");
+            };
+            paths.push((imm, f.resolve(dests[1].args[0])));
+        }
+    }
+    paths.sort_unstable_by_key(|path| path.0);
+    let entry = f.block_params(f.entry_block().unwrap());
+    assert_eq!(paths, [(0, entry[0]), (1, entry[1])], "{module}");
 }
