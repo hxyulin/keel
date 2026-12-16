@@ -16,11 +16,11 @@ use std::fmt::Write;
 
 const DEFAULT_ITERS: u64 = 24;
 
-const TYPES: [&str; 4] = ["i8", "i16", "i32", "i64"];
+pub(super) const TYPES: [&str; 4] = ["i8", "i16", "i32", "i64"];
 const BITS: [u32; 4] = [8, 16, 32, 64];
 const I8: usize = 0;
 const I32: usize = 2;
-const I64: usize = 3;
+pub(super) const I64: usize = 3;
 
 const BINARY: [&str; 17] = [
     "iadd", "isub", "imul", "and", "or", "xor", "shl", "ushr", "sshr", "rotl", "rotr", "umulhi",
@@ -39,18 +39,31 @@ const CONDS: [&str; 10] = [
     "eq", "ne", "ult", "ule", "ugt", "uge", "slt", "sle", "sgt", "sge",
 ];
 
-struct Gen {
-    rng: Rng,
-    text: String,
+pub(super) struct Gen {
+    pub(super) rng: Rng,
+    pub(super) text: String,
     next_value: u32,
     next_block: u32,
     /// Values that dominate the current point: id, type index and whether
     /// it is a constant.
-    pool: Vec<(u32, usize, bool)>,
+    pub(super) pool: Vec<(u32, usize, bool)>,
+    /// Sometimes writes an instruction of its own instead of an integer one.
+    pub(super) extra: Option<fn(&mut Gen) -> bool>,
 }
 
 impl Gen {
-    fn value_id(&mut self) -> u32 {
+    pub(super) fn new(seed: u64) -> Self {
+        Self {
+            rng: Rng::new(seed),
+            text: String::new(),
+            next_value: 0,
+            next_block: 1,
+            pool: Vec::new(),
+            extra: None,
+        }
+    }
+
+    pub(super) fn value_id(&mut self) -> u32 {
         self.next_value += 1;
         self.next_value - 1
     }
@@ -60,12 +73,12 @@ impl Gen {
         self.next_block - 1
     }
 
-    fn line(&mut self, line: &str) {
+    pub(super) fn line(&mut self, line: &str) {
         writeln!(self.text, "    {line}").unwrap();
     }
 
     /// Emits `vN = rhs` of type `ty` and makes it available.
-    fn emit(&mut self, ty: usize, rhs: &str) -> u32 {
+    pub(super) fn emit(&mut self, ty: usize, rhs: &str) -> u32 {
         let id = self.value_id();
         self.line(&format!("v{id} = {rhs}"));
         self.pool.push((id, ty, rhs.starts_with("iconst")));
@@ -87,7 +100,7 @@ impl Gen {
 
     /// A value of type `ty`: usually a computed one, often among the most
     /// recent so that chains form, sometimes a constant.
-    fn operand(&mut self, ty: usize) -> u32 {
+    pub(super) fn operand(&mut self, ty: usize) -> u32 {
         let mut candidates: Vec<u32> = self
             .pool
             .iter()
@@ -108,6 +121,9 @@ impl Gen {
     }
 
     fn instruction(&mut self) {
+        if self.extra.is_some_and(|extra| extra(self)) {
+            return;
+        }
         let ty = self.any_type();
         match self.rng.below(10) {
             0..=3 => {
@@ -159,7 +175,7 @@ impl Gen {
     }
 
     /// Starts `block{id}` with parameters of the given types.
-    fn begin(&mut self, id: u32, params: &[usize]) -> Vec<u32> {
+    pub(super) fn begin(&mut self, id: u32, params: &[usize]) -> Vec<u32> {
         let ids: Vec<u32> = params.iter().map(|_| self.value_id()).collect();
         let list: Vec<String> = ids
             .iter()
@@ -261,7 +277,7 @@ impl Gen {
         self.begin(exit, &[]);
     }
 
-    fn region(&mut self, depth: u32) {
+    pub(super) fn region(&mut self, depth: u32) {
         let choice = if depth >= 2 { 0 } else { self.rng.below(6) };
         match choice {
             0..=2 => self.straight(4),
@@ -274,13 +290,7 @@ impl Gen {
 
 /// The text of a random function `@fuzz` for `seed`.
 pub fn generate(seed: u64) -> String {
-    let mut g = Gen {
-        rng: Rng::new(seed),
-        text: String::new(),
-        next_value: 0,
-        next_block: 1,
-        pool: Vec::new(),
-    };
+    let mut g = Gen::new(seed);
     let params: Vec<usize> = (0..1 + g.rng.below(4)).map(|_| g.any_type()).collect();
     let names: Vec<&str> = params.iter().map(|&t| TYPES[t]).collect();
     writeln!(g.text, "func @fuzz({}) -> i64 {{", names.join(", ")).unwrap();
@@ -311,7 +321,7 @@ pub fn generate(seed: u64) -> String {
     g.text
 }
 
-fn env(name: &str, default: u64) -> u64 {
+pub(super) fn env(name: &str, default: u64) -> u64 {
     std::env::var(name).map_or(default, |v| {
         v.parse()
             .unwrap_or_else(|_| panic!("{name} must be an integer, not {v:?}"))

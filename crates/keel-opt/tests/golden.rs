@@ -10,6 +10,8 @@ mod differential;
 mod emitted_c;
 #[path = "golden/random_ir.rs"]
 mod random_ir;
+#[path = "golden/random_memory.rs"]
+mod random_memory;
 
 use std::path::Path;
 
