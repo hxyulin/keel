@@ -486,3 +486,97 @@ int main(void) {
         assert_eq!(sizes[0], sizes[2], "{target:?}: {sizes:?}");
     }
 }
+
+/// The allocator reloads `v0` before the shift that reads `v23`, into the
+/// register of `v22`, which is dead by then. `v23` has the bits of `v22`, but
+/// cannot take its register: a reload writes before the shift reads.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn a_reload_before_the_last_use_keeps_the_register_of_a_copy() {
+    let module = keel_ir::parse(
+        "decl @ext3(i8 uext, i16 uext, i16 sext) -> i64 cc(c)
+func @first(i64, i16 sext, i8 uext, i8 uext, i8 uext, i32, i8 uext, i64) -> i32 cc(c) {
+block0(v0: i64, v1: i16, v2: i8, v3: i8, v4: i8, v5: i32, v6: i8, v7: i64):
+    v8 = iconst.i64 0
+    v9 = iconst.i32 0
+    v86 = iconst.i8 0
+    v36 = iconst.i32 31
+    v35 = iconst.i32 0
+    v38 = iconst.i8 1
+    v41 = icmp.ne v38, v86
+    v78 = uext.i64 v4
+    v61 = sext.i32 v1
+    v58 = uext.i16 v4
+    v55 = uext.i16 v6
+    v22 = and v35, v36
+    v23 = uext.i64 v22
+    v24 = ushr v0, v23
+    v14 = sext.i32 v4
+    v92 = select v2, v24, v0
+    jump block1(v9, v8)
+block1(v10: i32, v26: i64):
+    jump block2
+block2:
+    v100 = iconst.i32 0
+    jump block9(v100, v92)
+block4(v83: i64):
+    v84 = trunc.i32 v83
+    return v84
+block9(v101: i32, v102: i64):
+    brif v41, block14(v102), block12
+block11(v104: i64):
+    v59 = call @ext3(v4, v55, v58)
+    v109 = select v61, v104, v104
+    v108 = select v6, v109, v109
+    v107 = select v0, v108, v108
+    brif v14, block4(v107), block26
+block12:
+    v46 = iconst.i64 0
+    jump block14(v46)
+block14(v51: i64):
+    jump block11(v51)
+block26:
+    jump block1(v10, v78)
+}",
+    )
+    .unwrap();
+    let dir = keel_test_support::TempDir::new("reload-before-last-use");
+    let (c, object, exe) = (dir.join("test.c"), dir.join("test.o"), dir.join("test"));
+    std::fs::write(
+        &c,
+        "#include <stdint.h>
+uint32_t first(uint64_t, int16_t, uint8_t, uint8_t, uint8_t, int32_t, uint8_t, uint64_t);
+uint64_t ext3(uint8_t a, uint16_t b, int16_t c) { return a + b + c; }
+int main(void) {
+  for (uint64_t x = 1; x < 9; x++)
+    if (first(x * 0x7690c63b12345677, 5, x & 1, 1, 1, 1, 0, 9) != (uint32_t)(x * 0x7690c63b12345677))
+      return 1;
+  return 0;
+}
+",
+    )
+    .unwrap();
+    for (tier, pressure_schedule) in [
+        (AllocationTier::Bounded, true),
+        (AllocationTier::Bounded, false),
+        (AllocationTier::Compact, false),
+    ] {
+        let mut emission = keel_codegen::EmissionOptions::default();
+        emission.pressure_schedule = pressure_schedule;
+        let pipeline = CodegenPipeline {
+            selector: &SelectionTier::Full,
+            allocator: &tier,
+        };
+        let request =
+            keel_codegen::Request::new(Target::Aarch64AppleDarwin, pipeline).emission(emission);
+        let program = request.program(&module).unwrap();
+        let code = keel_asm::assemble_program_for(Target::Aarch64AppleDarwin, &program).unwrap();
+        std::fs::write(&object, code).unwrap();
+        let mut clang = std::process::Command::new("clang");
+        let build = clang.arg(&c).arg(&object).arg("-o").arg(&exe).status();
+        assert!(build.unwrap().success());
+        let run = std::process::Command::new(&exe).status().unwrap();
+        let text = request.text(&module).unwrap();
+        assert!(run.success(), "{}: {run}\n{text}", tier.name());
+    }
+}

@@ -9,8 +9,32 @@
 use super::*;
 use crate::regalloc::{AllocationInput, OperandKind, ValuePart};
 
+/// What happens at one instruction, in order. A copy that the allocator put
+/// before the instruction, such as a reload, writes its register before the
+/// instruction reads its operands.
+#[derive(Clone, Copy)]
+enum Step {
+    Before,
+    Read,
+    Clobber,
+    Write,
+    After,
+}
+
+const STEPS: u32 = 8;
+
+/// Orders the steps of a block. Instruction 0 is the block's entry, which
+/// writes the parameters, and `insts[i]` is instruction `i + 1`.
+fn position(instruction: u32, step: Step) -> u32 {
+    instruction * STEPS + step as u32
+}
+
+/// The instruction of a position.
+fn instruction(insts: &[Inst], at: u32) -> Option<Inst> {
+    (at >= STEPS).then(|| insts[(at / STEPS) as usize - 1])
+}
+
 /// The definition and last use of a value, when one block holds every use.
-/// Position 0 is the block's entry and instruction `i` has position `i + 1`.
 #[derive(Clone, Copy)]
 struct Span {
     block: u32,
@@ -52,6 +76,7 @@ impl Registers {
         self.clobbers.clear();
     }
 
+    /// Records an event. Those of one register come in order.
     fn touch(&mut self, loc: Option<Loc>, at: u32, write: bool, transfer: bool) {
         if let Some(Loc::Reg(r)) = loc {
             self.used |= 1 << r;
@@ -86,17 +111,11 @@ impl Registers {
     }
 
     /// Whether `register` holds nothing else from the definition to the last
-    /// use. An instruction reads its operands before it writes its results.
+    /// use.
     fn free(&self, register: u8, span: Span) -> bool {
         self.moved_until[usize::from(register)] <= span.def
             && !self.clobbered(register, span)
-            && !self.during(register, span).any(|event| {
-                if event.write {
-                    event.at != span.last
-                } else {
-                    event.at != span.def
-                }
-            })
+            && self.during(register, span).next().is_none()
     }
 
     /// Whether `register` keeps its contents from the definition to the last use.
@@ -104,7 +123,7 @@ impl Registers {
         !self.clobbered(register, span)
             && !self
                 .during(register, span)
-                .any(|event| event.write && event.at != span.def && event.at != span.last)
+                .any(|event| event.write && event.at != span.def)
     }
 }
 
@@ -131,8 +150,8 @@ impl LocalCopies<'_> {
             let home = block.index() as u32;
             let defined = |at| Span {
                 block: home,
-                def: at,
-                last: at,
+                def: position(at, Step::Write),
+                last: position(at, Step::Write),
             };
             for &param in func.block_params(block) {
                 spans[param.index()] = defined(0);
@@ -141,7 +160,7 @@ impl LocalCopies<'_> {
                 selection.for_each_operand(func, inst, |value| {
                     let span = &mut spans[value.index()];
                     if span.block == home {
-                        span.last = at;
+                        span.last = position(at, Step::Read);
                     } else {
                         span.block = ELSEWHERE;
                     }
@@ -174,20 +193,31 @@ impl LocalCopies<'_> {
                 .unwrap_or(0);
             for &param in func.block_params(block) {
                 for part in [ValuePart::low(param), ValuePart::high(param)] {
-                    registers.touch(alloc.param_loc(block, part), 0, true, false);
+                    registers.touch(
+                        alloc.param_loc(block, part),
+                        position(0, Step::Write),
+                        true,
+                        false,
+                    );
                 }
             }
             let insts = func.block_insts(block);
             for ((&inst, at), &(uses, defs)) in insts.iter().zip(1..).zip(&ends[first..]) {
                 let index = alloc.edits.instruction_index(inst);
+                if let Some(index) = index {
+                    for &pair in &alloc.edits.instruction(index).before {
+                        registers.transfer(position(at, Step::Before), pair);
+                    }
+                }
                 let mut wide = false;
                 for (k, &value) in operands.iter().enumerate().take(defs).skip(operand) {
                     let write = k >= uses;
-                    let kind = if write {
-                        OperandKind::Def
+                    let (kind, step) = if write {
+                        (OperandKind::Def, Step::Write)
                     } else {
-                        OperandKind::Use
+                        (OperandKind::Use, Step::Read)
                     };
+                    let at = position(at, step);
                     let low = alloc.operand_loc(index, ValuePart::low(value), kind);
                     registers.touch(low, at, write, false);
                     if func.value_type(value) == Type::I128 {
@@ -198,22 +228,23 @@ impl LocalCopies<'_> {
                 }
                 operand = defs;
                 if let Some(index) = index {
-                    let edit = alloc.edits.instruction(index);
-                    for &pair in edit.before.iter().chain(&edit.after) {
-                        registers.transfer(at, pair);
+                    for &pair in &alloc.edits.instruction(index).after {
+                        registers.transfer(position(at, Step::After), pair);
                     }
                 }
                 if !alloc.edits.is_empty() {
                     for edge in 0..func.inst_data(inst).branch_dests().len() {
                         for &pair in alloc.edits.edge(inst, edge) {
-                            registers.transfer(at, pair);
+                            registers.transfer(position(at, Step::After), pair);
                         }
                     }
                 }
                 if self.is_call(inst) {
-                    registers.clobbers.push((at, true));
+                    registers.clobbers.push((position(at, Step::Clobber), true));
                 } else if wide || atomic(func.inst_data(inst)) {
-                    registers.clobbers.push((at, false));
+                    registers
+                        .clobbers
+                        .push((position(at, Step::Clobber), false));
                 }
             }
             first += insts.len();
@@ -269,8 +300,8 @@ impl LocalCopies<'_> {
         if registers.during(from, span).any(|event| event.transfer) {
             return;
         }
-        let last = insts[span.last as usize - 1];
-        let definition = (span.def > 0).then(|| insts[span.def as usize - 1]);
+        let definition = instruction(insts, span.def);
+        let last = instruction(insts, span.last).expect("an instruction reads the value");
         let allowed = |r| {
             registers.reserved & (1u64 << r) == 0
                 && (r >= 8
