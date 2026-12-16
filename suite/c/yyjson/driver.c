@@ -11,19 +11,31 @@ typedef struct {
     uint64_t string_bytes;
 } digest;
 
-static void byte(digest *d, unsigned char b) {
-    d->hash = (d->hash ^ b) * UINT64_C(1099511628211);
+/* Callers keep the hash in a local variable while they go through bytes. A
+   store of `d->hash` for each byte can take twice the cycles on Apple M5,
+   depending on the addresses of other stores. The benchmark would then time
+   the layout of this driver. */
+static uint64_t mix(uint64_t hash, unsigned char b) {
+    return (hash ^ b) * UINT64_C(1099511628211);
 }
 
-static void word(digest *d, uint64_t n) {
-    unsigned i;
-    for (i = 0; i < 8; i++) { byte(d, (unsigned char)n); n >>= 8; }
+static void byte(digest *d, unsigned char b) {
+    d->hash = mix(d->hash, b);
 }
+
+static uint64_t mix_word(uint64_t hash, uint64_t n) {
+    unsigned i;
+    for (i = 0; i < 8; i++) { hash = mix(hash, (unsigned char)n); n >>= 8; }
+    return hash;
+}
+
+static void word(digest *d, uint64_t n) { d->hash = mix_word(d->hash, n); }
 
 static void string(digest *d, const char *s, size_t len) {
     size_t i;
-    byte(d, 's'); word(d, len);
-    for (i = 0; i < len; i++) byte(d, (unsigned char)s[i]);
+    uint64_t hash = mix_word(mix(d->hash, 's'), len);
+    for (i = 0; i < len; i++) hash = mix(hash, (unsigned char)s[i]);
+    d->hash = hash;
     d->string_bytes += len;
 }
 
