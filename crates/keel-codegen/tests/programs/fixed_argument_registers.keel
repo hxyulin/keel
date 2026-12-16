@@ -1,0 +1,111 @@
+; target: aarch64-apple-darwin
+; An allocator that uses x0 to x7 between calls must keep them away from the
+; operands and clobbers of inline assembly, and from the exception and its
+; selector at a landing pad. Every function keeps more values than there are
+; callee-saved registers.
+; expect: exit 0
+
+decl @mix_may_throw(i64, i64) -> i64
+decl @__gxx_personality_v0()
+decl @__cxa_begin_catch(ptr) -> ptr
+decl @__cxa_end_catch()
+decl data @_ZTIl
+
+; The statements name two, three and one register for their operands, and the
+; last one overwrites x3 and x5.
+func @k_asm_mix(i64, i64, i64, i64, i64, i64, i64, i64) -> i64 cc(c) {
+block0(v0: i64, v1: i64, v2: i64, v3: i64, v4: i64, v5: i64, v6: i64, v7: i64):
+    v8 = asm "sub %0, %1, %2", "=r,r,r"(v1, v0) -> i64
+    v9 = asm "madd %0, %1, %2, %3", "=r,r,r,r"(v2, v3, v8) -> i64
+    v10 = asm "mov x3, #77\n\tmov x5, #5\n\tmadd %0, %1, x5, x3", "=r,r,~{x3},~{x5}"(v9) -> i64
+    v11 = iconst.i64 3
+    v12 = imul v0, v11
+    v13 = iadd v12, v1
+    v14 = imul v13, v11
+    v15 = iadd v14, v2
+    v16 = imul v15, v11
+    v17 = iadd v16, v3
+    v18 = imul v17, v11
+    v19 = iadd v18, v4
+    v20 = imul v19, v11
+    v21 = iadd v20, v5
+    v22 = imul v21, v11
+    v23 = iadd v22, v6
+    v24 = imul v23, v11
+    v25 = iadd v24, v7
+    v26 = imul v25, v11
+    v27 = iadd v26, v8
+    v28 = imul v27, v11
+    v29 = iadd v28, v9
+    v30 = imul v29, v11
+    v31 = iadd v30, v10
+    return v31
+}
+
+; Two results and two operands of one statement, whose results are the
+; arguments of the next call.
+func @k_asm_pair(i64, i64) -> i64 cc(c) {
+block0(v0: i64, v1: i64):
+    v2, v3 = asm "mov %0, %3\n\tmov %1, %2", "=&r,=&r,r,r"(v0, v1) -> (i64, i64)
+    v4 = call @mix_may_throw(v2, v3)
+    v5 = iadd v4, v0
+    return v5
+}
+
+; Walks an array. The values of one step live until the invoke, which passes
+; some of them to the landing pad. The pad reads the exception, the selector
+; and six parameters.
+func @k_invoke_mix(ptr, i64) -> i64 cc(c) personality @__gxx_personality_v0 {
+block0(v0: ptr, v1: i64):
+    v2 = iconst.i64 0
+    jump block1(v0, v1, v2)
+block1(v3: ptr, v4: i64, v5: i64):
+    v6 = iconst.i64 8
+    v7 = load.i64 v3
+    v8 = ptradd v3, v6
+    v9 = load.i64 v8
+    v10 = ptradd v8, v6
+    v11 = load.i64 v10
+    v12 = ptradd v10, v6
+    v13 = load.i64 v12
+    v14 = iadd v7, v9
+    v15 = isub v9, v11
+    v16 = imul v11, v13
+    v17 = xor v13, v7
+    v18 = iadd v14, v16
+    v19 = isub v15, v17
+    v20 = invoke @mix_may_throw(v18, v19), block2, block4(v14, v15, v16, v17, v18, v5)
+block2:
+    v21 = imul v5, v6
+    v22 = iadd v21, v20
+    v23 = xor v22, v7
+    v24 = iconst.i64 1
+    v25 = isub v4, v24
+    v26 = icmp.ne v25, v2
+    brif v26, block1(v12, v25, v23), block3
+block3:
+    return v23
+block4(v30: i64, v31: i64, v32: i64, v33: i64, v34: i64, v35: i64):
+    v36, v37 = landingpad catch @_ZTIl, catch null
+    v38 = call @__cxa_begin_catch(v36)
+    v39 = load.i64 v38
+    call @__cxa_end_catch()
+    v40 = eh_typeid @_ZTIl
+    v41 = icmp.eq v37, v40
+    v42 = iconst.i64 3
+    v43 = imul v30, v42
+    v44 = iadd v43, v31
+    v45 = imul v44, v42
+    v46 = iadd v45, v32
+    v47 = imul v46, v42
+    v48 = iadd v47, v33
+    v49 = imul v48, v42
+    v50 = iadd v49, v34
+    v51 = imul v50, v42
+    v52 = iadd v51, v35
+    v53 = imul v52, v42
+    v54 = iadd v53, v39
+    v55 = iconst.i64 -1
+    v56 = select v41, v54, v55
+    return v56
+}

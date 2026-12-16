@@ -70,6 +70,7 @@ fn cost(input: &AllocationInput<'_>, allocation: &Allocation, weights: &[u32]) -
                     }
                 }
             }
+            let invoke = matches!(f.inst_data(inst), InstData::Invoke { .. });
             for (edge, dest) in f.inst_data(inst).branch_dests().iter().enumerate() {
                 for (&param, &arg) in f.block_params(dest.block).iter().zip(&dest.args) {
                     for high in [false, true] {
@@ -77,14 +78,13 @@ fn cost(input: &AllocationInput<'_>, allocation: &Allocation, weights: &[u32]) -
                             continue;
                         }
                         let part = |value| ValuePart { value, high };
-                        let src =
-                            allocation.operand_loc(index, part(f.resolve(arg)), OperandKind::Use);
+                        let src = allocation.edge_arg_loc(f, inst, index, part(f.resolve(arg)));
                         // Selected operands include edge arguments. Replace
                         // that read estimate with the actual parallel copy.
-                        // An invoke's edge arguments are not operands, and
-                        // they read `edge_arg_loc`; no invoke gets here, as
-                        // a function with a personality is left alone.
-                        count = count.saturating_sub(src.map_or(0, memory));
+                        // An invoke's edge arguments are not operands.
+                        if !invoke {
+                            count = count.saturating_sub(src.map_or(0, memory));
+                        }
                         let (Some(dst), Some(src)) =
                             (allocation.param_loc(dest.block, part(param)), src)
                         else {
@@ -177,6 +177,8 @@ pub(crate) fn allocate(
                     banned[value.index()] = true;
                 }
             }
+            // An unwind edge has no place to restore a register, so nothing is
+            // saved around an invoke.
             let split = match data {
                 InstData::Call { func, .. } => {
                     !f.callee(*func).attrs.noreturn && !f.callee(*func).sig.returns_twice
@@ -515,7 +517,9 @@ fn stage_arguments(
         };
         let only_late = !call.scratch
             && match input.func.inst_data(call.inst) {
-                InstData::Call { func, args } | InstData::ReturnCall { func, args } => {
+                InstData::Call { func, args }
+                | InstData::Invoke { func, args, .. }
+                | InstData::ReturnCall { func, args } => {
                     add_arguments(args, &input.func.callee(*func).sig.params);
                     true
                 }
@@ -532,7 +536,9 @@ fn stage_arguments(
                         | keel_ir::Intrinsic::Memset
                         | keel_ir::Intrinsic::Memcmp,
                     ..
-                } => true,
+                }
+                // Its operands are never in a register that it names.
+                | InstData::InlineAsm { .. } => true,
                 _ => false,
             };
         let mut stored = [false; 8];

@@ -281,9 +281,15 @@ pub(super) fn has_tls_getter(
 /// Whether caller-save allocation can use x0-x7 with ABI staging. The
 /// existing private-leaf bank takes precedence and retains its register order.
 /// Custom pools and ABI paths with other fixed-register contracts stay reserved.
-pub(super) fn extended_argument_bank(func: &Function, pools: &Pools, has_tls_getter: bool) -> bool {
+/// Inline assembly and landing pads keep values out of the registers they name
+/// through [`declare_fixed_gprs`].
+pub(super) fn extended_argument_bank(
+    func: &Function,
+    pools: &Pools,
+    has_tls_getter: bool,
+    linux: bool,
+) -> bool {
     !has_tls_getter
-        && func.personality.is_none()
         && !func.attrs.optnone
         && !func.attrs.naked
         && !func.attrs.interrupt
@@ -295,12 +301,36 @@ pub(super) fn extended_argument_bank(func: &Function, pools: &Pools, has_tls_get
         && !func.layout_insts().any(|(_, i)| {
             matches!(
                 func.inst_data(i),
-                InstData::InlineAsm { .. }
-                    | InstData::LandingPad { .. }
-                    | InstData::VaArg { .. }
-                    | InstData::AggregateVaArg { .. }
-            ) || lowering::returns_twice(func, func.inst_data(i))
+                InstData::VaArg { .. } | InstData::AggregateVaArg { .. }
+            ) || linux && matches!(func.inst_data(i), InstData::InlineAsm { .. })
+                || lowering::returns_twice(func, func.inst_data(i))
         })
+}
+
+/// Names the argument registers that inline assembly works in and the two that
+/// hold the exception at a landing pad. The allocator keeps every value that is
+/// live there out of them, so that the copies into and out of the assembly can
+/// run one after the other.
+pub(super) fn declare_fixed_gprs(
+    func: &Function,
+    asm: &InlineAsmPlans,
+    selection: &mut crate::select::Selection,
+) {
+    for (&inst, plan) in &asm.asm_plans {
+        let effect = plan.gprs();
+        if effect != 0 {
+            selection.declare_gpr_effect(inst, effect);
+            selection.fixed_gprs |= effect;
+        }
+    }
+    if func.personality.is_some() {
+        selection.landing_pad_gprs = 0b11;
+        for (_, inst) in func.layout_insts() {
+            if matches!(func.inst_data(inst), InstData::LandingPad { .. }) {
+                selection.declare_gpr_effect(inst, selection.landing_pad_gprs);
+            }
+        }
+    }
 }
 
 pub(super) fn argument_bank(

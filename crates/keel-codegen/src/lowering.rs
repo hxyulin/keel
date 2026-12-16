@@ -409,7 +409,7 @@ pub(crate) fn prefer_call_registers(
     for (_, inst) in func.layout_insts() {
         let (sig, values) = match func.inst_data(inst) {
             InstData::Return { args } => (&func.sig, args.as_slice()),
-            InstData::Invoke { .. } => continue,
+            InstData::Invoke { .. } if selection.landing_pad_gprs == 0 => continue,
             _ => {
                 let Some((args, sig)) = call_operands(func, inst) else {
                     continue;

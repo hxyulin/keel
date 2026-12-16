@@ -54,8 +54,12 @@ ABI setup stages indirect targets and aggregate or sret operands that are read
 after scalar argument moves. With `-Os`, a register-only scalar C callback
 can keep its target in an argument-bank register outside the call's argument
 destinations. Incoming register parameters move before stack parameters load
-into their homes. Variadic, TLS, inline-assembly, EH, debug-variable,
-returns-twice and custom-pool paths keep the reserved bank. With `-Os` and
+into their homes. Inline assembly publishes the registers that its operands
+and clobbers name as clobber points, and a landing pad publishes x0 and x1,
+which hold the exception. Nothing is saved around an invoke, because its
+unwind edge has no place for the restores. Variadic, TLS, debug-variable,
+returns-twice and custom-pool paths keep the reserved bank, and so does Linux
+code with inline assembly. With `-Os` and
 Compact call-site allocation, Linux C functions can use the bank when
 their ABI and any callbacks need only integer registers and the body uses
 only scalar integers and pointers. The eligible body may inline fixed

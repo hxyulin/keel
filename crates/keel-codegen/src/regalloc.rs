@@ -425,7 +425,7 @@ impl AllocationInput<'_> {
     fn may_repair_registers(&self) -> bool {
         let f = self.func;
         !f.sig.returns_twice
-            && f.personality.is_none()
+            && (f.personality.is_none() || self.selection.landing_pad_gprs != 0)
             && f.debug_vars.is_empty()
             && !f.layout_insts().any(|(_, inst)| self.returns_twice(inst))
     }
@@ -899,7 +899,7 @@ fn build_fast_intervals(
                 let ty = func.value_type(value);
                 let forbidden = forbidden_gprs(
                     ty,
-                    selection.default_gpr_effect,
+                    selection.possible_gpr_effects(),
                     gpr_effect_points,
                     &[range],
                 );
@@ -1374,7 +1374,8 @@ fn compute_liveness(
     // order.
     calls.clear();
     let default_gpr_effect = selection.default_gpr_effect;
-    if default_gpr_effect != 0 {
+    let gpr_effects = selection.possible_gpr_effects();
+    if gpr_effects != 0 {
         for points in gpr_effect_points.iter_mut() {
             points.clear();
         }
@@ -1405,6 +1406,12 @@ fn compute_liveness(
         if default_gpr_effect != 0 && !selection.has_declared_gpr_effects() {
             record_effect(default_gpr_effect, header, gpr_effect_points);
         }
+        if selection.landing_pad_gprs != 0
+            && let Some(&first) = func.block_insts(block).first()
+            && matches!(func.inst_data(first), InstData::LandingPad { .. })
+        {
+            record_effect(selection.landing_pad_gprs, header, gpr_effect_points);
+        }
         for &param in func.block_params(block) {
             def_block[param.index()] = b;
             if !is_alias(param) {
@@ -1417,7 +1424,7 @@ fn compute_liveness(
             if selection.covered(inst) {
                 continue;
             }
-            if default_gpr_effect != 0 {
+            if gpr_effects != 0 {
                 record_effect(selection.gpr_effect(inst), read, gpr_effect_points);
             }
             selection.for_each_operand(func, inst, |v| extend(open, v, read, touched));
@@ -1564,7 +1571,7 @@ fn intervals_from_liveness(
         let ty = func.value_type(value);
         let forbidden = forbidden_gprs(
             ty,
-            selection.default_gpr_effect,
+            selection.possible_gpr_effects(),
             gpr_effect_points,
             ranges.as_ref(),
         );

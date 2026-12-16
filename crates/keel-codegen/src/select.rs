@@ -258,6 +258,12 @@ pub struct Selection {
     pub(crate) inline_atomics: bool,
     /// Scratch writes of sequences whose register effects are not audited.
     pub(crate) default_gpr_effect: u16,
+    /// Registers that declared effects name beyond `default_gpr_effect`.
+    pub(crate) fixed_gprs: u16,
+    /// Registers that hold the exception and its selector when a landing pad
+    /// starts. A target that leaves this empty lets no function with a
+    /// personality repair its spills or save registers around calls.
+    pub(crate) landing_pad_gprs: u16,
     gpr_effects: Vec<Option<u16>>,
     /// The cover that claimed each root instruction, indexed by instruction.
     owners: Vec<Option<Cover>>,
@@ -368,6 +374,11 @@ impl Selection {
             self.gpr_effects.resize(inst.index() + 1, None);
         }
         self.gpr_effects[inst.index()] = Some(effect);
+    }
+
+    /// Every register that some instruction's effect can name.
+    pub(crate) fn possible_gpr_effects(&self) -> u16 {
+        self.default_gpr_effect | self.fixed_gprs | self.landing_pad_gprs
     }
 
     pub(crate) fn has_declared_gpr_effects(&self) -> bool {

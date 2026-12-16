@@ -1323,7 +1323,7 @@ impl<'a> FunctionCompiler<'a> {
                     Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::Ptr
                 )
             });
-        let reusable_arguments = plan::extended_argument_bank(func, pools, has_tls_getter);
+        let reusable_arguments = plan::extended_argument_bank(func, pools, has_tls_getter, linux);
         let extended_bank = !private_bank
             && (!linux || linux_size_register_abi)
             && pipeline.allocator.call_site_base().is_some()
@@ -1342,6 +1342,9 @@ impl<'a> FunctionCompiler<'a> {
         );
         if !linux && reusable_arguments && !facts.calls.is_empty() {
             covers.selection.segment_gprs = 0xff;
+        }
+        if reusable_arguments {
+            plan::declare_fixed_gprs(func, &asm, &mut covers.selection);
         }
         if extended_bank {
             plan::prefer_abi_gprs(func, &param_locs, &calls, &mut covers.selection, linux);
@@ -5780,6 +5783,7 @@ fn asm_regs(
 struct AsmPlan {
     initializers: Vec<(PhysReg, usize)>,
     outputs: Vec<(usize, PhysReg)>,
+    gprs: u16,
     text: String,
 }
 
@@ -5799,11 +5803,28 @@ impl AsmPlan {
             .filter_map(|(i, r)| r.map(|r| (i, r)))
             .collect();
         outputs.sort_by_key(|(_, r)| r.float);
+        let named = initializers
+            .iter()
+            .map(|&(r, _)| r)
+            .chain(outputs.iter().map(|&(_, r)| r))
+            .chain(asm.clobbers.iter().filter_map(|c| match *c {
+                AsmClobber::Reg(r) => Some(r),
+                _ => None,
+            }));
+        let gprs = named.filter(|r| !r.float).fold(0, |mask, r| {
+            mask | 1u16.checked_shl(r.num.into()).unwrap_or(0)
+        });
         Ok(Self {
             initializers,
             outputs,
+            gprs,
             text,
         })
+    }
+
+    /// The registers x0 to x15 that the assembly and its operands name.
+    fn gprs(&self) -> u16 {
+        self.gprs
     }
 }
 

@@ -258,6 +258,21 @@ fn run_program(
     selection: keel_codegen::SelectionOptions,
     allocation: &dyn keel_codegen::regalloc::RegisterAllocator,
 ) -> Result<(), String> {
+    let emission = keel_codegen::EmissionOptions::default();
+    run_program_with(
+        program, pools, optimize, suffix, selection, allocation, emission,
+    )
+}
+
+fn run_program_with(
+    program: &PreparedProgram,
+    pools: &Pools,
+    optimize: bool,
+    suffix: &str,
+    selection: keel_codegen::SelectionOptions,
+    allocation: &dyn keel_codegen::regalloc::RegisterAllocator,
+    emission: keel_codegen::EmissionOptions,
+) -> Result<(), String> {
     let path = &program.path;
     let src = &program.source;
     let expect = src
@@ -294,14 +309,17 @@ fn run_program(
         inner: &selector,
         features,
     };
-    let asm = compile_with_pipeline(
-        module,
-        pools,
-        &keel_codegen::CodegenPipeline {
-            selector: &selector,
-            allocator: allocation,
-        },
-    )
+    let pipeline = keel_codegen::CodegenPipeline {
+        selector: &selector,
+        allocator: allocation,
+    };
+    let asm = if emission == keel_codegen::EmissionOptions::default() {
+        compile_with_pipeline(module, pools, &pipeline)
+    } else {
+        keel_codegen::Request::new(keel_codegen::Target::host().unwrap(), pipeline)
+            .emission(emission)
+            .text(module)
+    }
     .map_err(|e| e.to_string())?;
     if program.passed.borrow().contains(&asm) {
         return Ok(());
@@ -1283,5 +1301,46 @@ entry(v0:i64):
         );
         let output = run_with_timeout(&mut Command::new(&exe)).unwrap();
         assert!(output.status.success(), "{allocator:?}: {output:?}");
+    }
+}
+
+/// Values use x0 to x7 between calls also where an exception arrives in two of
+/// them and where assembly names some, with and without the copy removal after
+/// allocation.
+#[test]
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+fn argument_registers_leave_landing_pads_and_inline_asm_theirs() {
+    use keel_codegen::regalloc::CallSiteAllocator;
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/programs");
+    let mut dense = keel_codegen::EmissionOptions::default();
+    dense.pressure_schedule = true;
+    for name in [
+        "exceptions",
+        "null_invoke",
+        "unwind",
+        "inline_asm",
+        "fixed_argument_registers",
+    ] {
+        let program = PreparedProgram::load(&dir.join(format!("{name}.keel")));
+        for base in [
+            AllocationTier::Full,
+            AllocationTier::Bounded,
+            AllocationTier::Compact,
+        ] {
+            for (emission, kind) in [(Default::default(), ""), (dense, "-dense")] {
+                for optimize in [false, true] {
+                    run_program_with(
+                        &program,
+                        &REGISTERS,
+                        optimize,
+                        &format!("-call-sites-{base:?}{kind}-{optimize}"),
+                        keel_codegen::SelectionOptions::ALL,
+                        &CallSiteAllocator { base },
+                        emission,
+                    )
+                    .unwrap_or_else(|e| panic!("{name} {base:?}{kind}: {e}"));
+                }
+            }
+        }
     }
 }

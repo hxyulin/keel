@@ -96,8 +96,8 @@ impl FunctionCompiler<'_> {
     /// that the unwinder restored or in the frame. The copies carry the
     /// source line of their invoke. They must keep the exception in x0 and
     /// the selector in x1 for the landing pad. Their scratch registers are
-    /// x16, x17 and v18, and no parameter is in x0 or x1: a function with a
-    /// personality allocates neither.
+    /// x16, x17 and v18, and no parameter is in x0 or x1:
+    /// [`plan::declare_fixed_gprs`] names both at every landing pad.
     pub(super) fn unwind_stubs(&mut self) {
         let func = self.func;
         self.next_block = None;

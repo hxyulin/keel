@@ -174,6 +174,12 @@ impl LocalCopies<'_> {
                         operands.push(value);
                     }
                 }
+                // An invoke reads its edge arguments after the call.
+                if let InstData::Invoke { dests, .. } = func.inst_data(inst) {
+                    for &arg in dests.iter().flat_map(|dest| &dest.args) {
+                        spans[func.resolve(arg).index()] = nowhere;
+                    }
+                }
                 ends.push((uses, operands.len()));
             }
         }
@@ -228,6 +234,14 @@ impl LocalCopies<'_> {
                     }
                 }
                 operand = defs;
+                // No operand or result is in a register the effect names.
+                let mut fixed = selection.gpr_effect(inst);
+                while fixed != 0 {
+                    let register = fixed.trailing_zeros() as u8;
+                    fixed &= fixed - 1;
+                    let at = position(at, Step::Clobber);
+                    registers.touch(Some(Loc::Reg(register)), at, true, false);
+                }
                 if let Some(index) = index {
                     for &pair in &alloc.edits.instruction(index).after {
                         registers.transfer(position(at, Step::After), pair);
@@ -363,6 +377,7 @@ impl LocalCopies<'_> {
         );
         let wide = |value: &Value| func.value_type(*value) == Type::I128;
         let mut opaque = self.scratch_atomic(inst)
+            || self.input.selection.gpr_effect(inst) != 0
             || (self.is_call(inst) && !plain_call(data) && !copies)
             || func.inst_results(inst).iter().any(wide);
         self.input
@@ -470,7 +485,10 @@ impl LocalCopies<'_> {
 }
 
 fn plain_call(data: &InstData) -> bool {
-    matches!(data, InstData::Call { .. } | InstData::CallIndirect { .. })
+    matches!(
+        data,
+        InstData::Call { .. } | InstData::CallIndirect { .. } | InstData::Invoke { .. }
+    )
 }
 
 fn atomic(data: &InstData) -> bool {
