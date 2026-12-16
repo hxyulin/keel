@@ -215,7 +215,7 @@ body, at most one iteration long, and joins the paths with selects:
   accepted when it stores nothing and only that element's value is used
   afterwards.
 - The loop counts with an integer or ends at a pointer. Counters may be signed
-  and may start anywhere.
+  and may start anywhere. The header may extend the counter before its test.
 - Every iteration must perform the same loads and the same store, so the vectors
   read nothing the scalar loop would not have read. All accesses need `trap_ub`
   or `notrap`.

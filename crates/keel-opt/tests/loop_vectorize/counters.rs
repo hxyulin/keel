@@ -188,6 +188,63 @@ block3:
     }
 }
 
+#[test]
+fn the_header_may_widen_the_counter_for_later_reads() {
+    // The widened counter is both the index and the length after the loop. A
+    // literal for the exit's argument follows the comparison.
+    let source = "func @f(ptr, i32) -> i64 {
+block0(v0: ptr, v1: i32):
+ v2 = iconst.i32 0
+ jump block1(v2)
+block1(v3: i32):
+ v4 = uext.i64 v3
+ v5 = icmp.ult v3, v1
+ v6 = iconst.i64 5
+ brif v5, block2, block3(v6)
+block2:
+ v7 = iconst.i32 -1640531535
+ v8 = imul v3, v7
+ v9 = iconst.i64 2
+ v10 = shl v4, v9
+ v11 = ptradd v0, v10
+ store trap_ub v8, v11
+ v12 = iconst.i32 1
+ v13 = iadd v3, v12
+ jump block1(v13)
+block3(v14: i64):
+ v15 = iadd v4, v14
+ return v15
+}";
+    let optimize = |source: &str| {
+        let mut m = keel_ir::parse(source).unwrap();
+        keel_opt::run_passes_for_target(&mut m, &["loop-vectorize"], VectorTarget::Aarch64Neon)
+            .unwrap();
+        m
+    };
+    let before = keel_ir::parse(source).unwrap();
+    let after = optimize(source);
+    assert_eq!(group(&after), 64, "{after}");
+    for n in LENGTHS {
+        let run = |m: &Module| {
+            let mut interp = Interpreter::new(m);
+            let out = interp.memory_mut().alloc_bytes(&vec![0; n * 4], 8);
+            let outcome = interp.call("f", &[Val::Ptr(out), Val::I32(n as u32)]);
+            let stored = interp.memory().read(out, n as u64 * 4).unwrap().to_vec();
+            (outcome, stored)
+        };
+        assert_eq!(run(&after), run(&before), "n={n}: {after}");
+    }
+    // Only a counter that stops at its bound widens without a wrap.
+    for (from, to) in [
+        ("icmp.ult v3, v1", "icmp.slt v3, v1"),
+        ("icmp.ult v3, v1", "icmp.ne v3, v1"),
+        ("uext.i64 v3", "sext.i64 v3"),
+    ] {
+        let m = optimize(&source.replace(from, to));
+        assert_eq!(group(&m), 0, "{to}: {m}");
+    }
+}
+
 /// Adds what `value` computes from `v10` in `acc` for each element.
 fn sum(element: &str, acc: &str, value: &str) -> String {
     let shift = if element == "i8" { 0 } else { 1 };

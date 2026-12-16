@@ -893,18 +893,29 @@ impl Plan {
         if !(1..=5).contains(&params.len()) || params.iter().any(|&v| f.resolve(v) != v) {
             return None;
         }
-        let (literals, &[compare, branch]) = f.block_insts(header).split_last_chunk::<2>()?;
-        if !literals
-            .iter()
-            .all(|&i| matches!(f.inst_data(i), D::Iconst { .. }))
-        {
-            return None;
-        }
-        let (D::Icmp { cond, args }, D::Brif { cond: test, dests }) =
-            (f.inst_data(compare), f.inst_data(branch))
-        else {
+        let (&branch, rest) = f.block_insts(header).split_last()?;
+        let D::Brif { cond: test, dests } = f.inst_data(branch) else {
             return None;
         };
+        let compare = def(f, f.resolve(*test)).filter(|i| rest.contains(i))?;
+        let D::Icmp { cond, args } = f.inst_data(compare) else {
+            return None;
+        };
+        // Literals may be there for the exit's arguments, and a counter that
+        // is also an index may be widened before the test.
+        let simple = rest.iter().copied().filter(|&i| i != compare);
+        if !simple.clone().all(|i| {
+            matches!(
+                f.inst_data(i),
+                D::Iconst { .. }
+                    | D::Convert {
+                        op: ConvertOp::Uext | ConvertOp::Sext,
+                        ..
+                    }
+            )
+        }) {
+            return None;
+        }
         let args = args.map(|v| f.resolve(v));
         let at = |v| params.iter().position(|&p| p == v);
         let (counter, bound, mut cond) = match args.map(at) {
@@ -912,9 +923,6 @@ impl Plan {
             [None, Some(counter)] => (counter, args[0], cond.swapped()),
             _ => return None,
         };
-        if f.resolve(*test) != f.first_result(compare) {
-            return None;
-        }
 
         let analysis = facts.analysis(f);
         let loops = analysis.loops(f);
@@ -980,6 +988,13 @@ impl Plan {
         };
         for (index, &param) in params.iter().enumerate() {
             path.values.insert(param, graph.add(Node::Param(index))?);
+        }
+        for i in simple {
+            if let D::Convert { op, ty, arg } = *f.inst_data(i) {
+                let arg = graph.value(&path, arg)?;
+                let id = graph.convert(op, ty, arg)?;
+                path.values.insert(f.first_result(i), id);
+            }
         }
         let mut body = graph.follow(&dests[edge], path)?;
         if body.store.is_some() != stores {
