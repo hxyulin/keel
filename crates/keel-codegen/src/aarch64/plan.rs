@@ -650,11 +650,8 @@ pub(super) fn prefer_abi_gprs(
     calls: &CallArea,
     selection: &mut crate::select::Selection,
     linux: bool,
-    size: bool,
 ) {
-    if size {
-        selection.hints.rank_abi_gprs();
-    }
+    selection.hints.rank_abi_gprs();
     let register = |loc: &ArgLoc| match *loc {
         ArgLoc::Value(Slot::Reg(register)) => Some(register),
         _ => None,
@@ -664,13 +661,12 @@ pub(super) fn prefer_abi_gprs(
         selection,
         param_locs.iter().map(register),
         Loc::Reg(0),
-        |sig| size.then(|| abi::multi_result_locs(sig).ok()).flatten(),
+        |sig| abi::multi_result_locs(sig).ok(),
         |selection, inst, args, sig| {
             // These calls only write the named X-register arguments before
             // branching. An indirect target already outside that set can stay in
             // its X register, even if it is part of the argument bank.
-            if size
-                && matches!(func.inst_data(inst), InstData::CallIndirect { .. })
+            if matches!(func.inst_data(inst), InstData::CallIndirect { .. })
                 && !args.has_explicit_abi()
                 && args.len() == sig.params.len()
                 && scalar_register_signature(sig)
@@ -696,6 +692,25 @@ pub(super) fn prefer_abi_gprs(
             );
         },
     );
+    // Wide arithmetic works in x0-x7. An operand that waits there goes
+    // through the stack, so it is better off in another register.
+    if func.value_types().any(|ty| ty == Type::I128) {
+        let wide = |v: Value| func.value_type(v) == Type::I128;
+        let mut operands = Vec::new();
+        for (_, inst) in func.layout_insts() {
+            operands.clear();
+            selection.for_each_operand(func, inst, |v| operands.push(v));
+            if operands
+                .iter()
+                .chain(func.inst_results(inst))
+                .any(|&v| wide(v))
+            {
+                for &v in &operands {
+                    selection.hints.forget_gpr(v);
+                }
+            }
+        }
+    }
 }
 
 /// What the copy passes after allocation read.

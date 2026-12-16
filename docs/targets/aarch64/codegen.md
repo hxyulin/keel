@@ -63,10 +63,12 @@ memory copies and has no atomics or other calls.
 A custom allocator must explicitly opt into this policy through
 `RegisterAllocator::call_site_base`.
 
-With a Compact base, the extended bank also prefers scalar ABI placements
-before other free registers. At `-Os`, each integer result of a multi-result
-call or return can also prefer its ABI register. Live ranges, scratch
-clobbers and interference still determine whether those registers are available.
+With the extended bank, a value prefers its scalar ABI placements before other
+free registers. Each integer result of a multi-result call or return can also
+prefer its ABI register. Live ranges, scratch clobbers and interference still
+determine whether those registers are available. An operand of an `i128`
+instruction has no such preference: that lowering works in x0–x7, and an input
+that waits there goes through the stack.
 
 ### Copies inside a block
 

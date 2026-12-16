@@ -325,6 +325,12 @@ impl Hints {
         }
     }
 
+    pub(crate) fn forget_gpr(&mut self, value: Value) {
+        if let Some(first) = self.gprs.get_mut(value.index()) {
+            *first = None;
+        }
+    }
+
     pub(crate) fn rank_abi_gprs(&mut self) {
         self.rank_gprs = true;
     }

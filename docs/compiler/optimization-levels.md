@@ -54,10 +54,10 @@ functions can also allocate x0–x7, with ABI staging and scratch clobbers handl
 by the adapter. Float and vector call restrictions retain the base tier's policy.
 Explicit `--regalloc` selects the base tier without this adapter, in either flag
 order. `-O0`, `-O1`, `-O3` and library defaults retain their existing allocation.
-At `-Os`, this adapter also enables scalar ABI register preferences. Values
-prefer their first incoming, call or return register when it is available,
-reducing register copies. Preferences do not admit reserved registers or bypass
-liveness and call-clobber checks. `-O2` retains its existing copy preferences.
+At `-Os`, and at `-O2` on Darwin AArch64, this adapter also enables scalar ABI
+register preferences. Values prefer the incoming, call or return register that
+avoids the most copies when it is available. Preferences do not admit reserved
+registers or bypass liveness and call-clobber checks.
 See the [allocation and scheduling contracts](design.md#register-allocation).
 
 Size and AArch64 Balanced promote private stack fields with pruned SSA: a field

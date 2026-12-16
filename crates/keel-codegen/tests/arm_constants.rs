@@ -850,7 +850,9 @@ fn constants_are_built_where_atomics_selects_and_copies_use_them() {
 /// A function that keeps its pointer and nine words from it across two
 /// calls, and a sum of two of the words across the first one only. The
 /// second call takes the constant 11 before eight differences that it
-/// passes on the stack.
+/// passes on the stack. A jump copies the constant too, so it has a register
+/// until the allocator has placed the block parameter. The first call's result
+/// is still in x0 where the constant starts.
 fn saved_register_constant() -> String {
     let word = |i: usize| format!("v{}", 3 * i + 3);
     let mut body = String::new();
@@ -864,13 +866,13 @@ fn saved_register_constant() -> String {
             v + 1
         );
     }
-    body += " v28 = iadd v3, v6\n v29 = call @one(v9)\n v30 = imul v29, v28\n store v30, v0\n v31 = iconst.i64 11\n";
+    body += " v28 = iadd v3, v6\n v29 = call @one(v9)\n v30 = imul v29, v28\n store v30, v0\n v31 = iconst.i64 11\n store v29, v2\n";
     let mut passed = String::new();
     for i in 0..8 {
         body += &format!(" v{} = isub {}, {}\n", 32 + i, word(i), word(i + 1));
         passed += &format!(", v{}", 32 + i);
     }
-    body += &format!(" v40 = call @va(v31{passed})\n");
+    body += &format!(" jump block1(v31)\nblock1(v50: i64):\n v40 = call @va(v31{passed})\n");
     let mut sum = "v40".to_string();
     for i in 0..9 {
         body += &format!(" v{} = iadd {sum}, {}\n", 41 + i, word(i));

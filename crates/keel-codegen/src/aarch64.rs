@@ -1343,15 +1343,8 @@ impl<'a> FunctionCompiler<'a> {
         if !linux && reusable_arguments && !facts.calls.is_empty() {
             covers.selection.segment_gprs = 0xff;
         }
-        if extended_bank && compact_allocator {
-            plan::prefer_abi_gprs(
-                func,
-                &param_locs,
-                &calls,
-                &mut covers.selection,
-                linux,
-                size_preset,
-            );
+        if extended_bank {
+            plan::prefer_abi_gprs(func, &param_locs, &calls, &mut covers.selection, linux);
         }
         crate::backend_profile::count_covers(&covers.selection);
         let bank = extended_bank.then(|| pipeline.allocator.call_site_base().unwrap());

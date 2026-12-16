@@ -789,16 +789,17 @@ names do not grant this policy. Eligible Darwin AArch64 functions can also use
 [argument registers](../targets/aarch64/codegen.md#argument-registers), with the
 target handling their scratch clobbers and ABI staging.
 
-With a Compact base, target selection also publishes scalar GPR ABI
-preferences. At `-Os`, the allocator prefers the available ABI register
-that avoids the most copies for each value. Ties favor the first placement,
-visiting incoming parameters and then instructions in layout order. Other
-presets keep the first placement. An available ABI preference precedes its
-value-copy preference in the scan. Pool membership,
-interference and call-clobber checks still apply. Split values, aggregates and
-FP/vector placements do not get these preferences. On Darwin AArch64 this
-requires the extended argument bank; x86 uses its existing pools. An explicit
-base allocator without `CallSiteAllocator` retains the original preferences.
+Target selection also publishes scalar GPR ABI preferences: x86-64 with a
+Compact or Bounded base, and AArch64 wherever it offers the argument registers.
+The allocator prefers the available ABI register that avoids the most copies
+for each value. Ties favor the first placement, visiting incoming parameters
+and then instructions in layout order. x86-64 ranks the placements only at
+`-Os` and otherwise keeps the first one. An available ABI preference precedes
+its value-copy preference in the scan. Pool membership, interference and
+call-clobber checks still apply. Split values, aggregates and FP/vector
+placements do not get these preferences. x86-64 uses its existing pools. An
+explicit base allocator without `CallSiteAllocator` retains the original
+preferences.
 
 Selected operands publish their exact IR type and early-use/late-definition
 position. They still describe lowering sequences, not individual machine

@@ -218,6 +218,67 @@ int main(void) {
     }
 }
 
+/// Two sums that a later block passes on, and a call result that 128-bit
+/// arithmetic reads.
+const ARGUMENTS: &str = "decl @step(i64, i64) -> i64 cc(c)
+func @later(i64, i64, i64) -> i64 cc(c) {
+block0(v0: i64, v1: i64, v2: i64):
+ v3 = iadd v0, v1
+ v4 = iadd v1, v2
+ v5 = iconst.i64 0
+ v6 = icmp.eq v2, v5
+ brif v6, block1, block2
+block1:
+ v7 = call @step(v3, v4)
+ return v7
+block2:
+ v8 = isub v3, v4
+ return v8
+}
+func @wide(i64, i64) -> i64 cc(c) {
+block0(v0: i64, v1: i64):
+ v2 = call @step(v0, v1)
+ v3 = uext.i128 v2
+ v4 = iconst.i128 3
+ v5 = imul v3, v4
+ v6 = trunc.i64 v5
+ v7 = call @step(v6, v6)
+ return v7
+}";
+
+#[test]
+fn darwin_values_start_in_the_register_of_a_later_call() {
+    let module = keel_ir::parse(ARGUMENTS).unwrap();
+    keel_ir::verify_module(&module).unwrap();
+    for base in [AllocationTier::Bounded, AllocationTier::Compact] {
+        let mut emission = keel_codegen::EmissionOptions::default();
+        emission.pressure_schedule = base == AllocationTier::Bounded;
+        let text = keel_codegen::Request::new(
+            Target::Aarch64AppleDarwin,
+            CodegenPipeline {
+                selector: &SelectionTier::Full,
+                allocator: &keel_codegen::regalloc::CallSiteAllocator { base },
+            },
+        )
+        .emission(emission)
+        .text(&module)
+        .unwrap();
+        let (later, wide) = text
+            .split_once("_later:")
+            .unwrap()
+            .1
+            .split_once("_wide:")
+            .unwrap();
+        assert!(later.contains("add\tx0, x0, x1"), "{text}");
+        assert!(later.contains("add\tx1, x1, x2"), "{text}");
+        assert!(!later.contains("mov\tx0"), "{text}");
+        // Wide arithmetic works in x0-x7. The result it reads moves to
+        // another register, where a preference for x0 would push it to the
+        // stack.
+        assert!(!wide.contains("[sp, #0]"), "{text}");
+    }
+}
+
 struct Constrained;
 impl InstructionSelector for Constrained {
     fn name(&self) -> &'static str {
