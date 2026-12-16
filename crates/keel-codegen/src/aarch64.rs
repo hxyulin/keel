@@ -824,7 +824,8 @@ fn logical_immediate(ty: Type, k: i64) -> Option<keel_asm_ir::aarch64::LogicalIm
 /// itself, and that immediate: typed add/sub/compare plans can reverse the
 /// operation and shift a 12-bit magnitude; pointer forms stay unsigned and
 /// unshifted. Logical masks use the execution width, a shift amount is taken
-/// modulo the width, and a stored zero is the zero register.
+/// modulo the width, a stored zero is the zero register, and a NEON shift
+/// always has its amount in the instruction.
 fn folded_imm(func: &Function, data: &InstData, size_comparisons: bool) -> Option<(Value, i64)> {
     if let Some(plan) = addsub_immediate(func, data, size_comparisons) {
         return Some((plan.constant, i64::from(plan.imm12) << plan.shift));
@@ -860,6 +861,13 @@ fn folded_imm(func: &Function, data: &InstData, size_comparisons: bool) -> Optio
         InstData::Store { value, .. } => (iconst(func, value) == Some(0)
             && !func.value_type(func.resolve(value)).is_float())
         .then_some((value, 0)),
+        // The verifier asks for a constant in the range of the instruction.
+        InstData::Neon { op, ty, ref args }
+            if op.memory().is_none() && op.immediate_range(ty).is_some() =>
+        {
+            let shift = *args.last()?;
+            iconst(func, shift).map(|k| (shift, k))
+        }
         _ => None,
     }
 }

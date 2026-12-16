@@ -158,9 +158,11 @@ intermediate saturation, NaN handling and accumulation are those of the named
 baseline ARM instruction. FMLA/FMLS take accumulator first, then multiplicands
 in written instruction order. They round once; generic multiply/add remains
 unfused. Immediate shift and fixed-point forms take a final literal `i32` SSA
-constant whose range is verified. Dynamic counts use the separate variable
-shift intrinsics, which interpret the signed low byte of each count lane;
-portable shifts continue to mask counts modulo lane width.
+constant whose range is verified. The shift is part of the instruction, so a
+constant that only such instructions read takes no register. Dynamic counts use
+the separate variable shift intrinsics, which interpret the signed low byte of
+each count lane; portable shifts continue to mask counts modulo lane
+width.
 
 Explicit intrinsics execute with the current FPCR and update FPSR, including
 sticky QC and exception flags, according to the named ARM instruction. They are

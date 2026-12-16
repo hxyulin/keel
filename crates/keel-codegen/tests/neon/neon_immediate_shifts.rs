@@ -175,6 +175,7 @@ fn immediate_shift_boundaries_match_acle_and_qc() {
                 let text =
                     keel_codegen::aarch64::compile_with_pipeline(m, pools, &pipeline).unwrap();
                 assert!(!text.contains(" = stack_addr"));
+                assert!(!text.contains("\tmov\tw"), "a shift amount took a register");
                 let program =
                     keel_codegen::aarch64::compile_program_with_pipeline(m, pools, &pipeline)
                         .unwrap();
