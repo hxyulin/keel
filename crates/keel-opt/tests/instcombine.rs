@@ -522,6 +522,44 @@ block3(v6: i64):
     }
 }
 
+/// Equal pointers may still point into different objects.
+#[test]
+fn a_choice_between_two_equal_integers_is_one_of_them() {
+    for (ty, cond, arms, kept) in [
+        ("i64", "eq", "v1, v0", Some("v0")),
+        ("i64", "eq", "v0, v1", Some("v1")),
+        ("i64", "ne", "v0, v1", Some("v0")),
+        ("i64", "ne", "v1, v0", Some("v1")),
+        ("i64", "ult", "v0, v1", None),
+        ("i64", "eq", "v0, v3", None),
+        ("ptr", "eq", "v1, v0", None),
+    ] {
+        let source = format!(
+            "func @f({ty}, {ty}, {ty}) -> {ty} {{
+block0(v0: {ty}, v1: {ty}, v3: {ty}):
+ v4 = icmp.{cond} v0, v1
+ v5 = select v4, {arms}
+ return v5
+}}"
+        );
+        let before = keel_ir::parse(&source).unwrap();
+        let mut after = before.clone();
+        keel_opt::run_passes(&mut after, &["instcombine", "dce"]).unwrap();
+        keel_ir::verify_module(&after).unwrap();
+        let text = after.to_string();
+        assert_eq!(text.contains("select"), kept.is_none(), "{after}");
+        if kept.is_some() {
+            for args in [[7, 7, 1], [7, 8, 1]] {
+                assert_eq!(
+                    execute(&before.functions[0], &args),
+                    execute(&after.functions[0], &args),
+                    "{cond} {arms}"
+                );
+            }
+        }
+    }
+}
+
 /// An 8-byte vector has no `iconst`, so a constant's bitcast to one stays.
 #[test]
 fn float_constant_to_vector_bitcast_is_not_folded() {

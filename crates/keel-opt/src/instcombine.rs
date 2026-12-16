@@ -1009,7 +1009,8 @@ fn select(
 }
 
 /// The arm that a choice on `cond` always equals: `x + k` in
-/// `x != 0 ? x + k : k`, because it is `k` when `x` is zero.
+/// `x != 0 ? x + k : k`, because it is `k` when `x` is zero, and `x` in
+/// `x == y ? y : x`.
 pub(crate) fn covering_arm(func: &Function, [cond, a, b]: [Value; 3]) -> Option<Value> {
     let (mut x, mut a, mut b) = (cond, a, b);
     if let ValueDef::Result(test, 0) = func.value_def(func.resolve(cond))
@@ -1017,8 +1018,14 @@ pub(crate) fn covering_arm(func: &Function, [cond, a, b]: [Value; 3]) -> Option<
             cond: cc @ (IntCC::Eq | IntCC::Ne),
             args,
         } = *func.inst_data(test)
-        && int_bits(func, args[1]) == Some(0)
     {
+        if int_bits(func, args[1]) != Some(0) {
+            let [p, q] = args.map(|v| func.resolve(v));
+            let (a, b) = (func.resolve(a), func.resolve(b));
+            // Equal pointers may still point into different objects.
+            return (func.value_type(p).is_int() && [[p, q], [q, p]].contains(&[a, b]))
+                .then_some(if cc == IntCC::Eq { b } else { a });
+        }
         x = args[0];
         if cc == IntCC::Eq {
             (a, b) = (b, a);

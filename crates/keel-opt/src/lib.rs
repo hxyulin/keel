@@ -788,6 +788,11 @@ register_passes! {
         "fold integer comparisons known from dominating edges",
         |f, _| branch_facts::run(f),
     ),
+    THREAD_EDGES = &BuiltinPass::new(
+        "thread-edges",
+        "fold comparisons known from dominating edges, and send edges past joins whose branch they decide",
+        |f, _| branch_facts::run_threading(f),
+    ),
     RANGE_CHECKS = &BuiltinPass::new(
         "range-checks",
         "merge two tests of one value against constants into one comparison",
@@ -1197,7 +1202,7 @@ const FULL_EPILOGUE: [&str; 41] = [
     "fast-math",
     "internal-fast-calls",
     "tail-calls",
-    "branch-facts",
+    "thread-edges",
     "fold-zero-byte-suffix",
     "outline-cold",
     "loop-unroll-words",

@@ -1,3 +1,5 @@
+#[path = "branch_facts/edges.rs"]
+mod edges;
 mod support;
 use keel_ir::{InstData, parse, verify_module};
 

@@ -78,7 +78,7 @@ fn full_finalizes_private_transport_after_cleanup_and_fast_retains_its_schedule(
         "fast-math",
         "internal-fast-calls",
         "tail-calls",
-        "branch-facts",
+        "thread-edges",
     ];
     assert!(pipeline.windows(7).any(|passes| passes == closing));
     assert_eq!(

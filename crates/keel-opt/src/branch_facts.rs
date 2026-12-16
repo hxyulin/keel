@@ -1,9 +1,10 @@
 //! Fold comparisons whose outcome the edges into a block already decide.
 mod ranges;
+mod thread;
 use crate::relation::{self, ANY, EQ, Relation};
 use keel_ir::dominators::{ControlFlowGraph, DominatorTree};
 use keel_ir::fxhash::FxHashMap;
-use keel_ir::{Block, Function, InstData, IntCC, Value, ValueDef};
+use keel_ir::{Block, Function, Inst, InstData, IntCC, Type, Value, ValueDef};
 
 /// Join blocks with more incoming edges than this gain no facts.
 const MAX_JOIN_EDGES: usize = 8;
@@ -44,6 +45,14 @@ fn intrinsic(pair: Pair) -> Relation {
     }
 }
 
+/// `value` as a comparison: itself, or that it is not zero.
+fn truth(f: &Function, value: Value) -> (Pair, Relation) {
+    comparison(f, value).unwrap_or((
+        (Operand::of(f, value), Operand::Const(0)),
+        relation::of(IntCC::Ne),
+    ))
+}
+
 fn comparison(f: &Function, value: Value) -> Option<(Pair, Relation)> {
     let ValueDef::Result(i, 0) = f.value_def(f.resolve(value)) else {
         return None;
@@ -55,21 +64,58 @@ fn comparison(f: &Function, value: Value) -> Option<(Pair, Relation)> {
     Some((pair, relation::of(cond)))
 }
 
-/// The comparison that held if control went from `pred` to `block`.
-fn edge_fact(f: &Function, pred: Block, block: Block) -> Option<(Pair, Relation)> {
-    let InstData::Brif { cond, dests } = f.inst_data(*f.block_insts(pred).last()?) else {
-        return None;
-    };
-    if dests[0].block == dests[1].block {
-        return None;
+/// A switch with more cases than this gives its default edge no facts.
+const MAX_CASES: usize = 8;
+
+/// What held if control took one edge of `term`.
+fn edge_facts(f: &Function, term: Inst, edge: usize, mut fact: impl FnMut(Pair, Relation)) {
+    match f.inst_data(term) {
+        InstData::Brif { cond, .. } => {
+            let (pair, holds) = truth(f, *cond);
+            fact(pair, if edge == 0 { holds } else { ANY & !holds });
+        }
+        InstData::Switch { arg, cases, .. } => {
+            let value = Operand::of(f, *arg);
+            let ty = f.value_type(f.resolve(*arg));
+            let case = |&case: &i64| Operand::Const(canonical_case(ty, case));
+            match edge.checked_sub(1) {
+                Some(n) => fact((value, case(&cases[n])), EQ),
+                None if cases.len() <= MAX_CASES => {
+                    for n in cases.iter() {
+                        fact((value, case(n)), ANY & !EQ);
+                    }
+                }
+                None => {}
+            }
+        }
+        _ => {}
     }
-    let (pair, holds) = comparison(f, *cond)?;
-    let relation = if dests[0].block == block {
-        holds
-    } else {
-        ANY & !holds
-    };
-    Some((pair, relation))
+}
+
+/// A case in the form an `iconst` of the switched type has.
+fn canonical_case(ty: Type, case: i64) -> i64 {
+    let shift = 64 - 8 * ty.bytes().unwrap_or(8).min(8);
+    case << shift >> shift
+}
+
+/// The edge from `pred` to `block`, when there is only one.
+fn only_edge(f: &Function, pred: Block, block: Block) -> Option<(Inst, usize)> {
+    let term = *f.block_insts(pred).last()?;
+    let mut edges = f.inst_data(term).branch_dests().iter().enumerate();
+    let edge = edges.by_ref().find(|(_, dest)| dest.block == block)?.0;
+    edges
+        .all(|(_, dest)| dest.block != block)
+        .then_some((term, edge))
+}
+
+/// The first fact of the edge from `pred` to `block`.
+fn edge_fact(f: &Function, pred: Block, block: Block) -> Option<(Pair, Relation)> {
+    let (term, edge) = only_edge(f, pred, block)?;
+    let mut first = None;
+    edge_facts(f, term, edge, |pair, relation| {
+        first.get_or_insert((pair, relation));
+    });
+    first
 }
 
 fn key(f: &Function, value: Value) -> Option<InstData> {
@@ -124,8 +170,8 @@ impl Facts<'_> {
     fn enter(&mut self, f: &Function, block: Block) {
         let preds = self.cfg.preds(block);
         if let [pred] = preds {
-            if let Some((pair, relation)) = edge_fact(f, *pred, block) {
-                self.add(pair, relation);
+            if let Some((term, edge)) = only_edge(f, *pred, block) {
+                edge_facts(f, term, edge, |pair, relation| self.add(pair, relation));
             }
             return;
         }
@@ -196,11 +242,13 @@ impl Facts<'_> {
         let mut known = self.relation(pair);
         let mut edge = (pred, block);
         for _ in 0..MAX_EDGE_WALK {
-            if let Some((found, relation)) = edge_fact(f, edge.0, edge.1) {
-                let (found, relation) = ordered(found, relation);
-                if found == wanted {
-                    known &= ordered(pair, relation).1;
-                }
+            if let Some((term, index)) = only_edge(f, edge.0, edge.1) {
+                edge_facts(f, term, index, |found, relation| {
+                    let (found, relation) = ordered(found, relation);
+                    if found == wanted {
+                        known &= ordered(pair, relation).1;
+                    }
+                });
             }
             let &[above] = self.cfg.preds(edge.0) else {
                 break;
@@ -213,26 +261,58 @@ impl Facts<'_> {
 
 /// The arguments of the only edge from `pred` to `block`.
 fn edge_args(f: &Function, pred: Block, block: Block) -> Option<&[Value]> {
-    let term = *f.block_insts(pred).last()?;
-    let mut dests = f
-        .inst_data(term)
-        .branch_dests()
-        .iter()
-        .filter(|d| d.block == block);
-    let dest = dests.next()?;
-    dests.next().is_none().then_some(&*dest.args)
+    let (term, edge) = only_edge(f, pred, block)?;
+    Some(&f.inst_data(term).branch_dests()[edge].args)
 }
 
 pub fn run(f: &mut Function) -> bool {
+    run_once(f, false)
+}
+
+/// How often to look for edges that earlier copies exposed.
+const MAX_ROUNDS: usize = 2;
+
+/// Also sends edges past joins whose branch they decide.
+pub(crate) fn run_threading(f: &mut Function) -> bool {
+    // A join, what leads to it and what it chooses from take four blocks.
+    let fixed = f.blocks().nth(3).is_none()
+        || f.attrs.optnone
+        || f.attrs.naked
+        || f.attrs.interrupt
+        || f.debug_loc.is_some()
+        || !f.debug_vars.is_empty()
+        || f.layout_insts().any(|(_, inst)| {
+            let data = f.inst_data(inst);
+            f.inst_loc(inst).is_some()
+                || matches!(data, InstData::InlineAsm { .. })
+                || crate::gcm::observes_x86_flags(data)
+        });
+    if fixed {
+        return run_once(f, false);
+    }
+    let mut changed = false;
+    for _ in 0..MAX_ROUNDS {
+        if !run_once(f, true) {
+            break;
+        }
+        crate::phi_simplify::run(f);
+        changed = true;
+    }
+    changed
+}
+
+fn run_once(f: &mut Function, thread: bool) -> bool {
     let Some(entry) = f.entry_block() else {
         return false;
     };
-    if !f.layout_insts().any(|(_, inst)| match *f.inst_data(inst) {
-        InstData::Brif { cond, .. } | InstData::Select { args: [cond, ..] } => {
-            comparison(f, cond).is_some()
-        }
-        _ => false,
-    }) {
+    if !thread
+        && !f.layout_insts().any(|(_, inst)| match *f.inst_data(inst) {
+            InstData::Brif { cond, .. } | InstData::Select { args: [cond, ..] } => {
+                comparison(f, cond).is_some()
+            }
+            _ => false,
+        })
+    {
         return false;
     }
     let analysis = crate::analysis::get(f);
@@ -245,6 +325,8 @@ pub fn run(f: &mut Function) -> bool {
     };
     let mut stack = vec![(entry, None)];
     let mut folds = Vec::new();
+    let mut joins = thread::Joins::new();
+    let mut threads = Vec::new();
     while let Some((block, leaving)) = stack.pop() {
         if let Some(len) = leaving {
             facts.restore(len);
@@ -260,19 +342,26 @@ pub fn run(f: &mut Function) -> bool {
             else {
                 continue;
             };
-            if let Some((pair, holds)) = comparison(f, *cond) {
-                let known = facts.relation(pair);
-                // No relation is left in code that cannot run.
-                if known != 0 && (known & !holds == 0 || known & holds == 0) {
-                    folds.push((i, known & holds != 0));
-                }
+            let (pair, holds) = truth(f, *cond);
+            let known = facts.relation(pair);
+            // No relation is left in code that cannot run.
+            if known != 0 && (known & !holds == 0 || known & holds == 0) {
+                folds.push((i, known & holds != 0));
             }
+        }
+        if thread {
+            thread::collect(f, &facts, &mut joins, block, &mut threads);
         }
         for &child in children[block].iter().rev() {
             stack.push((child, None));
         }
     }
-    if folds.is_empty() {
+    if !threads.is_empty() {
+        let loops = analysis.loops(f);
+        threads.retain(|t| t.worthwhile(f, &analysis.cfg, loops));
+    }
+    let threaded = thread::run(f, &analysis.cfg, threads);
+    if folds.is_empty() && !threaded {
         return false;
     }
     for (i, taken) in folds {

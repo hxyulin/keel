@@ -212,6 +212,7 @@ exit. Direct calls to `Pass::run` bypass it, and a caller-built context leaves
 | `internal-fast-calls` | Final private transport for contained direct calls; see [internal fast calls](#internal-fast-calls) |
 | `tail-calls`, `tail-calls-size` | Replace adjacent call/return pairs; see [tail calls](#tail-calls) |
 | `branch-facts` | Fold branches and selections whose integer comparison the edges into their block decide |
+| `thread-edges` | `branch-facts`, and send an edge past a join when the edge decides the join's branch or switch; see [edge threading](#edge-threading) |
 | `range-checks` | Merge tests of one value against constants into one comparison, as in `c >= 'a' && c <= 'z'`, and tests for both cases of a letter. The tests may be successive branches, branches up to eight apart that share an exit, or comparisons joined by `and` and `or`. A test may add or subtract the start of its range first, as in `c - 'a' < 26`. Two tests of a byte that C promoted to `int` merge as a test of the byte |
 | `select-arms` | Replace a branch with selects when its arms compute at most one value besides constants, comparisons and a narrowing whose result the arm extends again; a choice between 0 and 1 becomes the condition itself, and then several branches may share an arm; joins of floats convert on AArch64, and on x86-64 after a float comparison |
 | `select-arms-fold` | `select-arms`, then branch folding and a second `select-arms` in the functions it changed |
@@ -1492,8 +1493,8 @@ values). Division by zero and signed MIN/-1 still trap; signed MIN % -1 is zero.
 
 ## Terminal panic records
 
-Full runs `branch-facts`, `fold-zero-byte-suffix`, and `outline-cold` after
-tail-call cleanup. Branch facts track which of the less, equal and greater
+Full runs `thread-edges`, which includes `branch-facts`,
+`fold-zero-byte-suffix`, and `outline-cold` after tail-call cleanup. Branch facts track which of the less, equal and greater
 outcomes, signed and unsigned, remain possible for a pair of values. A block
 with several predecessors gains a fact when every edge proves it for its own
 arguments, so a rotated loop drops a check that repeats its condition. The opt-in
@@ -1508,11 +1509,39 @@ a wrapped endpoint never becomes a nonwrapping bound. Each expression query
 visits at most sixteen definitions. No default tier schedules `range-facts`;
 known-bits uses the same scoped analysis for checked arithmetic only.
 
-Only a unique incoming conditional edge establishes a new fact; joins, loops
-with another predecessor, and duplicate branch destinations do not. Facts are
+A condition that is not a comparison counts as a comparison with zero. A switch
+edge proves which case its value equals, and the default edge of a switch with
+at most eight cases proves that it equals none.
+
+Only a unique incoming conditional edge establishes a new fact; loops
+with another predecessor and duplicate branch destinations do not. Facts are
 restored on leaving each dominator subtree. This is neither a loop fixed point
 nor a general relational range solver. A fold runs CFG cleanup and DCE so
 unreachable panic records stop consuming storage.
+
+### Edge threading
+
+`thread-edges` looks at each edge into a join that ends in a branch or a
+switch. The edge may decide that choice by a constant it passes, by its own
+condition or by a fact that dominates it. Rust drop flags and nested `Result`
+matches have this shape. The edge then runs its own copy of the join's
+instructions and goes straight to the chosen successor. Every path runs the
+same instructions in the same order as before, except the branch. Edges with
+the same successor share one copy. Values of the join that later code reads
+become block parameters where paths through the join and a copy meet.
+
+A join has 2 to 16 predecessors and at most four instructions besides its
+branch, constants and addresses. Calls, volatile accesses, atomics and other
+barriers are never copied. The pass leaves loop headers alone, because a copy
+would open a second entry into the loop, and it keeps an edge that returns to a
+block that dominates the join. An edge from outside a loop that leaves through
+the join stays too. Its copy would give the loop's results a second home, and
+the loop could pay for the moves in every iteration. The pass runs at most two
+rounds and bounds the copied instructions and visited blocks of each. A
+function with debug locations, `optnone`, `naked` or `interrupt` attributes,
+inline assembly or reads of the x86 flags gets `branch-facts` alone.
+
+Tests: `cargo test -p keel-opt --test branch_facts`.
 
 `fold-zero-byte-suffix` recognizes eight scalar steps that xor successive
 bytes of one i64 word into an accumulator and multiply by the same odd
