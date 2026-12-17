@@ -2260,7 +2260,7 @@ fn run_candidates_with_context(
             target,
             &mut shared,
             AnalysisOptions {
-                affine: false,
+                affine: !reductions,
                 casts: false,
                 multi: false,
                 conditional: reductions && !fast,

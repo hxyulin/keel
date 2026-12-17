@@ -163,7 +163,10 @@ Integer literals may precede the header's comparison and branch. A stream's
 base may be a symbol or stack address in the body, or a constant offset from an
 invariant pointer. Accepted loops move those instructions into the preheader
 before adding vector guards;
-rejected loops keep their original placement. This includes fixed trip counts
+rejected loops keep their original placement. A stream's index may add an i64
+offset that the loop does not change, as when a fill appends to what an array
+already holds. The preheader adds the offset to the base, and its guards send a
+range that wraps to the scalar loop. This includes fixed trip counts
 and uniform integer operands, without moving loads or other computations.
 Loads, copies, fills, integer
 add/subtract/bitwise operations, and floating add/subtract/multiply/divide can be

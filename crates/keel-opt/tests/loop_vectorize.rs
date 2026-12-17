@@ -20,6 +20,8 @@ mod math_maps;
 mod matmul;
 #[path = "loop_vectorize/mixed_narrow.rs"]
 mod mixed_narrow;
+#[path = "loop_vectorize/offsets.rs"]
+mod offsets;
 #[path = "loop_vectorize/packed_clamp.rs"]
 mod packed_clamp;
 #[path = "loop_vectorize/predicate_counts.rs"]
