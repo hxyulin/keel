@@ -689,27 +689,27 @@ register_passes! {
     STACK_PROMOTE = &BuiltinPass::new(
         "stack-promote",
         "promote initialized disjoint private stack fields to loop SSA",
-        |f, _| stack_promote::run(f),
+        |f, context| stack_promote::run(f, context.layout),
     ),
     STACK_PROMOTE_LARGE = &BuiltinPass::new(
         "stack-promote-large",
         "promote initialized private fields with pruned SSA and larger CFG budgets",
-        |f, _| stack_promote::run_large(f),
+        |f, context| stack_promote::run_large(f, context.layout),
     ),
     STACK_PROMOTE_BALANCED = &BuiltinPass::new(
         "stack-promote-balanced",
         "use measured native budgets for private stack-field promotion",
         |f, context| match context.target {
-            VectorTarget::Aarch64Neon => stack_promote::run_large(f),
-            VectorTarget::X86Sse2 | VectorTarget::Portable => stack_promote::run(f),
+            VectorTarget::Aarch64Neon => stack_promote::run_large(f, context.layout),
+            VectorTarget::X86Sse2 | VectorTarget::Portable => stack_promote::run(f, context.layout),
         },
     ),
     STACK_PROMOTE_SIZE = &BuiltinPass::new(
         "stack-promote-size",
         "limit call-crossing stack-field promotion on AArch64",
         |f, context| match context.target {
-            VectorTarget::Aarch64Neon => stack_promote::run_aarch64_size(f),
-            VectorTarget::X86Sse2 | VectorTarget::Portable => stack_promote::run_large(f),
+            VectorTarget::Aarch64Neon => stack_promote::run_aarch64_size(f, context.layout),
+            VectorTarget::X86Sse2 | VectorTarget::Portable => stack_promote::run_large(f, context.layout),
         },
     ),
     STACK_CLEANUP_SIZE = &BuiltinPass::new(
@@ -724,7 +724,7 @@ register_passes! {
                 return false;
             }
             let overwritten = bounded_stack_dse::run_entry_before_asm(f);
-            let promoted = stack_promote::run_with_empty_barriers(f);
+            let promoted = stack_promote::run_with_empty_barriers(f, context.layout);
             let forwarded = stack_forward::run_with_layout(f, context.layout, false, with_sse, true);
             let removed = dce::run(f);
             let copy = small_memory::promote_stack_copy(f, context);

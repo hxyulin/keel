@@ -244,3 +244,31 @@ fn pointer_reads_do_not_cross_stack_lifetime_marks() {
     let module = optimize(&source, VectorTarget::X86Sse2, "stack-forward");
     assert_eq!(loads(&module), 1, "{module}");
 }
+
+#[test]
+fn a_stored_pointer_supplies_its_address_bits() {
+    let source = "func @f(ptr) -> i64 {
+ ss0 = stack_slot 16, align 8
+block0(v0: ptr):
+ v1 = stack_addr ss0
+ store v0, v1
+ jump block1
+block1:
+ v2 = load.i64 v1
+ return v2
+}";
+    for target in [VectorTarget::X86Sse2, VectorTarget::Aarch64Neon] {
+        let module = optimize(source, target, "stack-forward");
+        assert_eq!(loads(&module), 0, "{module}");
+        assert!(module.to_string().contains("ptrtoint.i64 v0"), "{module}");
+        // Half of the word is not an address.
+        let half = source
+            .replace("load.i64", "load.i32")
+            .replace("return v2", "v3 = uext.i64 v2\n return v3");
+        assert_eq!(loads(&optimize(&half, target, "stack-forward")), 1);
+        let aligned = source.replace("load.i64", "load.i64 align 16");
+        assert_eq!(loads(&optimize(&aligned, target, "stack-forward")), 1);
+    }
+    let module = optimize(source, VectorTarget::Portable, "stack-forward");
+    assert_eq!(loads(&module), 1, "{module}");
+}

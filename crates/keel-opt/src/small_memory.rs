@@ -140,7 +140,7 @@ pub(crate) fn promote_stack_copy(f: &mut Function, context: &crate::Optimization
     if !crate::STACK_FORWARD.run(&mut trial, context) {
         return false;
     }
-    crate::stack_promote::run(&mut trial);
+    crate::stack_promote::run(&mut trial, context.layout);
     crate::instcombine::run(&mut trial);
     crate::dce::run(&mut trial);
     if trial.layout_insts().any(|(_, inst)| {

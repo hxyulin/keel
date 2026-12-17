@@ -306,20 +306,21 @@ pub(crate) fn run_with_layout(
                     };
                     let forwarded = known_value(func, ty)
                         .or_else(|| {
-                            let (source, op) = reinterpretation(layout, ty, fp_bits)?;
-                            let permitted = if op == ConvertOp::IntToPtr {
-                                flags.align <= 8
-                            } else {
-                                flags.align <= func.stack_slot(slot).align
-                                    && (flags.align == 0
-                                        || offset.is_multiple_of(flags.align as usize))
-                            };
-                            if !permitted {
-                                return None;
-                            }
                             // Only a complete store can supply these bits. Keep
                             // the conversion at the old load position.
-                            let arg = known_value(func, source)?;
+                            let (op, arg) = reinterpretations(layout, ty, fp_bits)
+                                .into_iter()
+                                .flatten()
+                                .filter(|&(_, op)| {
+                                    if op == ConvertOp::Bitcast {
+                                        flags.align <= func.stack_slot(slot).align
+                                            && (flags.align == 0
+                                                || offset.is_multiple_of(flags.align as usize))
+                                    } else {
+                                        flags.align <= 8
+                                    }
+                                })
+                                .find_map(|(source, op)| Some((op, known_value(func, source)?)))?;
                             let converted = func.insert_inst(
                                 InsertPoint::Before(inst),
                                 InstData::Convert { op, ty, arg },
@@ -451,22 +452,25 @@ pub(crate) fn run_with_layout(
     changed
 }
 
-fn reinterpretation(
+/// The types whose exact stores can supply a load of type `load`, with the
+/// conversion that keeps the stored bits.
+fn reinterpretations(
     layout: Option<DataLayout>,
     load: Type,
     fp_bits: bool,
-) -> Option<(Type, ConvertOp)> {
+) -> [Option<(Type, ConvertOp)>; 2] {
     if layout != Some(DataLayout::NATIVE64) {
-        return None;
+        return [None; 2];
     }
-    Some(match load {
-        Type::Ptr => (Type::I64, ConvertOp::IntToPtr),
-        Type::F32 if fp_bits => (Type::I32, ConvertOp::Bitcast),
-        Type::I32 if fp_bits => (Type::F32, ConvertOp::Bitcast),
-        Type::F64 if fp_bits => (Type::I64, ConvertOp::Bitcast),
-        Type::I64 if fp_bits => (Type::F64, ConvertOp::Bitcast),
-        _ => return None,
-    })
+    let bits = |ty| fp_bits.then_some((ty, ConvertOp::Bitcast));
+    match load {
+        Type::Ptr => [Some((Type::I64, ConvertOp::IntToPtr)), None],
+        Type::F32 => [bits(Type::I32), None],
+        Type::I32 => [bits(Type::F32), None],
+        Type::F64 => [bits(Type::I64), None],
+        Type::I64 => [Some((Type::Ptr, ConvertOp::PtrToInt)), bits(Type::F64)],
+        _ => [None; 2],
+    }
 }
 
 // Recover only complete i32 lanes from the final same-block byte image. Do

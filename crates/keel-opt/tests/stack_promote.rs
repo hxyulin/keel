@@ -1073,3 +1073,155 @@ block1:
     );
     assert_eq!(memory(&module.functions[0]), 2, "{module}");
 }
+
+/// Walks a list of `n` nodes whose links sit in a private word, as an option
+/// of a reference does: the test reads the word as `i64`, the step as `ptr`.
+fn link_walk(extra: &str) -> String {
+    format!(
+        "func @sum(ptr) -> i64 {{
+ ss0 = stack_slot 24, align 8
+block0(v0: ptr):
+ v1 = stack_addr ss0
+ v2 = iconst.i64 8
+ v3 = ptradd v1, v2
+ v4 = iconst.i64 0
+ v20 = iconst.i64 16
+ v21 = ptradd v1, v20
+ store notrap v4, v21
+ store notrap v0, v3
+ jump block1(v4)
+block1(v5: i64):
+ v6 = load.i64 notrap v3
+ v7 = icmp.eq v6, v4
+ brif v7, block3, block2
+block2:
+ v8 = load.ptr notrap v3
+ v9 = load.i64 v8
+ v10 = iadd v5, v9
+ v11 = ptradd v8, v2
+ v12 = load.i64 v11
+ store notrap v12, v3
+ {extra}
+ jump block1(v10)
+block3:
+ return v5
+}}"
+    )
+}
+
+#[test]
+fn a_word_tested_as_an_integer_and_read_as_a_pointer_is_promoted() {
+    use keel_ir_interp::{Interpreter, Outcome, Val};
+    use keel_opt::VectorTarget;
+
+    let run = |m: &keel_ir::Module| {
+        let mut interp = Interpreter::new(m);
+        let memory = interp.memory_mut();
+        let mut next = 0;
+        for value in [5u64, 7, 11] {
+            let bytes: Vec<_> = [value, next]
+                .into_iter()
+                .flat_map(u64::to_le_bytes)
+                .collect();
+            next = memory.alloc_bytes(&bytes, 8);
+        }
+        interp.call("sum", &[Val::Ptr(next)])
+    };
+    let source = link_walk("");
+    for pass in [
+        "stack-promote",
+        "stack-promote-large",
+        "stack-promote-balanced",
+        "stack-promote-size",
+    ] {
+        for target in [VectorTarget::Aarch64Neon, VectorTarget::X86Sse2] {
+            let mut m = keel_ir::parse(&source).unwrap();
+            keel_opt::run_passes_for_target(&mut m, &[pass], target).unwrap();
+            keel_ir::verify_module(&m).unwrap();
+            // The reads of the nodes stay, and the neighbor is gone as well.
+            assert_eq!(memory(&m.functions[0]), 2, "{pass} {target:?}\n{m}");
+            assert!(
+                matches!(run(&m), Outcome::Return(v) if v == [Val::I64(23)]),
+                "{m}"
+            );
+        }
+        // Without a layout, an address may be narrower than the word.
+        let m = optimize_with_pass(&source, pass);
+        assert!(memory(&m.functions[0]) > 2, "{pass}\n{m}");
+    }
+}
+
+#[test]
+fn a_pointer_word_with_another_access_to_its_bytes_stays_in_memory() {
+    for extra in [
+        "v13 = iconst.i32 0\n store notrap v13, v3",
+        "v13 = iconst.i64 4\n v14 = ptradd v3, v13\n v15 = iconst.i8 0\n store notrap v15, v14",
+        "store volatile v12, v3",
+    ] {
+        let source = link_walk(extra);
+        let mut m = keel_ir::parse(&source).unwrap();
+        let passes = ["stack-promote-large"];
+        keel_opt::run_passes_for_target(&mut m, &passes, keel_opt::VectorTarget::Aarch64Neon)
+            .unwrap();
+        keel_ir::verify_module(&m).unwrap();
+        let text = m.to_string();
+        assert!(
+            !text.contains("ptrtoint") && !text.contains("inttoptr"),
+            "{text}"
+        );
+        assert!(text.contains("load.ptr notrap v3"), "{text}");
+    }
+}
+
+#[test]
+fn a_mixed_word_takes_the_type_of_the_values_stored_in_it() {
+    // Both edges store loaded integers, and one path reads the pointer.
+    let store = |ty: &str| {
+        format!(
+            "func @f(ptr, ptr, i64) -> i64 {{
+ ss0 = stack_slot 8, align 8
+block0(v0: ptr, v1: ptr, v2: i64):
+ v3 = stack_addr ss0
+ brif v2, block1, block2
+block1:
+ v4 = load.{ty} v0
+ store notrap v4, v3
+ jump block3
+block2:
+ v5 = load.{ty} v1
+ store notrap v5, v3
+ jump block3
+block3:
+ v6 = load.i64 notrap v3
+ v7 = iconst.i64 -1
+ v8 = icmp.ult v2, v7
+ brif v8, block4, block5
+block4:
+ v9 = load.ptr notrap v3
+ v10 = load.i64 v9
+ v11 = iadd v10, v6
+ return v11
+block5:
+ return v6
+}}"
+        )
+    };
+    for (ty, conversion) in [("i64", "inttoptr.ptr"), ("ptr", "ptrtoint.i64")] {
+        let mut m = keel_ir::parse(&store(ty)).unwrap();
+        let passes = ["stack-promote-large"];
+        keel_opt::run_passes_for_target(&mut m, &passes, keel_opt::VectorTarget::Aarch64Neon)
+            .unwrap();
+        keel_ir::verify_module(&m).unwrap();
+        let text = m.to_string();
+        // The two loads of the stored values and the one through the pointer.
+        assert_eq!(memory(&m.functions[0]), 3, "{text}");
+        assert_eq!(text.matches(conversion).count(), 1, "{text}");
+        assert_eq!(
+            text.matches("ptrtoint").count() + text.matches("inttoptr").count(),
+            1
+        );
+        // It stands where the other type is read, not at the stores.
+        let (_, after) = text.split_once("block3(").unwrap();
+        assert!(after.contains(conversion), "{text}");
+    }
+}

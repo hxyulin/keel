@@ -11,36 +11,39 @@
 //! field of its slot, so a load after a start needs a store after that
 //! start. An end changes nothing: a load after it is undefined. Once no
 //! access to a slot is left, `dce` removes its markers.
+use crate::DataLayout;
 use crate::ir_match::{int_const, word_or_pointer};
 use crate::stack_address::{self, access_end, max_width};
 use keel_ir::fxhash::{FxHashMap, FxHashSet};
-use keel_ir::{EntityRef, Function, InsertPoint, Inst, InstData, StackSlot, Type, Value};
+use keel_ir::{
+    ConvertOp, EntityRef, Function, InsertPoint, Inst, InstData, StackSlot, Type, Value,
+};
 
 type Field = (StackSlot, usize, Type);
 
 const BLOCK_LIMIT: usize = 256;
 const INST_LIMIT: usize = 8192;
 
-pub fn run(f: &mut Function) -> bool {
-    let changed = promote_private(f, false, false, None);
+pub fn run(f: &mut Function, layout: Option<DataLayout>) -> bool {
+    let changed = promote_private(f, layout, false, false, None);
     crate::stack_cache::promote(f) || changed
 }
 
 /// Prune dead incoming values before admitting larger release functions.
-pub fn run_large(f: &mut Function) -> bool {
-    let changed = promote_private(f, true, false, None);
+pub fn run_large(f: &mut Function, layout: Option<DataLayout>) -> bool {
+    let changed = promote_private(f, layout, true, false, None);
     crate::stack_cache::promote(f) || changed
 }
 
-pub(crate) fn run_aarch64_size(f: &mut Function) -> bool {
+pub(crate) fn run_aarch64_size(f: &mut Function, layout: Option<DataLayout>) -> bool {
     // A fixed stack home can be smaller than keeping a value live through
     // many calls, where promotion can add spills or callee-save traffic.
-    let changed = promote_private(f, true, false, Some(4));
+    let changed = promote_private(f, layout, true, false, Some(4));
     crate::stack_cache::promote(f) || changed
 }
 
-pub(crate) fn run_with_empty_barriers(f: &mut Function) -> bool {
-    let changed = promote_private(f, true, true, None);
+pub(crate) fn run_with_empty_barriers(f: &mut Function, layout: Option<DataLayout>) -> bool {
+    let changed = promote_private(f, layout, true, true, None);
     crate::stack_cache::promote(f) || changed
 }
 
@@ -140,6 +143,7 @@ pub fn promote_debug_pairs(
 
 fn promote_private(
     f: &mut Function,
+    layout: Option<DataLayout>,
     large: bool,
     allow_empty_barriers: bool,
     call_crossing_limit: Option<usize>,
@@ -230,8 +234,10 @@ fn promote_private(
             by_slot.entry(field.0).or_default().push((i, Some(field)));
         }
     }
+    let mut changed = layout == Some(DataLayout::NATIVE64)
+        && unify_pointer_words(f, &escaped, &mut accesses, &mut by_slot, &mut fields);
     if fields.is_empty() || !large && fields.len() > 64 {
-        return false;
+        return changed;
     }
     // A repeated byte has the same representation at every offset on either
     // endianness. Do not reinterpret arbitrary integer bits or pointer values.
@@ -267,7 +273,7 @@ fn promote_private(
         })
         .collect();
     if eligible.is_empty() {
-        return false;
+        return changed;
     }
     let analysis = crate::analysis::get(f);
     let (cfg, rpo) = (&analysis.cfg, analysis.dom.rpo());
@@ -275,7 +281,7 @@ fn promote_private(
     // Avoid fabricating edge values for unreachable predecessors. Cleanup can
     // remove those blocks before this pass. Entry backedges need an entry phi.
     if rpo.len() != blocks.len() || !cfg.preds(entry).is_empty() {
-        return false;
+        return changed;
     }
     if large && (blocks.len() > BLOCK_LIMIT || insts.len() > INST_LIMIT || fields.len() > 64) {
         let mut traffic = FxHashMap::<Field, usize>::default();
@@ -301,7 +307,6 @@ fn promote_private(
             .collect();
         (limit, blocks)
     });
-    let mut changed = false;
     let mut retained_initializers = FxHashSet::default();
     // The blocks that the walk for one shared landing pad has reached.
     let (mut seen, mut stamp) = (Vec::new(), 0u32);
@@ -596,6 +601,98 @@ fn promote_private(
         }
     }
     changed
+}
+
+/// Gives a private word that is read or written both as `ptr` and as `i64` one
+/// type. An enum whose empty case is a null pointer is tested as an integer and
+/// read as a pointer. Memory holds untyped bytes, so `ptrtoint` and `inttoptr`
+/// describe exactly what the other accesses do.
+///
+/// The word is an integer if no pointer is stored in it. A conversion in front
+/// of a store keeps two forms of a value alive that is used elsewhere too, while
+/// one behind a load sits beside the use.
+fn unify_pointer_words(
+    f: &mut Function,
+    escaped: &FxHashSet<StackSlot>,
+    accesses: &mut FxHashMap<Inst, Field>,
+    by_slot: &mut FxHashMap<StackSlot, Vec<(Inst, Option<Field>)>>,
+    fields: &mut Vec<Field>,
+) -> bool {
+    let words: FxHashSet<_> = fields
+        .iter()
+        .filter(|&&(slot, _, ty)| ty == Type::I64 && !escaped.contains(&slot))
+        .map(|&(slot, offset, _)| (slot, offset))
+        .collect();
+    let mixed: Vec<Field> = fields
+        .iter()
+        .filter(|&&(slot, offset, ty)| ty == Type::Ptr && words.contains(&(slot, offset)))
+        .filter_map(|&(slot, offset, _)| {
+            let (mut pointers, mut integers) = (false, false);
+            for &(inst, access) in &by_slot[&slot] {
+                let Some((_, o, ty)) = access else { continue };
+                if o >= offset + 8 || o + max_width(ty) <= offset {
+                    continue;
+                }
+                // Another access that overlaps the word keeps it in memory.
+                if o != offset || !matches!(ty, Type::I64 | Type::Ptr) {
+                    return None;
+                }
+                if let InstData::Store { value, .. } = *f.inst_data(inst) {
+                    pointers |= ty == Type::Ptr;
+                    integers |= ty == Type::I64 && int_const(f, value).is_none();
+                }
+            }
+            let ty = if integers && !pointers {
+                Type::I64
+            } else {
+                Type::Ptr
+            };
+            Some((slot, offset, ty))
+        })
+        .collect();
+    for &field in &mixed {
+        let (slot, offset, ty) = field;
+        let (other, convert, restore) = match ty {
+            Type::Ptr => (Type::I64, ConvertOp::IntToPtr, ConvertOp::PtrToInt),
+            _ => (Type::Ptr, ConvertOp::PtrToInt, ConvertOp::IntToPtr),
+        };
+        for (inst, access) in by_slot.get_mut(&slot).expect("a slot with accesses") {
+            if *access != Some((slot, offset, other)) {
+                continue;
+            }
+            let i = *inst;
+            let at = InsertPoint::Before(i);
+            let loc = f.inst_loc(i);
+            match *f.inst_data(i) {
+                InstData::Load { flags, addr, .. } => {
+                    let load = f.insert_inst(at, InstData::Load { ty, flags, addr });
+                    f.set_inst_loc(load, loc);
+                    let arg = f.first_result(load);
+                    let value = f.ins(at).loc(loc).convert(restore, other, arg);
+                    f.replace_all_uses(f.first_result(i), value);
+                    f.remove_inst(i);
+                    accesses.remove(&i);
+                    *inst = load;
+                }
+                InstData::Store { value, .. } => {
+                    let converted = f.ins(at).loc(loc).convert(convert, ty, value);
+                    let InstData::Store { value, .. } = f.inst_data_mut(i) else {
+                        unreachable!()
+                    };
+                    *value = converted;
+                }
+                _ => unreachable!("a field access is a load or a store"),
+            }
+            accesses.insert(*inst, field);
+            *access = Some(field);
+        }
+    }
+    let types: FxHashMap<_, _> = mixed
+        .iter()
+        .map(|&(slot, offset, ty)| ((slot, offset), ty))
+        .collect();
+    fields.retain(|&(slot, offset, ty)| types.get(&(slot, offset)).is_none_or(|&kept| kept == ty));
+    !mixed.is_empty()
 }
 
 fn repeated_byte(byte: u8, ty: Type) -> i64 {

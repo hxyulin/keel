@@ -965,9 +965,10 @@ marked `notrap` or `trap_ub`.
 
 With `DataLayout::NATIVE64`, which the native x86-64 and AArch64 contexts
 carry, `stack-forward` also forwards an exact eight-byte `i64` store into a
-pointer load using `inttoptr`. This preserves all address bits, including null,
+pointer load using `inttoptr`, and an exact pointer store into an `i64` load using
+`ptrtoint`. This preserves all address bits, including null,
 and neither moves nor widens a memory access. Partial stores, overlapping
-writers and over-aligned pointer loads do not qualify. Contexts without a
+writers and over-aligned loads do not qualify. Contexts without a
 layout, including the portable and Wasm pipelines, do not apply this
 reinterpretation.
 
@@ -1146,7 +1147,11 @@ An access of another type keeps only the bytes it covers in memory.
 The stores of a field that nothing reads are removed.
 Accesses to overlapping ranges must agree in offset and type, except that a
 covering integer store of a repeated constant byte may initialize a smaller
-field. Calls, intrinsics, volatile or atomic accesses, address comparisons and
+field. With `DataLayout::NATIVE64`, the accesses of a word may also mix `i64` and
+`ptr`, as when a program tests an option of a reference as an integer. The pass
+gives them one type first, with `ptrtoint` and `inttoptr` at the others: `i64` if
+the stores write integers that are not constant and no pointer, and `ptr`
+otherwise. Calls, intrinsics, volatile or atomic accesses, address comparisons and
 returned or stored addresses make the slot escape. Inline assembly, frame
 observers, stack save and restore and returns-twice calls exclude the
 function. A lifetime marker is not an escape.
