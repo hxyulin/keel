@@ -352,6 +352,14 @@ fn promote_private(
             }
         }
         if !has_load {
+            // Load reuse can take the last read of a field away. No other
+            // field reads these bytes: it would overlap this one.
+            for &(i, other) in &by_slot[&field.0] {
+                if other == Some(field) && !f.is_removed(i) {
+                    f.remove_inst(i);
+                    changed = true;
+                }
+            }
             continue;
         }
         if large || !invokes.is_empty() {

@@ -253,6 +253,37 @@ block3:
     assert_eq!(memory(&m.functions[0]), 0);
 }
 #[test]
+fn stores_to_a_field_that_nothing_reads_go() {
+    let src = "func @unread(i64, i64) -> i64 {
+ ss0 = stack_slot 16, align 8
+block0(v0: i64, v1: i64):
+ v2 = stack_addr ss0
+ v3 = iconst.i64 8
+ v4 = ptradd v2, v3
+ jump block1(v0)
+block1(v5: i64):
+ store v5, v2
+ store v5, v4
+ v6 = isub v5, v1
+ brif v6, block1(v6), block2
+block2:
+ return v5
+}";
+    // A byte of the second field is read in another type.
+    let read = src.replace(
+        " return v5",
+        " v7 = load.i8 v4\n v8 = uext.i64 v7\n return v8",
+    );
+    for pass in ["stack-promote", "stack-promote-large"] {
+        let m = optimize_with_pass(src, pass);
+        assert_eq!(memory(&m.functions[0]), 0, "{m}");
+        assert_eq!(support::execute(&m.functions[0], &[42, 14]), 14);
+        let m = optimize_with_pass(&read, pass);
+        assert_eq!(memory(&m.functions[0]), 2, "{m}");
+        assert_eq!(support::execute(&m.functions[0], &[42, 14]), 14);
+    }
+}
+#[test]
 fn rejects_partial_initialization_overlap_escape_volatile_atomic_and_nonlocal_calls() {
     let original = fixture(Type::I64);
     for src in [

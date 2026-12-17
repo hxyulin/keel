@@ -1133,6 +1133,7 @@ Tests: `cargo test -p keel-opt --test bounded_stack_dse`.
 `stack-promote` promotes i8 to i64, f32, f64 and pointer fields reached only
 through fixed stack addresses with constant, nonnegative, in-bounds offsets.
 An access of another type keeps only the bytes it covers in memory.
+The stores of a field that nothing reads are removed.
 Accesses to overlapping ranges must agree in offset and type, except that a
 covering integer store of a repeated constant byte may initialize a smaller
 field. Calls, intrinsics, volatile or atomic accesses, address comparisons and
