@@ -343,6 +343,59 @@ fn unwind_edge_copies_carry_the_line_of_their_invoke() {
     }
 }
 
+/// Every call site names the first action of its own landing pad, whatever the
+/// order of the calls and the pads.
+#[test]
+fn call_sites_name_the_actions_of_their_landing_pads() {
+    let clauses = [
+        "catch null",
+        "cleanup",
+        "catch @_ZTIi, cleanup",
+        "cleanup",
+        "catch @_ZTIi, catch null",
+    ];
+    // Two bytes per clause, and none for a pad that only cleans up.
+    let actions = [1, 0, 3, 0, 7];
+    // The pads that the calls unwind to, in code order.
+    let calls = [2, 0, 1, 4, 3, 2, 4];
+    let mut source = "decl @__gxx_personality_v0()\ndecl data @_ZTIi\ndecl @may()\n\
+        func @pads() -> i32 personality @__gxx_personality_v0 {\n"
+        .to_owned();
+    for (i, pad) in calls.iter().enumerate() {
+        source += &format!(
+            "block{i}:\n invoke @may(), block{}, block{}\n",
+            i + 1,
+            20 + pad
+        );
+    }
+    source += &format!("block{}:\n v0 = iconst.i32 0\n return v0\n", calls.len());
+    for (i, clauses) in clauses.iter().enumerate() {
+        let [exception, selector] = [10 * i + 1, 10 * i + 2];
+        source += &format!(
+            "block{}:\n v{exception}, v{selector} = landingpad {clauses}\n return v{selector}\n",
+            20 + i
+        );
+    }
+    source += "}\n";
+    let module = keel_ir::parse(&source).unwrap();
+    keel_ir::verify_module(&module).unwrap();
+    let pipeline = CodegenPipeline {
+        selector: &SelectionTier::Full,
+        allocator: &AllocationTier::Full,
+    };
+    let text = keel_codegen::Request::new(Target::Aarch64AppleDarwin, pipeline)
+        .text(&module)
+        .unwrap();
+    let table = text.split_once("_cst_begin:").unwrap().1;
+    let table = table.split_once("_cst_end:").unwrap().0;
+    // Only an action is a plain number.
+    let found: Vec<u32> = table
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix(".uleb128")?.trim().parse().ok())
+        .collect();
+    assert_eq!(found, calls.map(|pad| actions[pad]), "{text}");
+}
+
 /// Darwin frames hold callee-saved registers in the pairs and the order that
 /// compact unwind encodes: an odd register brings its partner, and the
 /// lower-numbered one sits at the higher address.

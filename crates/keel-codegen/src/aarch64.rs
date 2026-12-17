@@ -5464,7 +5464,7 @@ struct ExceptionTable {
     /// The action table, as single-byte filter and next fields.
     actions: Vec<i8>,
     /// Each landing pad's first action, 1-based (0: cleanup only).
-    pad_actions: Vec<(Block, u32)>,
+    pad_actions: HashMap<Block, u32>,
     /// Each invoke's call: its label prefix, the label the unwinder enters
     /// and its landing pad's block, in code order. The label is the pad's
     /// own unless the unwind edge copies arguments first.
@@ -5480,7 +5480,7 @@ impl ExceptionTable {
             types: Vec::new(),
             type_names: Vec::new(),
             actions: Vec::new(),
-            pad_actions: Vec::new(),
+            pad_actions: HashMap::default(),
             sites: Vec::new(),
             stubs: Vec::new(),
         };
@@ -5489,12 +5489,11 @@ impl ExceptionTable {
                 continue;
             };
             if clauses == &[Clause::Cleanup] {
-                table.pad_actions.push((block, 0));
+                table.pad_actions.insert(block, 0);
                 continue;
             }
-            table
-                .pad_actions
-                .push((block, table.actions.len() as u32 + 1));
+            let first = table.actions.len() as u32 + 1;
+            table.pad_actions.insert(block, first);
             for (i, clause) in clauses.iter().enumerate() {
                 let filter = match *clause {
                     Clause::Catch(typeinfo) => {
@@ -5574,11 +5573,7 @@ impl ExceptionTable {
         for (site, pad, block) in &self.sites {
             let (from, to) = (format!("{site}_begin"), format!("{site}_end"));
             entry(out, &covered, &from, None);
-            let action = self
-                .pad_actions
-                .iter()
-                .find(|(b, _)| b == block)
-                .map_or(0, |&(_, a)| a);
+            let action = self.pad_actions.get(block).copied().unwrap_or(0);
             entry(out, &from, &to, Some((pad, action)));
             covered = to;
         }
