@@ -1509,7 +1509,9 @@ impl<'a> FunctionCompiler<'a> {
                 reusable_arguments && !linux,
                 &mut alloc,
             );
-            early_edges = early_copies::plan(&input, &alloc, &reserved);
+            if size_preset || request.emission.place_blocks {
+                early_edges = early_copies::plan(&input, &alloc, &reserved);
+            }
         }
         // The folds come first: a value folded into every use has a register
         // that no instruction names, and the frame does not save it. That

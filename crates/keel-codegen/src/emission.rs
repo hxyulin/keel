@@ -109,7 +109,8 @@ pub struct EmissionOptions {
     /// Order blocks by estimated frequencies in functions without a profile,
     /// so that likely paths fall through and traps, landing pads and calls of
     /// cold functions come last. Library callers opt in. Functions compiled
-    /// for size keep the allocator's order.
+    /// for size keep the allocator's order. On AArch64 the copies of an edge
+    /// can then run before its branch, which the size goal does without it.
     pub place_blocks: bool,
     /// Report static frames larger than this limit in module order.
     pub stack_frame_warning: Option<StackFrameWarning>,

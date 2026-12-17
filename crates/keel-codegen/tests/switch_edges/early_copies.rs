@@ -158,6 +158,7 @@ fn emitted() -> (String, Vec<u8>) {
     };
     let mut emission = EmissionOptions::default();
     emission.pressure_schedule = true;
+    emission.place_blocks = true;
     let request = Request::new(Target::Aarch64AppleDarwin, pipeline).emission(emission);
     let text = request.text(&module).unwrap();
     let object =
