@@ -106,6 +106,11 @@ pub struct EmissionOptions {
     /// retain their original order. Does not change memory operation order.
     /// On AArch64 the size goal sinks steps and places loop constants without it.
     pub pressure_schedule: bool,
+    /// Order blocks by estimated frequencies in functions without a profile,
+    /// so that likely paths fall through and traps, landing pads and calls of
+    /// cold functions come last. Library callers opt in. Functions compiled
+    /// for size keep the allocator's order.
+    pub place_blocks: bool,
     /// Report static frames larger than this limit in module order.
     pub stack_frame_warning: Option<StackFrameWarning>,
     /// Let a JIT replace any global function by changing one word. Calls and

@@ -1149,6 +1149,24 @@ allocator retains its original block numbering and chosen register homes.
 The [toolchain guide](../toolchain.md#profile-guided-layout) describes
 generation, merge and use.
 
+## Block layout without a profile
+
+`EmissionOptions::place_blocks` orders the blocks of functions without counts by
+estimated frequencies (`block_layout/estimate.rs`). The driver's option is
+`--place-blocks`; library callers opt in. Functions compiled for size and
+`optnone` functions keep the allocator's order, which is reverse postorder.
+
+An edge that leaves its branch's innermost loop gets 4 parts in 128. An edge to a
+block that only leads to a trap, a landing pad or a call of a `noreturn` or
+`cold` function gets one in about 127,000. Other edges share the rest evenly. A loop multiplies the
+frequency of its header by the expected number of repeats, at most 256.
+
+The emitter then joins blocks into fallthrough chains, starting with the most
+frequent edge, as it does with counts. A jump counts 5% more than a conditional
+edge of the same frequency, because falling through removes the jump. Chains
+keep the order of their first blocks, except that chains running less than once
+in 50 calls of the function come last.
+
 ## Adding an operation
 
 First decide between an instruction and an intrinsic (see

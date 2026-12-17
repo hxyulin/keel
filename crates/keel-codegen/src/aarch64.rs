@@ -476,6 +476,7 @@ pub(crate) fn compile_output<'module>(
             values = compiler.source_locs.plan_values(
                 &func,
                 &compiler.alloc,
+                &compiler.order,
                 &compiler.selection,
                 |r| r,
                 64,
@@ -1143,6 +1144,8 @@ struct FunctionCompiler<'a> {
     next_block: Option<Block>,
     /// One more than the position of each emitted block, or zero.
     emitted: Vec<u32>,
+    /// The order in which the blocks are emitted.
+    order: Vec<Block>,
     out: Output,
     uses_trap: bool,
     /// Exception handling, for a function with a personality.
@@ -1589,6 +1592,13 @@ impl<'a> FunctionCompiler<'a> {
             independent_dispatch_tails,
             func,
             symbols,
+            order: crate::block_layout::order(
+                func,
+                &alloc.order,
+                request.emission.place_blocks
+                    && goal == crate::CodegenGoal::Speed
+                    && !func.attrs.optnone,
+            ),
             alloc,
             current_inst: None,
             allocation_index: None,
@@ -1914,7 +1924,7 @@ impl<'a> FunctionCompiler<'a> {
             // Time the whole traversal rather than taking a clock sample per instruction.
             backend_scope!(LoweringBody);
             // Only reachable blocks, in the order the allocator numbered them.
-            let order = crate::profile_layout::layout(func, self.alloc.order.clone());
+            let order = std::mem::take(&mut self.order);
             self.emitted = vec![0; func.num_blocks()];
             for (i, &block) in order.iter().enumerate() {
                 self.next_block = order.get(i + 1).copied();

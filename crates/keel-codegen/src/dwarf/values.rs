@@ -3,7 +3,7 @@
 use super::*;
 use crate::regalloc::{Allocation, Loc};
 use crate::select::Selection;
-use keel_ir::{DebugBinding, ValueDef};
+use keel_ir::{Block, DebugBinding, ValueDef};
 
 #[derive(Default)]
 pub(crate) struct Locations {
@@ -22,10 +22,12 @@ impl SourceLocations {
     /// block from its definition (or entry) up to the use. Stop *before*
     /// the last consuming sequence: it may overwrite its input before
     /// its final machine instruction. Never bridge a gap between blocks.
+    #[expect(clippy::too_many_arguments, reason = "shared by both emitters")]
     pub(crate) fn plan_values(
         &mut self,
         func: &Function,
         alloc: &Allocation,
+        order: &[Block],
         selection: &Selection,
         register: impl Fn(u8) -> u8,
         float_base: u8,
@@ -91,8 +93,7 @@ impl SourceLocations {
         }
         let mut seen = FxHashSet::default();
         let mut transfers = FxHashMap::<Loc, Vec<usize>>::default();
-        let order = crate::profile_layout::layout(func, alloc.order.clone());
-        for &block in &order {
+        for &block in order {
             seen.clear();
             let insts = func.block_insts(block);
             // A call can save a register in its own temporary spill slot,
@@ -332,7 +333,15 @@ block0(v0:i32, v1:i32):
         call.after.push((Loc::Reg(9), Loc::Stack(1)));
         let mut source = SourceLocations::default();
         let locations = source
-            .plan_values(f, &alloc, &Selection::default(), |r| r, 64, |_| Some(-8))
+            .plan_values(
+                f,
+                &alloc,
+                &alloc.order,
+                &Selection::default(),
+                |r| r,
+                64,
+                |_| Some(-8),
+            )
             .unwrap();
         assert_eq!(locations.by_variable, [Some(0), Some(1), Some(0), Some(2)]);
         assert_eq!(locations.lists[0].expression, [0x59]);

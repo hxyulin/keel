@@ -1,9 +1,12 @@
-//! Switch defaults, table encodings and out-of-line case argument copies.
+//! Switch defaults, table encodings, out-of-line case argument copies and the
+//! order of blocks.
 use keel_codegen::{
     CodegenPipeline, SelectionTier,
     regalloc::{AllocationTier, CallSiteAllocator, RegisterAllocator},
 };
 
+#[path = "switch_edges/block_order.rs"]
+mod block_order;
 #[path = "common/native_oracle.rs"]
 mod native_oracle;
 

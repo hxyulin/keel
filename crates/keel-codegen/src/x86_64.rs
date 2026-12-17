@@ -543,6 +543,7 @@ pub(crate) fn compile_output<'module>(
             values = compiler.source_locs.plan_values(
                 &func,
                 &compiler.alloc,
+                &compiler.order,
                 &compiler.selection,
                 dwarf_register,
                 17,
@@ -1165,6 +1166,8 @@ struct FunctionCompiler<'a> {
     next_block: Option<Block>,
     /// One more than the position of each emitted block, or zero.
     emitted: Vec<u32>,
+    /// The order in which the blocks are emitted.
+    order: Vec<Block>,
     out: Output,
     uses_trap: bool,
     /// Float-to-integer casts whose saturation follows the function's blocks.
@@ -1710,6 +1713,11 @@ impl<'a> FunctionCompiler<'a> {
             shared_library: false,
             func,
             symbols,
+            order: crate::block_layout::order(
+                func,
+                &alloc.order,
+                emission.place_blocks && goal == crate::CodegenGoal::Speed && !func.attrs.optnone,
+            ),
             alloc,
             current_inst: None,
             audited_scratch: false,
@@ -1963,7 +1971,7 @@ impl<'a> FunctionCompiler<'a> {
             self.entry();
 
             // Only reachable blocks, in the order the allocator numbered them.
-            let order = crate::profile_layout::layout(func, std::mem::take(&mut self.alloc.order));
+            let order = std::mem::take(&mut self.order);
             let aligned_loops =
                 if self.goal == crate::CodegenGoal::Size || func.attrs.x86_no_loop_alignment {
                     Default::default()

@@ -94,6 +94,7 @@ const USAGE: &str = "usage:
   -O2 balances optimization effort; -O3 uses the full pipeline; -O retains -O3 behavior.
   -Os favors size: less optional inlining/expansion and smaller native layout/epilogues.
   --schedule-pressure / --no-schedule-pressure override integer pressure scheduling (-O2/-O3 default).
+  --place-blocks orders blocks by estimated frequencies where no profile gives counts.
   --isel / --isel-tier and --regalloc override preset stages in either order.
   --isel-tier baseline|covers|trees|full: baseline runs no optional pass or cover; -O0 uses covers.
   --isel none|all|<term,..>: terms trees, folds, hints, covers or a cover name; -term turns one off (all,-x86-mask-test).
@@ -203,6 +204,7 @@ struct Options {
     call_sites: bool,
     selection: keel_codegen::SelectionOptions,
     pressure_schedule: Option<bool>,
+    place_blocks: bool,
     #[cfg(feature = "experimental-regalloc")]
     remat: u8,
     tuning: keel_codegen::tuning::TuningCpu,
@@ -356,6 +358,7 @@ impl Options {
                     batch_objects::diagnostic(format_args!("warning: {function}: stack frame of {bytes} bytes exceeds {limit} bytes [-Wframe-larger-than]"));
                 },
             });
+        emission.place_blocks = self.place_blocks;
         emission.pressure_schedule = self.pressure_schedule.unwrap_or(matches!(
             self.optimization_level,
             Some(optimization::Level::O2 | optimization::Level::O3)
@@ -1113,6 +1116,7 @@ fn parse_options_with(
             }
             "--schedule-pressure" if codegen => opts.pressure_schedule = Some(true),
             "--no-schedule-pressure" if codegen => opts.pressure_schedule = Some(false),
+            "--place-blocks" if codegen => opts.place_blocks = true,
             "--regalloc" if codegen => {
                 explicit_allocation = true;
                 opts.allocation = match args.next().map(String::as_str) {

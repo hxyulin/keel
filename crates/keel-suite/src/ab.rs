@@ -67,6 +67,9 @@ pub struct Options {
     /// Enable the candidate's bounded pressure scheduler.
     #[arg(long)]
     candidate_pressure_schedule: bool,
+    /// Order the candidate's blocks by estimated frequencies.
+    #[arg(long)]
+    candidate_place_blocks: bool,
     /// Build the candidate as one program: merge the units' IR, make every
     /// symbol but `main` local, and optimize it at once.
     #[arg(long)]
@@ -115,6 +118,9 @@ impl Options {
         }
         if self.candidate_pressure_schedule {
             flags.push("--schedule-pressure".into());
+        }
+        if self.candidate_place_blocks {
+            flags.push("--place-blocks".into());
         }
         if self.candidate_lto {
             flags.push(build::LTO.into());
@@ -1239,6 +1245,7 @@ mod tests {
             "--candidate-regalloc",
             "ion",
             "--candidate-pressure-schedule",
+            "--candidate-place-blocks",
             "--candidate-isel",
             "all",
         ])
@@ -1248,7 +1255,14 @@ mod tests {
         };
         assert_eq!(
             options.candidate_flags(),
-            ["--isel", "all", "--regalloc", "ion", "--schedule-pressure"]
+            [
+                "--isel",
+                "all",
+                "--regalloc",
+                "ion",
+                "--schedule-pressure",
+                "--place-blocks"
+            ]
         );
         let a = Keel {
             label: "a".into(),
@@ -1272,7 +1286,9 @@ mod tests {
             &verdict,
         );
         assert!(
-            text.contains("AB-Candidate: b --isel all --regalloc ion --schedule-pressure"),
+            text.contains(
+                "AB-Candidate: b --isel all --regalloc ion --schedule-pressure --place-blocks"
+            ),
             "{text}"
         );
     }

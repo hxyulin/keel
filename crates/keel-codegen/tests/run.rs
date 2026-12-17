@@ -508,8 +508,8 @@ fn optimized_regressions_spills() {
     }
 }
 
-#[test]
-fn programs() {
+/// Every program that `programs` runs, in name order.
+fn program_paths() -> Vec<PathBuf> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/programs");
     let mut paths: Vec<_> = std::fs::read_dir(&dir)
         .unwrap()
@@ -523,9 +523,45 @@ fn programs() {
         .collect();
     paths.sort();
     assert!(!paths.is_empty());
+    paths
+}
 
+/// Programs keep their results when blocks move to where estimated
+/// frequencies put them, with the options that optimizing producers use.
+#[test]
+fn programs_with_placed_blocks() {
+    use keel_codegen::regalloc::CallSiteAllocator;
+    let mut emission = keel_codegen::EmissionOptions::default();
+    emission.place_blocks = true;
+    emission.pressure_schedule = true;
     let mut failures = Vec::new();
-    for path in &paths {
+    for path in program_paths() {
+        let program = PreparedProgram::load(&path);
+        for base in [AllocationTier::Bounded, AllocationTier::Full] {
+            for optimize in [false, true] {
+                let suffix = format!("-placed-{base:?}-{optimize}");
+                if let Err(error) = run_program_with(
+                    &program,
+                    &REGISTERS,
+                    optimize,
+                    &suffix,
+                    keel_codegen::SelectionOptions::ALL,
+                    &CallSiteAllocator { base },
+                    emission,
+                ) {
+                    let name = path.file_name().unwrap().to_string_lossy();
+                    failures.push(format!("{name} (config{suffix}): {error}"));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+#[test]
+fn programs() {
+    let mut failures = Vec::new();
+    for path in &program_paths() {
         let program = PreparedProgram::load(path);
         for (pools, optimize, suffix, selection, allocation) in CONFIGS {
             // The focused regression executes this exact configuration already.
