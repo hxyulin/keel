@@ -27,12 +27,11 @@ Lk_isort_block2:
 	; v10 = iconst.i64 0
 	; v11 = icmp.ne v3, v10
 	; brif v11, block7(v3), block6(v3)
-	cbz	x11, Lk_isort_inst12_else
-	mov	x13, x11
-	b	Lk_isort_block7
-Lk_isort_inst12_else:
+	cbnz	x11, Lk_isort_inst12_else
 	mov	x13, x11
 	b	Lk_isort_block6
+Lk_isort_inst12_else:
+	mov	x13, x11
 Lk_isort_block7:
 	; v36 = iconst.i64 1
 	; v22 = isub v38, v36
@@ -132,16 +131,15 @@ Lk_matmul_block6:
 	; v56 = icmp.sge v54, v55
 	; brif v56, block11(v43, v43, v88, v11), block12(v43, v43, v88, v11)
 	cmp	w21, #2
-	b.lt	Lk_matmul_inst55_else
-	mov	x21, x20
-	mov	x20, x19
-	mov	x22, x15
-	b	Lk_matmul_block11
-Lk_matmul_inst55_else:
+	b.ge	Lk_matmul_inst55_else
 	mov	x21, x20
 	mov	x20, x19
 	mov	x22, x15
 	b	Lk_matmul_block12
+Lk_matmul_inst55_else:
+	mov	x21, x20
+	mov	x20, x19
+	mov	x22, x15
 Lk_matmul_block11:
 	; v57 = iadd v7, v96
 	add	w23, w14, w19
@@ -331,14 +329,13 @@ Lsigned_dot32_block6:
 	; v7 = icmp.sgt v2, v57
 	; brif v7, block2(v57, v47), block3(v47)
 	cmp	w11, w13
-	b.le	Lsigned_dot32_inst3_else
+	b.gt	Lsigned_dot32_inst3_else
+	mov	x13, x12
+	b	Lsigned_dot32_block3
+Lsigned_dot32_inst3_else:
 	mov	x16, x12
 	mov	x12, x13
 	mov	x13, x16
-	b	Lsigned_dot32_block2
-Lsigned_dot32_inst3_else:
-	mov	x13, x12
-	b	Lsigned_dot32_block3
 Lsigned_dot32_block2:
 	; v8 = sext.i64 v49
 	; v9 = iconst.i64 2
@@ -441,14 +438,13 @@ Lsigned_dot64_block6:
 	; v7 = icmp.sgt v2, v54
 	; brif v7, block2(v54, v44), block3(v44)
 	cmp	x11, x13
-	b.le	Lsigned_dot64_inst3_else
+	b.gt	Lsigned_dot64_inst3_else
+	mov	x13, x12
+	b	Lsigned_dot64_block3
+Lsigned_dot64_inst3_else:
 	mov	x16, x12
 	mov	x12, x13
 	mov	x13, x16
-	b	Lsigned_dot64_block2
-Lsigned_dot64_inst3_else:
-	mov	x13, x12
-	b	Lsigned_dot64_block3
 Lsigned_dot64_block2:
 	; v8 = iconst.i64 3
 	; v9 = shl v46, v8

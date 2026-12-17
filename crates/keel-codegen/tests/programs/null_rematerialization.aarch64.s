@@ -47,13 +47,13 @@ Lnull_probe_block0:
 	bl	_null_observe
 	mov	x9, x0
 	; brif v5, block1(v4, v6), block1(v6, v4)
-	cbz	w19, Lnull_probe_inst6_else
-	mov	x10, x22
-	mov	x11, x20
-	b	Lnull_probe_block1
-Lnull_probe_inst6_else:
+	cbnz	w19, Lnull_probe_inst6_else
 	mov	x10, x20
 	mov	x11, x22
+	b	Lnull_probe_block1
+Lnull_probe_inst6_else:
+	mov	x10, x22
+	mov	x11, x20
 Lnull_probe_block1:
 	; v10 = ptrtoint.i64 v8
 	; v11 = ptrtoint.i64 v9

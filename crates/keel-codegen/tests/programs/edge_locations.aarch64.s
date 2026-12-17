@@ -16,11 +16,11 @@ Ledge_locations_begin:
 	mov	x11, x2
 Ledge_locations_block0:
 	; brif v0, block1(v1), block1(v2)
-	cbz	x9, Ledge_locations_inst0_else
-	mov	x9, x10
+	cbnz	x9, Ledge_locations_inst0_else
+	mov	x9, x11
 	b	Ledge_locations_block1
 Ledge_locations_inst0_else:
-	mov	x9, x11
+	mov	x9, x10
 Ledge_locations_block1:
 	; v4 = iadd v3, v1
 	add	x9, x9, x10

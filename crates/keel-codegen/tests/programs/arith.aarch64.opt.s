@@ -471,16 +471,15 @@ Lswap_loop_block2:
 	; v19 = iconst.i64 0
 	; v20 = icmp.eq v9, v19
 	; brif v20, block3(v14, v13), block2(v14, v13, v9)
-	cbnz	x11, Lswap_loop_inst6_else
-	mov	x16, x9
-	mov	x9, x10
-	mov	x10, x16
-	b	Lswap_loop_block3
-Lswap_loop_inst6_else:
+	cbz	x11, Lswap_loop_inst6_else
 	mov	x16, x9
 	mov	x9, x10
 	mov	x10, x16
 	b	Lswap_loop_block2
+Lswap_loop_inst6_else:
+	mov	x16, x9
+	mov	x9, x10
+	mov	x10, x16
 Lswap_loop_block3:
 	; v10 = iconst.i64 10
 	movz	x11, #0xa

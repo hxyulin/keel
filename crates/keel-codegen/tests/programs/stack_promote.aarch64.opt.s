@@ -17,14 +17,13 @@ Lprivate_acc_block0:
 	; v12 = icmp.ugt v1, v5
 	; brif v12, block2(v5, v5, v5, v3), block3(v5, v5, v3)
 	cmp	x10, #0
-	b.ls	Lprivate_acc_inst14_else
+	b.hi	Lprivate_acc_inst14_else
+	mov	x9, x12
+	b	Lprivate_acc_block3
+Lprivate_acc_inst14_else:
 	mov	x13, x12
 	mov	x14, x11
 	mov	x11, x12
-	b	Lprivate_acc_block2
-Lprivate_acc_inst14_else:
-	mov	x9, x12
-	b	Lprivate_acc_block3
 Lprivate_acc_block2:
 	; v13 = iconst.i64 3
 	; v14 = shl v72, v13

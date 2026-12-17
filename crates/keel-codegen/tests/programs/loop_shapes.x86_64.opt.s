@@ -40,12 +40,11 @@
 	# v11 = icmp.ne v3, v10
 	# brif v11, block7(v3), block6(v3)
 	cmp	r8, 0
-	je	".Lk_isort_inst12_else"
-	mov	rbx, r8
-	jmp	".Lk_isort_block7"
-.Lk_isort_inst12_else:
+	jne	".Lk_isort_inst12_else"
 	mov	rbx, r8
 	jmp	".Lk_isort_block6"
+.Lk_isort_inst12_else:
+	mov	rbx, r8
 .Lk_isort_block7:
 	# v36 = iconst.i64 1
 	# v22 = isub v38, v36
@@ -163,14 +162,13 @@
 	# v56 = icmp.sge v54, v55
 	# brif v56, block11(v43, v43, v88, v11), block12(v43, v43, v88, v11)
 	cmp	ebx, 2
-	jl	".Lk_matmul_inst55_else"
-	mov	rbx, r14
-	mov	r8, qword ptr [rbp + -56]
-	jmp	".Lk_matmul_block11"
-.Lk_matmul_inst55_else:
+	jge	".Lk_matmul_inst55_else"
 	mov	rdi, r14
 	mov	r8, qword ptr [rbp + -56]
 	jmp	".Lk_matmul_block12"
+.Lk_matmul_inst55_else:
+	mov	rbx, r14
+	mov	r8, qword ptr [rbp + -56]
 .Lk_matmul_block11:
 	# v57 = iadd v7, v96
 	lea	r13d, [r12 + r14 * 1]
@@ -238,14 +236,13 @@
 	# v16 = icmp.sgt v3, v100
 	# brif v16, block8(v100, v87, v103), block9(v87)
 	cmp	r9d, r14d
-	jle	".Lk_matmul_inst16_else"
+	jg	".Lk_matmul_inst16_else"
+	mov	r8, rdi
+	jmp	".Lk_matmul_block9"
+.Lk_matmul_inst16_else:
 	mov	rbx, r8
 	mov	r8, rdi
 	mov	rdi, r14
-	jmp	".Lk_matmul_block8"
-.Lk_matmul_inst16_else:
-	mov	r8, rdi
-	jmp	".Lk_matmul_block9"
 .Lk_matmul_block8:
 	# v17 = iadd v7, v89
 	lea	r13d, [r12 + rdi * 1]
@@ -403,14 +400,13 @@
 	# v7 = icmp.sgt v2, v57
 	# brif v7, block2(v57, v47), block3(v47)
 	cmp	r8d, ebx
-	jle	".Lsigned_dot32_inst3_else"
+	jg	".Lsigned_dot32_inst3_else"
+	mov	rbx, r9
+	jmp	".Lsigned_dot32_block3"
+.Lsigned_dot32_inst3_else:
 	mov	r11, r9
 	mov	r9, rbx
 	mov	rbx, r11
-	jmp	".Lsigned_dot32_block2"
-.Lsigned_dot32_inst3_else:
-	mov	rbx, r9
-	jmp	".Lsigned_dot32_block3"
 .Lsigned_dot32_block2:
 	# v8 = sext.i64 v49
 	movsxd	r12, r9d
@@ -532,14 +528,13 @@
 	# v7 = icmp.sgt v2, v54
 	# brif v7, block2(v54, v44), block3(v44)
 	cmp	r8, rbx
-	jle	".Lsigned_dot64_inst3_else"
+	jg	".Lsigned_dot64_inst3_else"
+	mov	rbx, r9
+	jmp	".Lsigned_dot64_block3"
+.Lsigned_dot64_inst3_else:
 	mov	r11, r9
 	mov	r9, rbx
 	mov	rbx, r11
-	jmp	".Lsigned_dot64_block2"
-.Lsigned_dot64_inst3_else:
-	mov	rbx, r9
-	jmp	".Lsigned_dot64_block3"
 .Lsigned_dot64_block2:
 	# v8 = iconst.i64 3
 	# v9 = shl v46, v8

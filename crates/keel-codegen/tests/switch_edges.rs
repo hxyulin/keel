@@ -7,6 +7,8 @@ use keel_codegen::{
 
 #[path = "switch_edges/block_order.rs"]
 mod block_order;
+#[path = "switch_edges/early_copies.rs"]
+mod early_copies;
 #[path = "common/native_oracle.rs"]
 mod native_oracle;
 

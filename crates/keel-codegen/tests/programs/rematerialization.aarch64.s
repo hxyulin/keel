@@ -60,14 +60,14 @@ Lremat_probe_block0:
 	bl	_remat_sum
 	mov	x9, x0
 	; brif v0, block1(v2, v3, v7), block1(v1, v4, v7)
-	cbz	x19, Lremat_probe_inst10_else
-	mov	x10, x21
-	mov	x11, x22
+	cbnz	x19, Lremat_probe_inst10_else
+	mov	x10, x20
+	mov	x11, x23
 	mov	x12, x26
 	b	Lremat_probe_block1
 Lremat_probe_inst10_else:
-	mov	x10, x20
-	mov	x11, x23
+	mov	x10, x21
+	mov	x11, x22
 	mov	x12, x26
 Lremat_probe_block1:
 	; v13 = load.i64 v12

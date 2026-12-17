@@ -641,6 +641,15 @@ sites per function share the original table and case landing pads.
 In a small word-comparison loop, a copy-free conditional backedge branches
 directly to the header when neither successor falls through.
 
+At `-O2`, `-O3` and `-Os`, up to four register copies of an edge run before the
+branch when they let it reach the block of that edge: the back edge of a loop,
+or an edge that the other one would jump over. The other edge must not pass on a
+register that the copies write, and its block must not hold a value in one.
+The copies go in front of a compare that does not read those registers, because a
+core can fuse it with the branch. Otherwise they follow it and leave NZCV alone.
+When both edges keep their copies, the one whose block comes next is emitted
+last and falls through.
+
 An `invoke` copies the arguments of its normal edge after the call and the
 move of its results. An unwind edge with arguments gets a label after the
 function's last block, `<function>_inst<n>_unwind`, followed by its copies and

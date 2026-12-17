@@ -1,9 +1,35 @@
 //! Lowering of calls, exception handling, branches, traps and returns.
 use super::*;
-use crate::regalloc::ValuePart;
+use crate::regalloc::{OperandKind, ValuePart};
 use crate::select::MaskTestSource;
 
 impl FunctionCompiler<'_> {
+    /// The general registers that [`Self::compare`] reads for a comparison.
+    fn compared_registers(&self, compare: Inst) -> Option<u64> {
+        if let Some(&(source, _)) = self.selection.conditions.get(&compare) {
+            return self.compared_registers(source);
+        }
+        if self.selection.compare_chains.contains_key(&compare) {
+            return None;
+        }
+        let args = match (
+            self.selection.mask_tests.get(&compare),
+            self.func.inst_data(compare),
+        ) {
+            (Some(&(MaskTestSource::Register(value), _)), _) => [value; 2],
+            (None, &InstData::Icmp { args, .. } | &InstData::Fcmp { args, .. }) => args,
+            _ => return None,
+        };
+        let registers = args.map(|value| {
+            let part = ValuePart::low(self.func.resolve(value));
+            match (self.alloc).operand_loc(self.allocation_index, part, OperandKind::Use) {
+                Some(Loc::Reg(register)) => 1 << register,
+                _ => 0,
+            }
+        });
+        Some(registers[0] | registers[1])
+    }
+
     fn compare_bit_test(&mut self, compare: Inst) -> Option<BrifTest> {
         if !(self.size_optimized || self.selection.trees && !self.func.attrs.optnone)
             || self.has_inline_asm
@@ -245,6 +271,7 @@ impl FunctionCompiler<'_> {
             InstData::Brif { cond, ref dests } => {
                 // Take the same false edge, with the same landing pads and
                 // edge copies, whether testing a register or a comparison.
+                let mut early = None;
                 let test = if let Some(&(MaskTestSource::Register(value), mask)) =
                     self.selection.mask_tests.get(&inst)
                 {
@@ -279,6 +306,14 @@ impl FunctionCompiler<'_> {
                                 .compare_bit_test(compare)
                                 .or_else(|| self.compare_zero_test(compare))
                                 .unwrap_or_else(|| {
+                                    // A core can fuse a compare with the branch
+                                    // behind it, so the copies go first.
+                                    early = self
+                                        .compared_registers(compare)
+                                        .and_then(|read| self.early_edge(inst, dests, read));
+                                    if let Some(edge) = early {
+                                        self.block_args(&dests[edge], edge);
+                                    }
                                     BrifTest::Flags(invert_cond(self.compare(compare)))
                                 }),
                         },
@@ -297,7 +332,25 @@ impl FunctionCompiler<'_> {
                         }
                     }
                 };
-                self.brif_edges(inst, dests, test);
+                if early.is_none() {
+                    let read = match test {
+                        BrifTest::Flags(_) => 0,
+                        BrifTest::Zero(tested) | BrifTest::Nonzero(tested) => 1 << tested.number,
+                        BrifTest::Bit { register, .. } => 1 << register,
+                    };
+                    early = self.early_edge(inst, dests, read);
+                    if let Some(edge) = early {
+                        self.block_args(&dests[edge], edge);
+                    }
+                }
+                if let Some(edge) = early {
+                    let target = BranchTarget::Block(dests[edge].block);
+                    self.conditional_edge(test, edge == 0, target);
+                    self.block_args(&dests[1 - edge], 1 - edge);
+                    self.branch_unless_next(dests[1 - edge].block);
+                } else {
+                    self.brif_edges(inst, dests, test);
+                }
             }
             InstData::Switch {
                 arg,

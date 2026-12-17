@@ -18,11 +18,11 @@
 .Ledge_locations_block0:
 	# brif v0, block1(v1), block1(v2)
 	test	rsi, rsi
-	je	".Ledge_locations_inst0_else"
-	mov	rsi, rdi
+	jne	".Ledge_locations_inst0_else"
+	mov	rsi, r8
 	jmp	".Ledge_locations_block1"
 .Ledge_locations_inst0_else:
-	mov	rsi, r8
+	mov	rsi, rdi
 .Ledge_locations_block1:
 	# v4 = iadd v3, v1
 	add	rsi, rdi

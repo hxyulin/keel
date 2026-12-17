@@ -522,16 +522,15 @@
 	# v20 = icmp.eq v9, v19
 	# brif v20, block3(v14, v13), block2(v14, v13, v9)
 	cmp	r8, 0
-	jne	".Lswap_loop_inst6_else"
-	mov	r11, rsi
-	mov	rsi, rdi
-	mov	rdi, r11
-	jmp	".Lswap_loop_block3"
-.Lswap_loop_inst6_else:
+	je	".Lswap_loop_inst6_else"
 	mov	r11, rsi
 	mov	rsi, rdi
 	mov	rdi, r11
 	jmp	".Lswap_loop_block2"
+.Lswap_loop_inst6_else:
+	mov	r11, rsi
+	mov	rsi, rdi
+	mov	rdi, r11
 .Lswap_loop_block3:
 	# v10 = iconst.i64 10
 	# v11 = imul v16, v10

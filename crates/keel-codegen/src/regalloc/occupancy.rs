@@ -87,6 +87,13 @@ impl Occupancy {
         ranges
     }
 
+    /// The point where `block` starts, at which values live into it and its
+    /// parameters are held.
+    pub(crate) fn entry(&self, block: Block) -> (u32, u32) {
+        let (from, _) = self.bounds[block.index()];
+        (from, from)
+    }
+
     /// Whether `register` holds no value at any of `points`, other than those
     /// that `moved` accepts.
     pub(crate) fn is_free(

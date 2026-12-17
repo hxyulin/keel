@@ -134,7 +134,9 @@ fn real_edge_copies_keep_landing_pads_including_wide_spills_and_same_target() {
                 // Both edges pass different constants, including when they
                 // share a target: neither may silently take the other's copy.
                 assert!(text.contains("_else:"), "{text}");
-                assert!(text.contains("\tje\t"), "{text}");
+                // The edge whose block comes next goes last.
+                let skip = if same { "\tjne\t" } else { "\tje\t" };
+                assert!(text.contains(skip), "{text}");
                 assert!(text.contains("\tjmp\t"), "{text}");
             });
         }

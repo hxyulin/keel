@@ -529,12 +529,14 @@ macro_rules! control_edges {
                 self.conditional_edge(condition, edge == 0, BranchTarget::Block(dests[edge].block));
                 1 - edge
             } else {
+                // The edge whose block comes next goes last and falls through.
+                let last = usize::from(next != Some(dests[0].block));
                 let pad = self.local_label(self.func.inst_name(inst), "else");
-                self.conditional_edge(condition, false, BranchTarget::Label(&pad));
-                self.block_args(&dests[0], 0);
-                self.jump_edge(BranchTarget::Block(dests[0].block));
+                self.conditional_edge(condition, last == 0, BranchTarget::Label(&pad));
+                self.block_args(&dests[1 - last], 1 - last);
+                self.jump_edge(BranchTarget::Block(dests[1 - last].block));
                 self.out.label(pad);
-                1
+                last
             };
             self.block_args(&dests[fallthrough], fallthrough);
             self.branch_unless_next(dests[fallthrough].block);

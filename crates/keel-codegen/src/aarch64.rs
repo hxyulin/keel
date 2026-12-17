@@ -130,6 +130,7 @@ mod constant_plan;
 mod copy_runs;
 mod direct;
 mod dispatch_tail;
+mod early_copies;
 mod entry_shortcut;
 mod extended_add;
 pub(crate) mod indexed_address;
@@ -1066,6 +1067,8 @@ struct FunctionCompiler<'a> {
     selection: crate::select::Selection,
     /// The condition of the last fused select, for `Selection::select_flags`.
     select_condition: &'static str,
+    /// The edges that [`early_copies`] found.
+    early_edges: early_copies::Edges,
     replicate_loads: HashMap<Inst, Value>,
     /// Vector shifts by a splatted constant, with the count.
     constant_shifts: HashMap<Inst, u32>,
@@ -1192,6 +1195,23 @@ impl<'a> FunctionCompiler<'a> {
             BranchTarget::Label(label) => Name::Text(label),
         };
         self.brif_branch(&test, truth, name);
+    }
+
+    /// The edge whose copies should run before the branch, so that the branch
+    /// itself reaches its block. That is the back edge of a loop, or an edge
+    /// that the other one would otherwise have to jump over. `read` has the
+    /// general registers that are read after the copies.
+    fn early_edge(&self, inst: Inst, dests: &[BlockCall; 2], read: u64) -> Option<usize> {
+        // Copies also work in the scratch registers.
+        let scratch = 1 << S0 | 1 << S1 | 1 << S2;
+        [0, 1].into_iter().find(|&edge| {
+            let (block, other) = (dests[edge].block, dests[1 - edge].block);
+            self.early_edges.contains(&(inst, edge))
+                && self.next_block != Some(block)
+                && (self.emitted[block.index()] != 0 || self.next_block == Some(other))
+                && early_copies::written_registers(self.func, &self.alloc, inst, &dests[edge])
+                    .is_some_and(|written| (written | scratch) & read == 0)
+        })
     }
 
     fn branch_unless_next(&mut self, target: Block) {
@@ -1462,6 +1482,7 @@ impl<'a> FunctionCompiler<'a> {
                 })
             }
         };
+        let mut early_edges = early_copies::Edges::default();
         if dense
             && !func.attrs.optnone
             && !func.attrs.naked
@@ -1481,13 +1502,14 @@ impl<'a> FunctionCompiler<'a> {
             let thread_local = |symbol| {
                 (symbols.data_object(func.symbol_name(symbol))).is_some_and(|d| d.thread_local)
             };
-            loop_registers::place(
+            let reserved = loop_registers::place(
                 &input,
                 &folded_values,
                 thread_local,
                 reusable_arguments && !linux,
                 &mut alloc,
             );
+            early_edges = early_copies::plan(&input, &alloc, &reserved);
         }
         // The folds come first: a value folded into every use has a register
         // that no instruction names, and the frame does not save it. That
@@ -1604,6 +1626,7 @@ impl<'a> FunctionCompiler<'a> {
             allocation_index: None,
             folded_values,
             select_condition: "ne",
+            early_edges,
             fused_compares,
             has_inline_asm,
             asm_plans,

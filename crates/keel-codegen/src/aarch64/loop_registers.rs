@@ -64,10 +64,10 @@ pub(super) fn place(
     thread_local: impl Fn(keel_ir::Symbol) -> bool,
     argument_registers: bool,
     alloc: &mut Allocation,
-) {
+) -> Vec<u32> {
     let func = input.func;
     let Some(spans) = loop_spans(func, &alloc.order) else {
-        return;
+        return Vec::new();
     };
     let mut candidates = Vec::new();
     let mut index: HashMap<Value, usize> = HashMap::default();
@@ -106,7 +106,7 @@ pub(super) fn place(
         }
     }
     if candidates.is_empty() {
-        return;
+        return Vec::new();
     }
     let mut is_candidate = vec![false; func.num_values()];
     for candidate in &candidates {
@@ -137,7 +137,7 @@ pub(super) fn place(
         }
     });
     if candidates.iter().all(|candidate| candidate.placed) {
-        return;
+        return Vec::new();
     }
 
     let cfg = ControlFlowGraph::compute(func);
@@ -259,6 +259,7 @@ pub(super) fn place(
             }
         }
     }
+    reserved
 }
 
 /// For each position of `order`, whether a jump backwards spans it. `None`

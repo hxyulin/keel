@@ -30,14 +30,13 @@
 	# v6 = icmp.ugt v3, v5
 	# brif v6, block2(v5, v4), block3(v4)
 	cmp	rdi, 1
-	jbe	".Lrk_adjacent_inst4_else"
+	ja	".Lrk_adjacent_inst4_else"
+	mov	rsi, r8
+	jmp	".Lrk_adjacent_block3"
+.Lrk_adjacent_inst4_else:
 	mov	r11, r8
 	mov	r8, r9
 	mov	r9, r11
-	jmp	".Lrk_adjacent_block2"
-.Lrk_adjacent_inst4_else:
-	mov	rsi, r8
-	jmp	".Lrk_adjacent_block3"
 .Lrk_adjacent_block2:
 	# v9 = iconst.i64 2
 	# v10 = shl v7, v9

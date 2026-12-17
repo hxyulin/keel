@@ -51,13 +51,13 @@
 	mov	rsi, rax
 	# brif v5, block1(v4, v6), block1(v6, v4)
 	test	bl, bl
-	je	".Lnull_probe_inst6_else"
-	mov	rdi, r14
-	mov	r8, r12
-	jmp	".Lnull_probe_block1"
-.Lnull_probe_inst6_else:
+	jne	".Lnull_probe_inst6_else"
 	mov	rdi, r12
 	mov	r8, r14
+	jmp	".Lnull_probe_block1"
+.Lnull_probe_inst6_else:
+	mov	rdi, r14
+	mov	r8, r12
 .Lnull_probe_block1:
 	# v10 = ptrtoint.i64 v8
 	# v11 = ptrtoint.i64 v9

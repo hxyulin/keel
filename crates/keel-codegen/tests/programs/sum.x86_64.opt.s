@@ -30,14 +30,13 @@
 	# v21 = icmp.uge v19, v20
 	# brif v21, block5(v2, v2, v39), block6(v2, v2, v39)
 	cmp	rbx, 2
-	jb	".Lsum_inst18_else"
-	mov	rbx, r9
-	mov	r9, r8
-	jmp	".Lsum_block5"
-.Lsum_inst18_else:
+	jae	".Lsum_inst18_else"
 	mov	rbx, r9
 	mov	r9, r8
 	jmp	".Lsum_block6"
+.Lsum_inst18_else:
+	mov	rbx, r9
+	mov	r9, r8
 .Lsum_block5:
 	# v22 = iconst.i64 2
 	# v23 = shl v45, v22

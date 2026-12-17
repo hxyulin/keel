@@ -29,14 +29,13 @@
 	# v12 = icmp.ugt v1, v5
 	# brif v12, block2(v5, v5, v5, v3), block3(v5, v5, v3)
 	cmp	rdi, r8
-	jbe	".Lprivate_acc_inst14_else"
+	ja	".Lprivate_acc_inst14_else"
+	mov	rsi, r9
+	jmp	".Lprivate_acc_block3"
+.Lprivate_acc_inst14_else:
 	mov	rbx, r9
 	mov	r12, r8
 	mov	r8, r9
-	jmp	".Lprivate_acc_block2"
-.Lprivate_acc_inst14_else:
-	mov	rsi, r9
-	jmp	".Lprivate_acc_block3"
 .Lprivate_acc_block2:
 	# v13 = iconst.i64 3
 	# v14 = shl v72, v13

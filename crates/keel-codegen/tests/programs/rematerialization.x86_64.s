@@ -65,14 +65,14 @@
 	# brif v0, block1(v2, v3, v7), block1(v1, v4, v7)
 	mov	rax, qword ptr [rbp + -80]
 	test	rax, rax
-	je	".Lremat_probe_inst10_else"
-	mov	rdi, qword ptr [rbp + -64]
-	mov	r8, r14
+	jne	".Lremat_probe_inst10_else"
+	mov	rdi, qword ptr [rbp + -72]
+	mov	r8, r15
 	mov	r9, r13
 	jmp	".Lremat_probe_block1"
 .Lremat_probe_inst10_else:
-	mov	rdi, qword ptr [rbp + -72]
-	mov	r8, r15
+	mov	rdi, qword ptr [rbp + -64]
+	mov	r8, r14
 	mov	r9, r13
 .Lremat_probe_block1:
 	# v13 = load.i64 v12

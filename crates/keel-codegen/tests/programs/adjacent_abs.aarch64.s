@@ -23,14 +23,13 @@ Lrk_adjacent_block1:
 	; v6 = icmp.ugt v3, v5
 	; brif v6, block2(v5, v4), block3(v4)
 	cmp	x10, #1
-	b.ls	Lrk_adjacent_inst4_else
+	b.hi	Lrk_adjacent_inst4_else
+	mov	x9, x11
+	b	Lrk_adjacent_block3
+Lrk_adjacent_inst4_else:
 	mov	x16, x11
 	mov	x11, x12
 	mov	x12, x16
-	b	Lrk_adjacent_block2
-Lrk_adjacent_inst4_else:
-	mov	x9, x11
-	b	Lrk_adjacent_block3
 Lrk_adjacent_block2:
 	; v9 = iconst.i64 2
 	; v10 = shl v7, v9
