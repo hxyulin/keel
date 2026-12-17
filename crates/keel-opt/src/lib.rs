@@ -61,6 +61,7 @@ mod known_bits;
 mod load_reuse;
 mod loop_dot;
 mod loop_ir;
+mod loop_jam;
 mod loop_rotate;
 mod loop_strength_reduce;
 mod loop_unroll;
@@ -755,6 +756,7 @@ register_passes! {
     LOOP_UNROLL_EXACT = &loop_unroll_exact::LOOP_UNROLL_EXACT,
     STACK_INDEX_UNROLL = &loop_unroll_exact::STACK_INDEX_UNROLL,
     LOOP_UNROLL_WORDS = &loop_vectorize::LOOP_UNROLL_WORDS,
+    LOOP_JAM = &loop_jam::LOOP_JAM,
     LOOP_DOT = &loop_dot::LOOP_DOT,
     LOOP_BATCH = &loop_dot::LOOP_BATCH,
     LOOP_BATCH_SCALAR = &loop_dot::LOOP_BATCH_SCALAR,
@@ -1159,9 +1161,10 @@ const FULL_ROUND_CLEANUP: [&str; 5] =
 
 // The abs, dot-product and scalar reduction rewrites find their loops in the
 // first round; later rounds only vectorize loops that inlining exposed.
-const FULL_FIRST_LOOPS: [&str; 4] = [
+const FULL_FIRST_LOOPS: [&str; 5] = [
     "adjacent-abs",
     "fast-loop-dot",
+    "loop-jam",
     "loop-vectorize",
     "loop-reduce",
 ];

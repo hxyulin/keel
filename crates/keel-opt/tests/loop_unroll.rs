@@ -752,3 +752,5 @@ fn affine_streams_reject_nonconstant_coefficients_and_coupled_terms() {
         assert_eq!(loads(&after.functions[0]), 1, "{after}");
     }
 }
+#[path = "loop_unroll/jam.rs"]
+mod jam;

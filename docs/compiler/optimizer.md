@@ -191,6 +191,7 @@ exit. Direct calls to `Pass::run` bypass it, and a caller-built context leaves
 | `loop-dot` (opt-in) | Batch floating dot products while preserving scalar addition order; see [SIMD IR](simd-ir.md) |
 | `loop-strength-reduce` | Replace wrapping i32/i64 induction products with recurrences in two-block loops |
 | `loop-unroll` | Two-way unrolling of wrapping integer reductions |
+| `loop-jam` | Run four iterations of an outer loop in one pass over an inner loop that updates memory, on AArch64 |
 | `loop-unroll-exact` | Fully unroll tiny literal-trip loops in scalar operation order |
 | `stack-index-unroll` | Expose fixed stack offsets in short readback loops whose arrays can be eliminated |
 | `loop-rotate` | Guarded rotation that copies header tests to the latch and keeps the entry guard |
@@ -1440,6 +1441,42 @@ iteration's loads, even when the rows overlap. Volatile accesses and
 
 Balanced runs `loop-rotate-reuse` after its epilogue. A rotated loop can become
 one block, where `load-reuse` keeps a repeatedly stored field in a register.
+
+### loop-jam
+
+`loop-jam` runs in Full in front of the first `loop-vectorize`, on AArch64. It
+takes an inner counted loop that updates one array, such as the row of a matrix
+product, and the loop around it:
+
+```text
+for k in 0..m { let x = a[k]; for j in 0..n { c[j] += x * b[k][j] } }
+```
+
+A new loop in front of the original does four iterations of the outer loop
+together, so it reads and writes each `c[j]` once and not four times. Each
+element still sees the same operations in the same order, so floating-point
+results do not change.
+
+The outer loop may test, load and compute before the inner loop, on one path of
+at most twelve blocks, and compute after it. The inner loop has one store, the
+load of the same address, and at most one more stream of elements. Every access
+must be nonvolatile and `notrap` or `trap_ub`. The budgets are 64 instructions
+and four loads of the outer iteration and 16 instructions of the inner body.
+Calls, other stores, source locations and values of the inner loop that are used
+after it reject the nest.
+
+The new loop does what the four iterations do before their inner loops, and then
+the shared inner loop. Nothing is stored before all of its tests hold, and each
+failing test continues in the original loop:
+
+- Each iteration stays on the common path, so bounds checks keep their order.
+- The inner loop runs at least 16 times.
+- The inner loops of all four iterations have the same range and output.
+- The output does not overlap the elements that they read, or a load in front of
+  the second to fourth inner loop. That test comes before the load, because the
+  address of a later load can depend on the value.
+
+The original loop also runs the last iterations of the outer loop.
 
 ### loop-unroll-exact
 

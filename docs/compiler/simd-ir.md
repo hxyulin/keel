@@ -176,9 +176,11 @@ the map expression matcher also accepts scalar square root and emits packed
 or Newton refinement. Normalization and length expressions keep their original
 arithmetic order within each vector lane. Existing range and alias guards and
 the original scalar tail still apply. Strict functions keep their existing
-scalar square-root loops. On NEON, a map that computes its value from at most
-three streams, without division or unary operations, runs four vectors per
-iteration, then one at a time, then the scalar loop. Copies and fills use one. `no-unroll-loops` keeps one vector per iteration.
+scalar square-root loops. A map has at most five streams. On NEON, a map
+that computes its value without division or unary operations runs several vectors
+per iteration, then one at a time, then the scalar loop: four with at most three
+streams and 16 vector values, two with at most five streams and 24 values.
+Copies and fills use one. `no-unroll-loops` keeps one vector per iteration.
 Packed FMA contraction and refined f32 `1/sqrt(x)` lowering run later in the
 `fast-math` pass; general normalization retains hardware root and division.
 

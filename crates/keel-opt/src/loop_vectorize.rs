@@ -24,6 +24,9 @@ mod scan;
 mod word_compare;
 
 const WORD_BYTES: i64 = 8;
+/// Distinct addresses that a loop steps through. `loop-jam` makes loops with one
+/// output and four inputs.
+const MAX_STREAMS: usize = 5;
 
 fn word_advance(f: &Function, next: Value, base: Value) -> Option<Inst> {
     let inst = def(f, next)?;
@@ -928,7 +931,7 @@ fn analyze(
         .map(|(v, &base)| (base, a.c.displacements.get(v)))
         .collect::<FxHashSet<_>>()
         .len()
-        > 4
+        > MAX_STREAMS
         || a.c.vectors.len() > if a.c.divisions.is_empty() { 24 } else { 48 }
     {
         return None;
@@ -1826,12 +1829,15 @@ fn transform(f: &mut Function, mut c: Candidate, target: VectorTarget) {
     let unroll = if target == VectorTarget::Aarch64Neon
         && matches!(c.output, Output::Store(_))
         && keel_ir::FunctionPolicy::resolve(&f.attrs).is_ok_and(|p| p.unroll != Some(false))
-        && c.vectors.len() <= 16
-        && c.addresses.len() <= 3
         && only_arithmetic
         && computes
     {
-        4
+        // A body with more vectors fills a wide core with fewer copies.
+        match (c.vectors.len(), c.addresses.len()) {
+            (..=16, ..=3) => 4,
+            (..=24, ..=MAX_STREAMS) => 2,
+            _ => 1,
+        }
     } else {
         1
     };
