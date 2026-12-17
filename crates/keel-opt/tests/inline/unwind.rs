@@ -432,24 +432,98 @@ block0(v0: i64, v1: ptr):
     }
 }
 
-#[test]
-fn a_callee_with_a_landing_pad_stays_out_of_an_invoke_and_another_personality() {
-    let invoked = format!(
-        "{DECLS}{GUARDED}{}",
-        owner(
-            " v2 = invoke @h(v0, v1), block1, pad
+/// `@f` invokes `@h` with `pad` as its landing pad.
+fn invoking() -> String {
+    owner(
+        " v2 = invoke @h(v0, v1), block1, pad
 block1:
  call @release(v1)
- return v2"
-        )
-    );
-    let (m, outcomes) = inline(&invoked);
-    assert_eq!(
-        outcome(&outcomes, "h"),
-        "callee_exception_handling_at_invoke"
-    );
-    assert_eq!((invokes(&m, "h"), landing_pads(function(&m, "f"))), (1, 1));
+ return v2",
+    )
+}
 
+#[test]
+fn an_invoke_that_only_cleans_up_takes_the_landing_pads_of_its_callee() {
+    let (m, outcomes) = inline(&format!("{DECLS}{GUARDED}{}", invoking()));
+    assert_eq!(outcome(&outcomes, "h"), "inlined");
+    let f = function(&m, "f");
+    assert_eq!((invokes(&m, "h"), landing_pads(f)), (0, 2));
+    let unwinds_to = |callee: &str| {
+        let mut pads = f.layout_insts().filter_map(|(block, i)| {
+            let InstData::Invoke { func, dests, .. } = f.inst_data(i) else {
+                return None;
+            };
+            (f.callee(*func).name == callee).then_some((block, dests[1].block))
+        });
+        let found = pads.next().unwrap();
+        assert_eq!(pads.next(), None);
+        found
+    };
+    // The copied invoke keeps the copied pad. That pad resumes with an invoke
+    // of the site's pad, which the exception reached from the callee's frame.
+    let (_, inner) = unwinds_to("may");
+    let (resumes, outer) = unwinds_to("resume");
+    assert_eq!(inner, resumes);
+    assert_ne!(inner, outer);
+    // The site's pad still resumes out of `@f`.
+    assert_eq!(calls(&m, "resume"), 1);
+    let resume = f
+        .layout_insts()
+        .find(|&(_, i)| matches!(f.inst_data(i), InstData::Call { func, .. } if f.callee(*func).name == "resume"));
+    assert_eq!(resume.unwrap().0, outer);
+}
+
+#[test]
+fn a_callee_with_a_landing_pad_stays_out_of_other_invokes() {
+    // The search for a handler would not see the one of the site's pad.
+    let site = |clauses: &str| invoking().replace("landingpad cleanup", clauses);
+    // An exception that the copied pad does not take would skip the cleanup of
+    // the site's pad.
+    let callee = |clauses: &str| GUARDED.replace("landingpad cleanup", clauses);
+    let decls = format!("{DECLS}decl data @type\n");
+    for (callee, site, expected) in [
+        (
+            callee("landingpad cleanup"),
+            site("landingpad catch null"),
+            None,
+        ),
+        (
+            callee("landingpad cleanup"),
+            site("landingpad catch @type, cleanup"),
+            None,
+        ),
+        (callee("landingpad catch @type"), invoking(), None),
+        (
+            callee("landingpad catch @type, cleanup"),
+            invoking(),
+            Some("inlined"),
+        ),
+        (callee("landingpad catch null"), invoking(), Some("inlined")),
+    ] {
+        let source = format!("{decls}{callee}{site}");
+        let (m, outcomes) = inline(&source);
+        let expected = expected.unwrap_or("callee_exception_handling_at_invoke");
+        assert_eq!(outcome(&outcomes, "h"), expected, "{source}");
+        assert_eq!(
+            invokes_any(&m, "h"),
+            usize::from(expected != "inlined"),
+            "{source}"
+        );
+    }
+}
+
+/// The number of invokes of `callee` in `@f`.
+fn invokes_any(m: &Module, callee: &str) -> usize {
+    let f = function(m, "f");
+    f.layout_insts()
+        .filter(
+            |&(_, i)| matches!(f.inst_data(i), InstData::Invoke { func, .. } if f.callee(*func).name == callee),
+        )
+        .count()
+}
+
+#[test]
+fn a_callee_with_a_landing_pad_stays_out_of_another_personality() {
     let other = format!(
         "{DECLS}decl @other()\n{GUARDED}{}",
         owner(

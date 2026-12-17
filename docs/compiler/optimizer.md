@@ -660,16 +660,21 @@ continuation only, so a slot keeps its bytes on the unwind path. Required
 inlining of `alwaysinline` callees and the passes that specialize, guard or
 share regions still skip a caller with a personality.
 
-A callee with invokes, landing pads or `eh_typeid` instructions is copied at a
-`call` site only. The copy keeps its invokes and pads, so an exception that
-leaves a copied pad leaves the caller, as it left the callee. A caller without
-a personality takes the callee's. A caller with another personality keeps the
-call (`personality_mismatch`). The personality of a callee that has none of
-these instructions left is ignored and is not copied. The other reasons to
-keep such a call are:
+A callee with invokes, landing pads or `eh_typeid` instructions keeps them in the
+copy. At a `call` site, an exception that leaves a copied pad leaves the caller,
+as it left the callee. At an `invoke` site, the call that resumes unwinding from
+a copied pad is an invoke of the site's landing pad, so the exception goes on
+there. A caller without a personality takes the callee's. A caller with another
+personality keeps the call (`personality_mismatch`). The personality of a callee
+that has none of these instructions left is ignored and is not copied. The other
+reasons to keep such a call are:
 
-- `callee_exception_handling_at_invoke`: the site is an invoke. The site's
-  landing pad would have to join the clauses of every copied pad.
+- `callee_exception_handling_at_invoke`: the site is an invoke, and its landing
+  pad catches something or a pad of the callee lets some exceptions pass. The
+  search for a handler reads one landing pad for each call, so a copied pad would
+  have to join its clauses with those of the site's pad. A site's pad that only
+  cleans up has none to join, as long as every copied pad has a `cleanup` or a
+  `catch null` clause.
 - `caught_type_limit`: caller and callee together catch more than 63 types,
   the limit of one function's type table.
 - `callee_unreachable_block_with_typeid`: the callee has an `eh_typeid` and an

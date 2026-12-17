@@ -1,6 +1,6 @@
 //! Whether a callee body can be copied into another function at all.
 use super::cost::HARD_STACK;
-use keel_ir::{Function, Intrinsic, Purpose};
+use keel_ir::{Function, Inst, Intrinsic, Purpose};
 
 pub(super) fn eligibility_reason(
     f: &Function,
@@ -222,25 +222,69 @@ pub(super) fn exception_site_reason(
     None
 }
 
-/// Why an eligible `callee` cannot be copied at an invoke. There, each copied
-/// call that can unwind becomes an invoke of the site's landing pad, and the
-/// IR has no invoke through a pointer. A direct call to a `nounwind` callee
-/// stays a call. An eligible callee has no tail call.
-pub(super) fn invoke_site_reason(callee: &Function) -> Option<&'static str> {
-    use keel_ir::InstCloneClass;
-    callee
-        .layout_insts()
-        .find_map(|(_, i)| match callee.inst_data(i).clone_class() {
-            InstCloneClass::IndirectCall(_) => Some("callee_indirect_call_at_invoke"),
-            // The search for a handler reads one landing pad per call
-            // site. A copied invoke names the copied pad, so the clauses of
-            // the site's pad would have to be joined to it.
-            InstCloneClass::Invoke | InstCloneClass::Exception => {
-                Some("callee_exception_handling_at_invoke")
-            }
-            _ => None,
-        })
+/// Which invokes can take a copy of an eligible callee.
+#[derive(Clone, Copy)]
+pub(super) enum InvokeSite {
+    Any,
+    /// Those whose landing pad only runs cleanups.
+    CleanupPad,
+    None(&'static str),
 }
+
+impl InvokeSite {
+    /// There, each copied call that can unwind becomes an invoke of the site's
+    /// landing pad, and the IR has no invoke through a pointer. A direct call to
+    /// a `nounwind` callee stays a call. An eligible callee has no tail call.
+    ///
+    /// The search for a handler reads one landing pad per call site. A copied
+    /// invoke names the copied pad, so that pad must say all that the search
+    /// needs: the handlers of the site's pad would be missing from it, and an
+    /// exception that the copied pad does not take would pass the site's pad
+    /// by. A site's pad without handlers, behind copied pads that take every
+    /// exception, loses nothing. When a copied pad resumes unwinding, that call
+    /// is an invoke of the site's pad, where the unwinder goes on.
+    pub(super) fn of(callee: &Function) -> Self {
+        use keel_ir::{Clause, InstCloneClass, InstData};
+        let mut site = Self::Any;
+        for (_, i) in callee.layout_insts() {
+            let data = callee.inst_data(i);
+            match data.clone_class() {
+                InstCloneClass::IndirectCall(_) => {
+                    return Self::None("callee_indirect_call_at_invoke");
+                }
+                InstCloneClass::Invoke | InstCloneClass::Exception => site = Self::CleanupPad,
+                _ => {}
+            }
+            if let InstData::LandingPad { clauses } = data
+                && !clauses
+                    .iter()
+                    .any(|c| matches!(c, Clause::Cleanup | Clause::Catch(None)))
+            {
+                return Self::None(EXCEPTION_HANDLING_AT_INVOKE);
+            }
+        }
+        site
+    }
+
+    /// Why this callee cannot be copied at the invoke `site` of `caller`.
+    pub(super) fn reason(self, caller: &Function, site: Inst) -> Option<&'static str> {
+        match self {
+            Self::Any => None,
+            Self::CleanupPad => {
+                let pad = caller.inst_data(site).branch_dests()[1].block;
+                let cleans_up = matches!(
+                    caller.inst_data(caller.block_insts(pad)[0]),
+                    keel_ir::InstData::LandingPad { clauses }
+                        if clauses[..] == [keel_ir::Clause::Cleanup]
+                );
+                (!cleans_up).then_some(EXCEPTION_HANDLING_AT_INVOKE)
+            }
+            Self::None(reason) => Some(reason),
+        }
+    }
+}
+
+const EXCEPTION_HANDLING_AT_INVOKE: &str = "callee_exception_handling_at_invoke";
 
 /// Whether `f` has an invoke, a landing pad or an `eh_typeid`. A personality
 /// alone can outlive them.

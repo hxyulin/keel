@@ -9,9 +9,7 @@ use super::cost::{
     cheap_helper, code_insts, code_size, inline_cost, merged_callee_fits, profitability_reason,
     small_scc_wrapper, tiny_priority_leaf,
 };
-use super::eligibility::{
-    ExceptionUse, eligibility_reason, exception_site_reason, invoke_site_reason,
-};
+use super::eligibility::{ExceptionUse, InvokeSite, eligibility_reason, exception_site_reason};
 use super::guard;
 use super::{
     InlineBudget, InlineCost, InlinePolicy, InlineReport, InlineSkip, definition_indices,
@@ -308,7 +306,7 @@ pub(super) fn run_observed_policy_budgeted(
     // Only their immutable cost is cached; caller ledgers stay live below.
     let mut template_costs: Vec<Option<(usize, u64)>> = vec![None; module.functions.len()];
     // Invoke sites are ordinary sites, so they only see frozen templates.
-    let mut invoke_reasons: Vec<Option<Option<&'static str>>> = vec![None; module.functions.len()];
+    let mut invoke_sites: Vec<Option<InvokeSite>> = vec![None; module.functions.len()];
     // A callee with a personality is never specialized, so it is a template.
     let mut exception_uses: Vec<Option<ExceptionUse>> = Vec::new();
     exception_uses.resize_with(module.functions.len(), || None);
@@ -573,7 +571,7 @@ pub(super) fn run_observed_policy_budgeted(
             });
         // A copy at a plain call lets an exception pass through the caller's
         // frame as it passed through the callee's. An invoke site constrains
-        // the body (`invoke_site_reason`), and a body with landing pads of
+        // the body (`InvokeSite`), and a body with landing pads of
         // its own constrains the caller (`exception_site_reason`).
         let invoked = matches!(caller.inst_data(call), InstData::Invoke { .. });
         let reason = if caller.sig.returns_twice {
@@ -636,8 +634,8 @@ pub(super) fn run_observed_policy_budgeted(
             } else if callee.name == caller.name {
                 Some(("recursive callee", "recursive_callee"))
             } else if let Some(detail) = invoked
-                .then(|| *invoke_reasons[t].get_or_insert_with(|| invoke_site_reason(callee)))
-                .flatten()
+                .then(|| *invoke_sites[t].get_or_insert_with(|| InvokeSite::of(callee)))
+                .and_then(|sites| sites.reason(caller, call))
             {
                 Some(("unsupported callee at an invoke", detail))
             } else if let Some(detail) = callee.personality.as_ref().and_then(|_| {

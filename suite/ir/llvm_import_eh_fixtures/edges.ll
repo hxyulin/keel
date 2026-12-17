@@ -170,6 +170,45 @@ pad:
   ret i32 -5
 }
 
+; The invokes of @eh_nested only clean up, so its callees can bring their pads.
+; The pad of @eh_guarded resumes at the pad of the site, and the one of
+; @eh_replaced catches everything and throws again. @eh_cleanup sees the inner
+; cleanup before the outer one, and the exception leaves @eh_nested.
+declare void @__cxa_rethrow()
+define internal i32 @eh_replaced(i32 %v) personality ptr @__gxx_personality_v0 {
+entry:
+  %r = invoke i32 @eh_throw(i32 %v) to label %ok unwind label %pad
+ok:
+  ret i32 %r
+pad:
+  %lp = landingpad {ptr, i32} catch ptr null
+  %ex = extractvalue {ptr, i32} %lp, 0
+  %obj = call ptr @__cxa_begin_catch(ptr %ex)
+  call void @eh_cleanup(i32 %v)
+  invoke void @__cxa_rethrow() to label %never unwind label %again
+never:
+  unreachable
+again:
+  %lp2 = landingpad {ptr, i32} cleanup
+  call void @__cxa_end_catch()
+  resume {ptr, i32} %lp2
+}
+define i32 @eh_nested(i32 %x) personality ptr @__gxx_personality_v0 {
+entry:
+  %a = invoke i32 @eh_guarded(i32 %x) to label %second unwind label %pad
+second:
+  %y = sub i32 %x, 7
+  %b = invoke i32 @eh_replaced(i32 %y) to label %ok unwind label %pad
+ok:
+  %c = add i32 %a, %b
+  ret i32 %c
+pad:
+  %own = phi i32 [ 5000, %entry ], [ %a, %second ]
+  %lp = landingpad {ptr, i32} cleanup
+  call void @eh_cleanup(i32 %own)
+  resume {ptr, i32} %lp
+}
+
 ; Promotion paths that need a real throw. In @eh_spin the invoke's block is
 ; its own normal destination, so both locals cross a split normal edge until
 ; the throw that ends the loop. The pad of @eh_retry stores to a local and

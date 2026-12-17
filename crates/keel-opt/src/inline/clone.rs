@@ -330,7 +330,6 @@ pub(super) fn inline_call_before(
                 }
                 InstData::CallIndirect { sig, .. } => *sig = sigs[sig.index()],
                 InstData::Invoke { func, .. } => {
-                    assert!(unwind.is_none(), "no landing pad can take over a callee's");
                     *func = refs[func.index()];
                     handles_exceptions = true;
                 }

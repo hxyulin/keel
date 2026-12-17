@@ -11,12 +11,13 @@ extern "C" int eh_loop(int);
 extern "C" int eh_pass(int);
 extern "C" int eh_outer(int);
 extern "C" int eh_mixed(int);
+extern "C" int eh_nested(int);
 extern "C" int eh_spin(int);
 extern "C" int eh_retry(int);
 extern "C" int eh_carry(int);
 extern "C" int eh_select(int);
-static int cleaned, last;
-extern "C" void eh_cleanup(int x) noexcept { ++cleaned; last = x; }
+static int cleaned, last, before_last;
+extern "C" void eh_cleanup(int x) noexcept { ++cleaned; before_last = last; last = x; }
 extern "C" int eh_throw(int x) {
   if (x < 0) throw -x;
   if (x == 1000) throw 42.5;
@@ -125,6 +126,14 @@ int main() {
       assert(cleaned == (throws(x) ? 1 : 0));
       if (throws(x)) assert(last == x);
     }
+    // The callee's cleanup runs first, with its argument, then the caller's.
+    cleaned = 0; last = 0;
+    int second = x - 7;
+    assert(escaped(eh_nested, x) ==
+           (throws(x) ? thrown(x) : throws(second) ? thrown(second) : 2 * x + 2 * second));
+    assert(cleaned == (throws(x) || throws(second) ? 2 : 0));
+    if (throws(x)) assert(before_last == x && last == 5000);
+    else if (throws(second)) assert(before_last == second && last == 2 * x);
     assert(eh_spin(x) == spin_model(x));
     int pads, reported;
     cleaned = 0; last = 0;
