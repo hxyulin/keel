@@ -143,6 +143,88 @@ fn every_i8_comparison_constant_and_operand_range_is_exact() {
     }
 }
 
+/// `icmp.cc v0, other` and `icmp.cc other, v0`, where `body` computes `v9`
+/// from `v0`.
+fn derived_comparisons(name: &str, body: &str, cc: &str) -> [String; 2] {
+    ["v0, v9", "v9, v0"].map(|args| {
+        format!(
+            "func @f({name}, {name}) -> i8 {{\nblock0(v0: {name}, v1: {name}):\n {body}\n v21 = icmp.{cc} {args}\n return v21\n}}"
+        )
+    })
+}
+
+#[test]
+fn comparisons_with_a_value_computed_from_the_operand_are_exact() {
+    let shapes = [
+        "v9 = isub v0, v1",
+        "v9 = iadd v0, v1",
+        "v9 = and v0, v1",
+        "v9 = and v1, v0",
+        "v8 = and v0, v1\n v9 = isub v0, v8",
+        "v8 = iconst.i8 0\n v9 = isub v0, v8",
+        "v8 = iconst.i8 1\n v9 = isub v0, v8",
+        "v8 = iconst.i8 -56\n v9 = isub v0, v8",
+        "v8 = iconst.i8 1\n v9 = iadd v0, v8",
+        "v8 = iconst.i8 -128\n v9 = iadd v0, v8",
+        "v8 = iconst.i8 -3\n v9 = iadd v0, v8",
+        "v8 = iconst.i8 3\n v9 = ushr v0, v8",
+        "v8 = iconst.i8 8\n v9 = ushr v0, v8",
+        "v8 = iconst.i8 7\n v7 = and v1, v8\n v9 = ushr v0, v7",
+        "v8 = iconst.i8 3\n v9 = udiv v0, v8",
+        "v8 = iconst.i8 1\n v7 = or v1, v8\n v9 = udiv v0, v7",
+        "v8 = iconst.i8 1\n v7 = or v1, v8\n v9 = urem v0, v7",
+    ];
+    let inputs: Vec<_> = (0..256)
+        .flat_map(|x| boundaries(Type::I8).into_iter().map(move |y| vec![x, y]))
+        .collect();
+    for body in shapes {
+        for cc in PREDICATES {
+            for source in derived_comparisons("i8", body, cc) {
+                let original = keel_ir::parse(&source).unwrap();
+                let module = optimize(&source, Pipeline::Instcombine);
+                for input in &inputs {
+                    assert_eq!(
+                        execute(&module.functions[0], input),
+                        execute(&original.functions[0], input),
+                        "{input:?}\n{source}\n{module}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn an_offset_that_wraps_is_one_comparison_with_the_offset() {
+    for (name, ty) in WIDTHS {
+        for (op, offset) in [("isub", 24), ("iadd", 24), ("isub", 1), ("iadd", 1)] {
+            for cc in ["ult", "ule", "ugt", "uge"] {
+                let body = format!("v8 = iconst.{name} {offset}\n v9 = {op} v0, v8");
+                for source in derived_comparisons(name, &body, cc) {
+                    let inputs: Vec<_> = boundaries(ty)
+                        .into_iter()
+                        .chain([23, 24, 25, mask(ty) - 23, mask(ty) - 24])
+                        .map(|x| vec![x & mask(ty), 0])
+                        .collect();
+                    let [combined, ..] = check(&source, &inputs);
+                    assert!(!combined.contains(op), "{source}\n{combined}");
+                }
+            }
+        }
+    }
+    // The comparison does not need the difference with an unknown offset
+    // either, where equal values and wrapped ones compare alike.
+    for (cc, removed) in [("ult", true), ("uge", true), ("ugt", false), ("ule", false)] {
+        let [source, _] = derived_comparisons("i64", "v9 = isub v0, v1", cc);
+        let inputs: Vec<_> = boundaries(Type::I64)
+            .into_iter()
+            .flat_map(|x| boundaries(Type::I64).into_iter().map(move |y| vec![x, y]))
+            .collect();
+        let [combined, ..] = check(&source, &inputs);
+        assert_eq!(!combined.contains("isub"), removed, "{combined}");
+    }
+}
+
 #[test]
 fn wide_comparison_boundaries_fold_or_become_equality() {
     for (name, ty) in WIDTHS {

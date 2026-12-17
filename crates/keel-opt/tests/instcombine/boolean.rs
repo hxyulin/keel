@@ -129,9 +129,11 @@ fn agree(source: &str, all: bool, removed: &str) {
 #[test]
 fn a_choice_that_one_arm_always_equals_needs_no_select() {
     for ty in ["i8", "i16", "i32", "i64"] {
-        for op in ["iadd", "or", "xor", "isub", "shl", "ushr", "sshr"] {
+        for op in [
+            "iadd", "or", "xor", "isub", "shl", "ushr", "sshr", "rotl", "rotr",
+        ] {
             // A shift by its full width is undefined, so mask the count.
-            let shift = matches!(op, "shl" | "ushr" | "sshr");
+            let shift = matches!(op, "shl" | "ushr" | "sshr" | "rotl" | "rotr");
             let x = if shift {
                 "v4 = iconst.TY 7\n v5 = and v0, v4"
             } else {
@@ -162,6 +164,30 @@ fn a_choice_that_one_arm_always_equals_needs_no_select() {
         let mut module = keel_ir::parse(&source).unwrap();
         keel_opt::run_passes(&mut module, &["instcombine", "dce"]).unwrap();
         assert!(module.to_string().contains("select"), "{module}");
+    }
+}
+
+#[test]
+fn two_masked_parts_of_one_value_are_one_mask() {
+    for (ty, m, n, and) in [
+        ("i8", 0x0f, 0x3c, true),
+        ("i8", 0x0f, -16, false),
+        ("i64", 0xff, 0xff00, true),
+        ("i64", -256, 0xff, false),
+        ("i128", -256, 0xff, false),
+    ] {
+        let source = format!(
+            "func @f({ty}, {ty}) -> {ty} {{\nblock0(v0: {ty}, v1: {ty}):\n v2 = iconst.{ty} {m}\n v3 = iconst.{ty} {n}\n v4 = and v0, v2\n v5 = and v0, v3\n v6 = or v4, v5\n return v6\n}}"
+        );
+        agree(&source, ty == "i8", "or");
+        let mut module = keel_ir::parse(&source).unwrap();
+        keel_opt::run_passes(&mut module, &["instcombine", "dce"]).unwrap();
+        assert_eq!(module.to_string().contains("and"), and, "{module}");
+        // Parts of two values stay apart.
+        let source = source.replace("v5 = and v0", "v5 = and v1");
+        let mut module = keel_ir::parse(&source).unwrap();
+        keel_opt::run_passes(&mut module, &["instcombine", "dce"]).unwrap();
+        assert!(module.to_string().contains("or"), "{module}");
     }
 }
 

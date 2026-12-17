@@ -476,12 +476,79 @@ fn bits_and_shifts(
     }
 }
 
+/// An unsigned comparison of `x` with a value computed from it.
+///
+/// `x - c` wraps exactly when `x <u c`, and is then above `x`. `x + c` wraps
+/// exactly when `x >=u -c` for a nonzero `c`, and is then below `x`. Masking
+/// a value, shifting it right or dividing it never makes it larger.
+fn compare_with_derived(
+    func: &mut Function,
+    inst: Inst,
+    cond: IntCC,
+    a: Value,
+    b: Value,
+) -> Option<Fold> {
+    // `above`: the comparison holds when `x` is above the other value, else
+    // when it is below. `strict`: it does not hold for equal values.
+    for (x, other, cond) in [(a, b, cond), (b, a, cond.swapped())] {
+        let (above, strict) = match cond {
+            IntCC::Ugt => (true, true),
+            IntCC::Uge => (true, false),
+            IntCC::Ult => (false, true),
+            IntCC::Ule => (false, false),
+            _ => return None,
+        };
+        let Some((op, [p, q])) = binary(func, other) else {
+            continue;
+        };
+        let ty = func.value_type(x);
+        let icmp = |cond, bound| {
+            Some(Fold::Data(InstData::Icmp {
+                cond,
+                args: [x, bound],
+            }))
+        };
+        match op {
+            BinaryOp::Isub if p == x => {
+                // `x <u x - c` is `x <u c` for every `c`. The other strictness
+                // also holds for equal values, which needs `c` nonzero.
+                if above == strict && int_bits(func, q).is_none_or(|c| c == 0) {
+                    return None;
+                }
+                return icmp(if above { IntCC::Uge } else { IntCC::Ult }, q);
+            }
+            BinaryOp::Iadd if p == x => {
+                let c = int_bits(func, q).filter(|&c| c != 0)?;
+                let bound = literal(func, inst, ty, c.wrapping_neg())?;
+                return icmp(if above { IntCC::Uge } else { IntCC::Ult }, bound);
+            }
+            BinaryOp::And if p == x || q == x => {}
+            BinaryOp::Udiv | BinaryOp::Urem if p == x => {}
+            BinaryOp::Ushr if p == x => {
+                // Only zero equals itself shifted right.
+                let width = 8 * ty.bytes().unwrap();
+                if above == strict && count(func, q, width).is_some_and(|n| n != 0) {
+                    let zero = literal(func, inst, ty, 0)?;
+                    return icmp(if above { IntCC::Ne } else { IntCC::Eq }, zero);
+                }
+            }
+            _ => continue,
+        }
+        // The other value is at most `x`.
+        return (above != strict).then(|| truth(above));
+    }
+    None
+}
+
 /// Integer comparisons decided by the operand's possible bits, the type's
 /// bounds, or an invertible operation; adjacent ordered tests become equality.
 fn compare(func: &mut Function, inst: Inst, cond: IntCC, a: Value, b: Value) -> Option<Fold> {
     let ty = func.value_type(a);
     if !ty.is_int() {
         return None;
+    }
+    if let Some(fold) = compare_with_derived(func, inst, cond, a, b) {
+        return Some(fold);
     }
     let full = mask(ty);
     let k = int_bits(func, b);
@@ -782,6 +849,22 @@ fn algebra(
     if matches!(op, BinaryOp::Iadd | BinaryOp::Isub) {
         return offsets(func, inst, op, a, b, uses);
     }
+    // Two masked parts of one value are the value under both masks.
+    if op == BinaryOp::Or
+        && let (Some((BinaryOp::And, [x, m])), Some((BinaryOp::And, [y, n]))) =
+            (binary(func, a), binary(func, b))
+        && x == y
+        && let (Some(m), Some(n)) = (int_bits(func, m), int_bits(func, n))
+    {
+        if m | n == mask(ty) {
+            return Some(Fold::Value(x));
+        }
+        let both = literal(func, inst, ty, m | n)?;
+        return Some(Fold::Data(InstData::Binary {
+            op: BinaryOp::And,
+            args: [x, both],
+        }));
+    }
     // Reassociation must remove the inner operation, rather than duplicate a
     // shared computation or merely move constants between live expressions.
     // The use count is consulted last, once the shape matches.
@@ -1044,6 +1127,8 @@ pub(crate) fn covering_arm(func: &Function, [cond, a, b]: [Value; 3]) -> Option<
         | BinaryOp::Shl
         | BinaryOp::Ushr
         | BinaryOp::Sshr
+        | BinaryOp::Rotl
+        | BinaryOp::Rotr
             if q == x && p != x =>
         {
             p

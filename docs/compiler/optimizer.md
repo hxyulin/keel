@@ -309,6 +309,10 @@ becomes constant. Rules include:
 - a bounded three-producer possible-bits query that removes redundant masks
   and shifts and decides comparisons against type or mask bounds;
 - `x % n < n` is true, also against a constant above the divisor;
+- an unsigned comparison of `x` with a value computed from it: `x < x - c` is
+  `x < c` and `x > x + c` is `x >= -c`, because only a wrapped result is on the
+  other side of `x`; `x & m`, `x / n`, `x % n` and `x >> n` are never above `x`;
+- two masked parts of one value, `(x & a) | (x & b)`, are `x & (a | b)`;
 - a choice whose arm already covers the zero case, as in
   `x != 0 ? x + k : k`, becomes that arm;
 - constant shift pairs, equality through invertible wrapping operations,
