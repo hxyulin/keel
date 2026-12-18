@@ -723,22 +723,22 @@ _pressure:
 Lpressure_begin:
 	; regalloc: v0=[sp, #0] v1=d19 v2=[sp, #8] v3=d10 v4=d11 v5=d12 v6=d13 v7=d14 v8=d15 v9=d8 v10=d9 v11=[sp, #16] v12=[sp, #24] v13=[sp, #32] v14=[sp, #40] v15=[sp, #48] v16=[sp, #56] v17=[sp, #64] v18=[sp, #72] v19=[sp, #80] v20=[sp, #88] v21=d19 v22=d19 v23=d19 v24=d19 v25=d19 v26=d19 v27=d19 v28=d19 v29=d19 v30=d19 v31=d19 v32=d19 v33=d19 v34=d19 v35=d19 v36=d19 v37=d19 v38=d19 v39=d19
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
+	sub	sp, sp, #176
+	stp	d15, d14, [sp, #96]
+	stp	d13, d12, [sp, #112]
+	stp	d11, d10, [sp, #128]
+	stp	d9, d8, [sp, #144]
+	stp	x29, x30, [sp, #160]
+	add	x29, sp, #160
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	sub	sp, sp, #160
-	stp	d9, d8, [x29, #-16]
 	.cfi_offset d8, -24
 	.cfi_offset d9, -32
-	stp	d11, d10, [x29, #-32]
 	.cfi_offset d10, -40
 	.cfi_offset d11, -48
-	stp	d13, d12, [x29, #-48]
 	.cfi_offset d12, -56
 	.cfi_offset d13, -64
-	stp	d15, d14, [x29, #-64]
 	.cfi_offset d14, -72
 	.cfi_offset d15, -80
 	str	d0, [sp, #0]
@@ -863,8 +863,8 @@ Lpressure_block0:
 	ldp	d13, d12, [sp, #112]
 	ldp	d11, d10, [sp, #128]
 	ldp	d9, d8, [sp, #144]
-	add	sp, sp, #160
-	ldp	x29, x30, [sp], #16
+	ldp	x29, x30, [sp, #160]
+	add	sp, sp, #176
 	ret
 Lpressure_end:
 	.cfi_endproc

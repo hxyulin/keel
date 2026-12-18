@@ -6,16 +6,16 @@ _null_probe:
 Lnull_probe_begin:
 	; regalloc: v0=x19 v1=x20 v2=x21 v3=x9 v4=x22 v6=x19 v7=x9 v10=x19 v13=x9
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
+	sub	sp, sp, #64
+	stp	x22, x21, [sp, #16]
+	stp	x20, x19, [sp, #32]
+	stp	x29, x30, [sp, #48]
+	add	x29, sp, #48
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	sub	sp, sp, #48
-	stp	x20, x19, [x29, #-16]
 	.cfi_offset x19, -24
 	.cfi_offset x20, -32
-	stp	x22, x21, [x29, #-32]
 	.cfi_offset x21, -40
 	.cfi_offset x22, -48
 	mov	x19, x0
@@ -51,8 +51,8 @@ Lnull_probe_block0:
 	mov	x0, x9
 	ldp	x22, x21, [sp, #16]
 	ldp	x20, x19, [sp, #32]
-	add	sp, sp, #48
-	ldp	x29, x30, [sp], #16
+	ldp	x29, x30, [sp, #48]
+	add	sp, sp, #64
 	ret
 Lnull_probe_end:
 	.cfi_endproc

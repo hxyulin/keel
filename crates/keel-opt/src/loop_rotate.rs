@@ -3,7 +3,7 @@
 use crate::VectorTarget;
 use crate::loop_ir::{clone_inst, has_debug, remapped};
 use keel_ir::fxhash::{FxHashMap, FxHashSet};
-use keel_ir::{Block, Function, Inst, InstData as D, Value};
+use keel_ir::{BinaryOp, Block, Function, InsertPoint, Inst, InstData as D, Value};
 
 const MAX_FORWARD_BLOCKS: usize = 12;
 /// Body blocks of a rotated loop. Rotation only copies the header test, so the
@@ -113,6 +113,29 @@ fn rotate(f: &mut Function, h: Block, mode: Rotation) -> bool {
     // Every external predecessor still goes through the original guard.
     if !matches!(mode, Rotation::BatchedTail) && !(1..=2).contains(&(preds.len() - back_edges)) {
         return false;
+    }
+    // A scan can advance one byte here, or consume a variable-length
+    // sequence and restart with a different slice. Rotate just the direct
+    // edge. The restart still goes through the original guard.
+    let scan = if matches!(mode, Rotation::Full(_)) && latches.len() == 2 && back_edges == 2 {
+        dests.iter().find_map(|d| {
+            let b = d.block;
+            let restart = match latches[..] {
+                [x, y] if x == b => y,
+                [x, y] if y == b => x,
+                _ => return None,
+            };
+            if !dom.dominates(b, restart) || cfg.preds(b) != [h] {
+                return None;
+            }
+            scan_address(f, h, b, restart).map(|addr| (b, addr))
+        })
+    } else {
+        None
+    };
+    if let Some((body, _)) = scan {
+        latches.retain(|&b| b == body);
+        back_edges = 1;
     }
     let jumps_back = |b: Block| {
         f.block_insts(b)
@@ -225,6 +248,16 @@ fn rotate(f: &mut Function, h: Block, mode: Rotation) -> bool {
             pending.remove(&b);
         }
     }
+    if scan.is_some() {
+        // The restart path sees the current index too. Only the direct
+        // edge joins the latch, so its other successor need not be acyclic.
+        for b in f.blocks().filter(|&b| dom.dominates(body, b)) {
+            if f.block_insts(b).iter().any(|&i| f.inst_loc(i).is_some()) {
+                return false;
+            }
+            region.insert(b);
+        }
+    }
     // Forward only values used beyond the old header. Forwarding a test result
     // used only by its branch would force compare materialization in codegen.
     let mut carried = f.block_params(h).to_vec();
@@ -262,11 +295,20 @@ fn rotate(f: &mut Function, h: Block, mode: Rotation) -> bool {
             movable.then_some((value?, inst, 0))
         })
         .collect();
+    let mut restart_use = None;
+    let shared = scan.map(|(_, addr)| f.first_result(addr));
+    let mut address_uses = 0;
     for b in analysis.possible_users(f, h) {
         let mut uses = 0u16;
         for &i in f.block_insts(b) {
             f.inst_data(i).for_each_operand(|v| {
                 let value = f.resolve(v);
+                if shared == Some(value) {
+                    address_uses += 1;
+                    if b != body {
+                        restart_use = Some(i);
+                    }
+                }
                 if let Some(index) = carried.iter().position(|&candidate| candidate == value) {
                     uses |= 1 << index;
                 }
@@ -329,6 +371,9 @@ fn rotate(f: &mut Function, h: Block, mode: Rotation) -> bool {
     {
         return false;
     }
+    if scan.is_some() && (address_uses != 2 || restart_use.is_none()) {
+        return false;
+    }
     let tests = tests.to_vec();
     if latches == [body]
         && matches!(
@@ -369,6 +414,13 @@ fn rotate(f: &mut Function, h: Block, mode: Rotation) -> bool {
             *f.inst_data_mut(i) = remapped(f, i, map);
         }
     }
+    if let (Some((_, addr)), Some(user)) = (scan, restart_use) {
+        // Recompute the address where the restart consumes it. Its only
+        // remaining use in the scan can fold into an indexed load.
+        let mut map = FxHashMap::default();
+        clone_inst(f, InsertPoint::Before(user), addr, &mut map);
+        *f.inst_data_mut(user) = remapped(f, user, &map);
+    }
     let back = *f.block_insts(latch).last().unwrap();
     let args = f.inst_data(back).branch_dests()[0].args.clone();
     let mut next: FxHashMap<Value, Value> = f.block_params(h).iter().copied().zip(args).collect();
@@ -401,6 +453,52 @@ fn rotate(f: &mut Function, h: Block, mode: Rotation) -> bool {
         }
     }
     true
+}
+
+/// Find a byte load indexed by the header parameter that advances on
+/// the direct edge. Other parameters must stay fixed until the restart.
+fn scan_address(f: &Function, h: Block, body: Block, restart: Block) -> Option<Inst> {
+    use crate::ir_match::{binary_args, int_const};
+    let D::Jump { dest } = f.inst_data(*f.block_insts(restart).last()?) else {
+        return None;
+    };
+    let (&term, insts) = f.block_insts(body).split_last()?;
+    let D::Brif { dests, .. } = f.inst_data(term) else {
+        return None;
+    };
+    let back = dests.iter().find(|d| d.block == h)?;
+    if insts.len() > 32 {
+        return None;
+    }
+    let mut changed = f
+        .block_params(h)
+        .iter()
+        .zip(&back.args)
+        .filter(|&(p, a)| *p != f.resolve(*a));
+    let (&index, &next) = changed.next()?;
+    let (step, [from, by]) = binary_args(f, next, BinaryOp::Iadd)?;
+    if changed.next().is_some()
+        || f.inst_block(step) != body
+        || from != index
+        || int_const(f, by) != Some(1)
+    {
+        return None;
+    }
+    insts.iter().find_map(|&i| {
+        let D::Load {
+            ty: keel_ir::Type::I8,
+            addr,
+            ..
+        } = *f.inst_data(i)
+        else {
+            return None;
+        };
+        let (address, [base, offset]) = binary_args(f, addr, BinaryOp::Ptradd)?;
+        let slot = f.block_params(h).iter().position(|&p| p == base)?;
+        let (_, [cursor, _]) = binary_args(f, dest.args[slot], BinaryOp::Ptradd)?;
+        (offset == index && f.inst_block(address) == body && cursor == f.resolve(addr))
+            .then_some(address)
+    })
 }
 
 /// The header parameters of `h` for which a conditional back edge passes a

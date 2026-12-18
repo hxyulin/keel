@@ -1072,25 +1072,25 @@ _k_ext:
 Lk_ext_begin:
 	; regalloc: v0=x9 v1=x10 v2=x11 v3=[sp, #0]:[sp, #8] v4=x9:x14 v5=x15:x19 v6=x10:x20 v7=x21:[sp, #16] v8=[sp, #24]:[sp, #32] v9=x24:x25 v10=x26:x27 v11=x28:x13 v12=x12:x23 v13=x11:x22 v14=x9:x14 v15=x15:x19 v16=x10:x13 v17=x12:x20 v18=x11:x21 v19=x9:x14 v20=x9:x14 v21=x9:x10 v22=x9:x10 v23=x9:x10
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
+	sub	sp, sp, #144
+	stp	x28, x27, [sp, #48]
+	stp	x26, x25, [sp, #64]
+	stp	x24, x23, [sp, #80]
+	stp	x22, x21, [sp, #96]
+	stp	x20, x19, [sp, #112]
+	stp	x29, x30, [sp, #128]
+	add	x29, sp, #128
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	sub	sp, sp, #128
-	stp	x20, x19, [x29, #-16]
 	.cfi_offset x19, -24
 	.cfi_offset x20, -32
-	stp	x22, x21, [x29, #-32]
 	.cfi_offset x21, -40
 	.cfi_offset x22, -48
-	stp	x24, x23, [x29, #-48]
 	.cfi_offset x23, -56
 	.cfi_offset x24, -64
-	stp	x26, x25, [x29, #-64]
 	.cfi_offset x25, -72
 	.cfi_offset x26, -80
-	stp	x28, x27, [x29, #-80]
 	.cfi_offset x27, -88
 	.cfi_offset x28, -96
 	mov	x9, x0
@@ -1260,8 +1260,8 @@ Lk_ext_block0:
 	ldp	x24, x23, [sp, #80]
 	ldp	x22, x21, [sp, #96]
 	ldp	x20, x19, [sp, #112]
-	add	sp, sp, #128
-	ldp	x29, x30, [sp], #16
+	ldp	x29, x30, [sp, #128]
+	add	sp, sp, #144
 	ret
 Lk_ext_end:
 	.cfi_endproc
@@ -1553,19 +1553,19 @@ _k_call_c:
 Lk_call_c_begin:
 	; regalloc: v0=x19:x20 v1=x21 v2=x22 v3=x23:x24 v4=x9 v5=x10 v6=x11 v7=x12 v8=x13 v9=x14 v10=x9:x10 v11=x9:x10 v12=x9:x10
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
+	sub	sp, sp, #96
+	stp	x24, x23, [sp, #32]
+	stp	x22, x21, [sp, #48]
+	stp	x20, x19, [sp, #64]
+	stp	x29, x30, [sp, #80]
+	add	x29, sp, #80
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	sub	sp, sp, #80
-	stp	x20, x19, [x29, #-16]
 	.cfi_offset x19, -24
 	.cfi_offset x20, -32
-	stp	x22, x21, [x29, #-32]
 	.cfi_offset x21, -40
 	.cfi_offset x22, -48
-	stp	x24, x23, [x29, #-48]
 	.cfi_offset x23, -56
 	.cfi_offset x24, -64
 	mov	x19, x0
@@ -1633,8 +1633,8 @@ Lk_call_c_block0:
 	ldp	x24, x23, [sp, #32]
 	ldp	x22, x21, [sp, #48]
 	ldp	x20, x19, [sp, #64]
-	add	sp, sp, #80
-	ldp	x29, x30, [sp], #16
+	ldp	x29, x30, [sp, #80]
+	add	sp, sp, #96
 	ret
 Lk_call_c_end:
 	.cfi_endproc

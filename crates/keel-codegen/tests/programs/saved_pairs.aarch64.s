@@ -97,13 +97,13 @@ _p_slot:
 Lp_slot_begin:
 	; regalloc: v0=x19 v1=x9 v2=x21 v3=x20 v4=x9 v5=x10 v6=x9 v7=x9 v8=x9
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
+	sub	sp, sp, #48
+	stp	x20, x19, [sp, #16]
+	stp	x29, x30, [sp, #32]
+	add	x29, sp, #32
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	sub	sp, sp, #32
-	stp	x20, x19, [x29, #-16]
 	.cfi_offset x19, -24
 	.cfi_offset x20, -32
 	mov	x19, x0
@@ -131,8 +131,8 @@ Lp_slot_block0:
 	; return v8
 	mov	x0, x9
 	ldp	x20, x19, [sp, #16]
-	add	sp, sp, #32
-	ldp	x29, x30, [sp], #16
+	ldp	x29, x30, [sp, #32]
+	add	sp, sp, #48
 	ret
 Lp_slot_end:
 	.cfi_endproc

@@ -1757,6 +1757,10 @@ impl<'a> FunctionCompiler<'a> {
             self.branch_to_function(false, callee);
             return self.finish(out, start);
         }
+        let saves = self.saved_pairs();
+        let pairs = saves.len();
+        let total = 16 * pairs + self.frame_size;
+        let fixed = self.sp_relative_record(total);
         if self.frameless {
             // The AArch64 CIE starts at CFA = sp. Keep LR and FP untouched;
             // offset zero also has the standard frameless compact encoding.
@@ -1767,21 +1771,48 @@ impl<'a> FunctionCompiler<'a> {
             {
                 shortcut.emit(&mut self);
             }
-            self.frame_record(true);
-            if self.linux {
-                self.cfi(Cfi::DefCfaOffset(16));
-                self.frame_record_cfi();
+            if fixed {
+                // Allocate once. Neither the pair stores nor the frame record
+                // need to wait for the new frame pointer.
+                self.sub_sp(total + 16);
+                for (k, (class, pair)) in saves.iter().enumerate().rev() {
+                    let offset = total - 16 * (k + 1);
+                    self.saved_pair_access(
+                        true,
+                        *class,
+                        pair,
+                        Address::offset("sp", offset as i64),
+                    );
+                }
+                self.mach(
+                    "stp",
+                    [
+                        Reg::x(29).into(),
+                        Reg::x(30).into(),
+                        Address::offset("sp", total as i64).into(),
+                    ],
+                );
+                self.mach(
+                    "add",
+                    [Reg::x(29).into(), Reg::SP.into(), Arg::imm(total as i64)],
+                );
+            } else {
+                self.frame_record(true);
+                if self.linux {
+                    self.cfi(Cfi::DefCfaOffset(16));
+                    self.frame_record_cfi();
+                }
+                self.native(
+                    Opcode::ADD_64_addsub_imm,
+                    [
+                        (FieldId::Rd, 29),
+                        (FieldId::Rn, 31),
+                        (FieldId::imm12, 0),
+                        (FieldId::sh, 0),
+                    ],
+                    |out| out.write_str("mov\tx29, sp"),
+                );
             }
-            self.native(
-                Opcode::ADD_64_addsub_imm,
-                [
-                    (FieldId::Rd, 29),
-                    (FieldId::Rn, 31),
-                    (FieldId::imm12, 0),
-                    (FieldId::sh, 0),
-                ],
-                |out| out.write_str("mov\tx29, sp"),
-            );
             self.cfi(Cfi::DefCfa {
                 register: 29,
                 offset: 16,
@@ -1797,8 +1828,6 @@ impl<'a> FunctionCompiler<'a> {
         // the save area and the frame, so no store waits on another's
         // writeback. Without a local frame, the lowest pair's pre-indexed
         // store makes that adjustment. A frameless function saves nothing.
-        let saves = self.saved_pairs();
-        let pairs = saves.len();
         if pairs > 0 && self.frame_size == 0 {
             let (class, pair) = &saves[pairs - 1];
             let address = Address {
@@ -1806,11 +1835,11 @@ impl<'a> FunctionCompiler<'a> {
                 ..Address::offset("sp", -16 * pairs as i64)
             };
             self.saved_pair_access(true, *class, pair, address);
-        } else if pairs + self.frame_size > 0 {
-            self.sub_sp(16 * pairs + self.frame_size);
+        } else if !fixed && total > 0 {
+            self.sub_sp(total);
         }
         for (k, (class, pair)) in saves.into_iter().enumerate() {
-            if k + 1 < pairs || self.frame_size > 0 {
+            if !fixed && (k + 1 < pairs || self.frame_size > 0) {
                 self.saved_pair_access(true, class, &pair, saved_pair_address(k));
             }
             self.saved_pair_cfi(k, class, &pair);
@@ -3731,6 +3760,16 @@ impl<'a> FunctionCompiler<'a> {
         self.out.machine(op, &args);
     }
 
+    /// Use one adjustment for the record, saves and local frame when all
+    /// three are present and the record fits a pair's signed displacement.
+    /// With saves alone the lowest store already adjusts sp for free.
+    fn sp_relative_record(&self, total: usize) -> bool {
+        self.epilogue_from_sp
+            && self.frame_size != 0
+            && total > self.frame_size
+            && total <= MAX_PAIR_OFFSET
+    }
+
     /// Restores the callee-saved registers, `sp` and the frame pointer.
     fn epilogue(&mut self) {
         if self.frameless {
@@ -3756,6 +3795,25 @@ impl<'a> FunctionCompiler<'a> {
                     self.cfi(Cfi::Restore(dwarf_register(*class, register)));
                 }
             }
+        }
+        if self.sp_relative_record(total) {
+            self.mach(
+                "ldp",
+                [
+                    Reg::x(29).into(),
+                    Reg::x(30).into(),
+                    Address::offset("sp", total as i64).into(),
+                ],
+            );
+            self.mach(
+                "add",
+                [
+                    Reg::SP.into(),
+                    Reg::SP.into(),
+                    Arg::imm((total + 16) as i64),
+                ],
+            );
+            return;
         }
         // With no saves and no frame, `sp` still points at the frame record.
         // Only a dynamic allocation moves it, and that saves x19.

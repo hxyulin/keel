@@ -425,6 +425,59 @@ fn rotated_scan(edit: impl Fn(&str) -> String) -> Option<keel_ir::Module> {
 }
 
 #[test]
+fn a_byte_scan_rotates_just_the_edge_that_keeps_the_slice() {
+    let src = "func @scan(ptr, i64) -> i64 {
+block0(v0: ptr, v1: i64):
+ v2 = iconst.i64 0
+ jump guard(v2, v0, v1, v2)
+guard(v3: i64, v4: ptr, v5: i64, v6: i64):
+ v7 = icmp.ult v3, v5
+ brif v7, body, exit
+body:
+ v8 = ptradd v4, v3
+ v9 = load.i8 v8
+ v10 = iconst.i8 32
+ v11 = icmp.ne v9, v10
+ v12 = iconst.i64 1
+ v13 = iadd v3, v12
+ brif v11, guard(v13, v4, v5, v6), restart
+restart:
+ v14 = ptradd v8, v12
+ v15 = isub v5, v3
+ v16 = isub v15, v12
+ v17 = call @count(v6)
+ jump guard(v2, v14, v16, v17)
+exit:
+ return v6
+}
+func @count(i64) -> i64 noinline {
+block0(v0: i64):
+ v1 = iconst.i64 1
+ v2 = iadd v0, v1
+ return v2
+}";
+    let mut m = keel_ir::parse(src).unwrap();
+    keel_ir::verify_module(&m).unwrap();
+    let pass = keel_opt::find_pass("loop-rotate").unwrap();
+    assert!(pass.run(&mut m.functions[0], &Default::default()));
+    keel_ir::verify_module(&m).unwrap();
+    assert!(!pass.run(&mut m.functions[0], &Default::default()), "{m}");
+    // The scan and restart now compute the address independently.
+    assert_eq!(m.to_string().matches("ptradd").count(), 3, "{m}");
+    for text in ["", "abc", " ", " a", "a ", "a  bc  d", "雪  x "] {
+        assert_eq!(
+            first_space(&m, text.as_bytes()),
+            text.matches(' ').count() as u64,
+            "{text}: {m}"
+        );
+    }
+
+    // A second use of the increment prevents sinking it into the latch.
+    let shared = src.replace("call @count(v6)", "call @count(v13)");
+    assert!(!rotates(&shared));
+}
+
+#[test]
 fn a_scan_that_calls_on_a_rare_path_rotates_around_a_new_latch() {
     let m = rotated_scan(str::to_owned).expect("the scan rotates");
     assert_eq!(first_space(&m, b"two words"), 3);

@@ -615,9 +615,10 @@ block0(v0: ptr):
     return v8
 }";
     let asm = output(src, Target::Aarch64AppleDarwin, SelectionOptions::default());
-    // The call's argument, the sum, and the epilogue's release of the frame.
-    assert_eq!(instruction_count(&asm, "add"), 3, "{asm}");
-    assert!(asm.contains("\tadd\tsp, sp, #32\n"), "{asm}");
+    // The frame pointer, the call's argument, the sum and the frame release.
+    assert_eq!(instruction_count(&asm, "add"), 4, "{asm}");
+    assert!(asm.contains("\tadd\tx29, sp, #32\n"), "{asm}");
+    assert!(asm.contains("\tadd\tsp, sp, #48\n"), "{asm}");
     assert!(asm.contains("\tstr\tx9, [sp, #8]\n"), "{asm}");
     assert!(asm.contains("\tldr\tx10, [sp, #8]\n"), "{asm}");
 }

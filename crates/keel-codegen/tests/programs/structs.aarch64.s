@@ -548,13 +548,13 @@ _k_after7:
 Lk_after7_begin:
 	; regalloc: v0=x9 v1=x10 v2=x11 v3=x12 v4=x13 v5=x14 v6=x15 v7=x19 v8=x20 v9=x9
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
+	sub	sp, sp, #48
+	stp	x20, x19, [sp, #16]
+	stp	x29, x30, [sp, #32]
+	add	x29, sp, #32
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	sub	sp, sp, #32
-	stp	x20, x19, [x29, #-16]
 	.cfi_offset x19, -24
 	.cfi_offset x20, -32
 	ldr	x20, [x29, #32]
@@ -582,8 +582,8 @@ Lk_after7_block0:
 	; return v9
 	mov	x0, x9
 	ldp	x20, x19, [sp, #16]
-	add	sp, sp, #32
-	ldp	x29, x30, [sp], #16
+	ldp	x29, x30, [sp, #32]
+	add	sp, sp, #48
 	ret
 Lk_after7_end:
 	.cfi_endproc
@@ -634,19 +634,19 @@ _k_after8:
 Lk_after8_begin:
 	; regalloc: v0=x9 v1=x10 v2=x11 v3=x12 v4=x13 v5=x14 v6=x15 v7=x19 v8=x20 v9=x21 v10=x22 v11=x23 v12=x9
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
+	sub	sp, sp, #112
+	stp	x24, x23, [sp, #48]
+	stp	x22, x21, [sp, #64]
+	stp	x20, x19, [sp, #80]
+	stp	x29, x30, [sp, #96]
+	add	x29, sp, #96
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	sub	sp, sp, #96
-	stp	x20, x19, [x29, #-16]
 	.cfi_offset x19, -24
 	.cfi_offset x20, -32
-	stp	x22, x21, [x29, #-32]
 	.cfi_offset x21, -40
 	.cfi_offset x22, -48
-	stp	x24, x23, [x29, #-48]
 	.cfi_offset x23, -56
 	.cfi_offset x24, -64
 	str	s0, [sp, #32]
@@ -685,8 +685,8 @@ Lk_after8_block0:
 	ldp	x24, x23, [sp, #48]
 	ldp	x22, x21, [sp, #64]
 	ldp	x20, x19, [sp, #80]
-	add	sp, sp, #96
-	ldp	x29, x30, [sp], #16
+	ldp	x29, x30, [sp, #96]
+	add	sp, sp, #112
 	ret
 Lk_after8_end:
 	.cfi_endproc
@@ -697,13 +697,13 @@ _k_pass_after7:
 Lk_pass_after7_begin:
 	; regalloc: v0=x9 v1=x10 v2=x11 v3=x12 v4=x13 v5=x14 v6=x15 v7=x19 v8=x20 v9=x9
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
+	sub	sp, sp, #64
+	stp	x20, x19, [sp, #32]
+	stp	x29, x30, [sp, #48]
+	add	x29, sp, #48
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	sub	sp, sp, #48
-	stp	x20, x19, [x29, #-16]
 	.cfi_offset x19, -24
 	.cfi_offset x20, -32
 	mov	x9, x0
@@ -742,8 +742,8 @@ Lk_pass_after7_block0:
 	; return v9
 	mov	x0, x9
 	ldp	x20, x19, [sp, #32]
-	add	sp, sp, #48
-	ldp	x29, x30, [sp], #16
+	ldp	x29, x30, [sp, #48]
+	add	sp, sp, #64
 	ret
 Lk_pass_after7_end:
 	.cfi_endproc
@@ -807,19 +807,19 @@ _k_pass_after8:
 Lk_pass_after8_begin:
 	; regalloc: v0=x9 v1=x10 v2=x11 v3=x12 v4=x13 v5=x14 v6=x15 v7=x19 v8=x20 v9=x21 v10=x22 v11=x23 v12=x9
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
+	sub	sp, sp, #144
+	stp	x24, x23, [sp, #80]
+	stp	x22, x21, [sp, #96]
+	stp	x20, x19, [sp, #112]
+	stp	x29, x30, [sp, #128]
+	add	x29, sp, #128
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	sub	sp, sp, #128
-	stp	x20, x19, [x29, #-16]
 	.cfi_offset x19, -24
 	.cfi_offset x20, -32
-	stp	x22, x21, [x29, #-32]
 	.cfi_offset x21, -40
 	.cfi_offset x22, -48
-	stp	x24, x23, [x29, #-48]
 	.cfi_offset x23, -56
 	.cfi_offset x24, -64
 	mov	x9, x0
@@ -880,8 +880,8 @@ Lk_pass_after8_block0:
 	ldp	x24, x23, [sp, #80]
 	ldp	x22, x21, [sp, #96]
 	ldp	x20, x19, [sp, #112]
-	add	sp, sp, #128
-	ldp	x29, x30, [sp], #16
+	ldp	x29, x30, [sp, #128]
+	add	sp, sp, #144
 	ret
 Lk_pass_after8_end:
 	.cfi_endproc
@@ -1034,13 +1034,13 @@ _k_scribble_s16:
 Lk_scribble_s16_begin:
 	; regalloc: v0=x19 v1=x9 v2=x9
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
+	sub	sp, sp, #48
+	stp	x20, x19, [sp, #16]
+	stp	x29, x30, [sp, #32]
+	add	x29, sp, #32
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	sub	sp, sp, #32
-	stp	x20, x19, [x29, #-16]
 	.cfi_offset x19, -24
 	.cfi_offset x20, -32
 	str	x0, [sp, #0]
@@ -1060,8 +1060,8 @@ Lk_scribble_s16_block0:
 	; return v2
 	mov	x0, x9
 	ldp	x20, x19, [sp, #16]
-	add	sp, sp, #32
-	ldp	x29, x30, [sp], #16
+	ldp	x29, x30, [sp, #32]
+	add	sp, sp, #48
 	ret
 Lk_scribble_s16_end:
 	.cfi_endproc
@@ -1097,13 +1097,13 @@ _k_k_big:
 Lk_k_big_begin:
 	; regalloc: v0=x19 v1=x9 v2=x9
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
+	sub	sp, sp, #80
+	stp	x20, x19, [sp, #48]
+	stp	x29, x30, [sp, #64]
+	add	x29, sp, #64
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	sub	sp, sp, #64
-	stp	x20, x19, [x29, #-16]
 	.cfi_offset x19, -24
 	.cfi_offset x20, -32
 	mov	x19, x0
@@ -1129,8 +1129,8 @@ Lk_k_big_block0:
 	; return v2
 	mov	x0, x9
 	ldp	x20, x19, [sp, #48]
-	add	sp, sp, #64
-	ldp	x29, x30, [sp], #16
+	ldp	x29, x30, [sp, #64]
+	add	sp, sp, #80
 	ret
 Lk_k_big_end:
 	.cfi_endproc
@@ -1443,16 +1443,16 @@ _k_roundtrip:
 Lk_roundtrip_begin:
 	; regalloc: v0=x19 v1=x20 v2=x21 v3=x19 v4=x9 v5=x9
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
+	sub	sp, sp, #160
+	stp	x22, x21, [sp, #112]
+	stp	x20, x19, [sp, #128]
+	stp	x29, x30, [sp, #144]
+	add	x29, sp, #144
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	sub	sp, sp, #144
-	stp	x20, x19, [x29, #-16]
 	.cfi_offset x19, -24
 	.cfi_offset x20, -32
-	stp	x22, x21, [x29, #-32]
 	.cfi_offset x21, -40
 	.cfi_offset x22, -48
 	mov	x19, x0
@@ -1496,8 +1496,8 @@ Lk_roundtrip_block0:
 	mov	x0, x9
 	ldp	x22, x21, [sp, #112]
 	ldp	x20, x19, [sp, #128]
-	add	sp, sp, #144
-	ldp	x29, x30, [sp], #16
+	ldp	x29, x30, [sp, #144]
+	add	sp, sp, #160
 	ret
 Lk_roundtrip_end:
 	.cfi_endproc

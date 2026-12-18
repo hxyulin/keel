@@ -405,7 +405,8 @@ fn darwin_saved_registers_take_compact_unwind() {
         "decl @external(i64) -> i64\n\
          func @one(i64) -> i64 {\nblock0(v0:i64):\n v1 = call @external(v0)\n v2 = iadd v0, v1\n return v2\n}\n\
          func @three(i64, i64, i64) -> i64 {\nblock0(v0:i64, v1:i64, v2:i64):\n v3 = call @external(v0)\n v4 = iadd v3, v0\n v5 = iadd v4, v1\n v6 = iadd v5, v2\n return v6\n}\n\
-         func @float(i64, f64) -> f64 {\nblock0(v0:i64, v1:f64):\n v2 = call @external(v0)\n v3 = sitofp.f64 v2\n v4 = fadd v3, v1\n return v4\n}\n",
+         func @float(i64, f64) -> f64 {\nblock0(v0:i64, v1:f64):\n v2 = call @external(v0)\n v3 = sitofp.f64 v2\n v4 = fadd v3, v1\n return v4\n}\n\
+         func @local(i64) -> i64 {\n ss0 = stack_slot 16, align 8\nblock0(v0:i64):\n v1 = stack_addr ss0\n v2 = ptrtoint.i64 v1\n v3 = call @external(v2)\n v4 = iadd v0, v3\n return v4\n}\n",
     )
     .unwrap();
     for (selection, allocation) in [
@@ -425,7 +426,12 @@ fn darwin_saved_registers_take_compact_unwind() {
         assert!(!has_eh_frame(&object), "{selection:?}: {encodings:x?}");
         if allocation == AllocationTier::Full {
             // Frame mode with x19/x20, with x19/x20 and x21/x22, and with d8/d9.
-            assert_eq!(encodings, [0x0400_0001, 0x0400_0003, 0x0400_0100]);
+            // Adding local storage keeps the first function's encoding
+            // even when the prologue allocates the whole frame at once.
+            assert_eq!(
+                encodings,
+                [0x0400_0001, 0x0400_0003, 0x0400_0100, 0x0400_0001]
+            );
             let text = request.text(&module).unwrap();
             assert!(text.contains("stp\tx20, x19, "), "{text}");
             assert!(text.contains("stp\tx22, x21, "), "{text}");

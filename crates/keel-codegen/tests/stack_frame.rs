@@ -753,10 +753,25 @@ func @f(i64, i64) -> i64 cc(c) {{
         options.goal = goal;
         let request = keel_codegen::Request::new(target, pipeline).emission(options);
         let text = request.text(&module).unwrap();
-        let end = text.find("\tldp\tx29, x30, [sp], #16\n").expect(&text);
+        let end = text
+            .find("\tldp\tx29, x30, [sp], #16\n")
+            .or_else(|| text.find("\tret\n"))
+            .expect(&text);
         let lines = text[..end].lines().filter(|line| !line.contains(".cfi"));
         let lines: Vec<_> = lines.map(|line| line.trim().replace('\t', " ")).collect();
-        lines[lines.len() - 2..].join("; ")
+        if lines[lines.len() - 2].starts_with("ldp x29, x30") {
+            assert!(
+                lines.contains(&lines[lines.len() - 2].replacen("ldp", "stp", 1)),
+                "{text}"
+            );
+            assert!(
+                lines.contains(&lines[lines.len() - 1].replacen("add", "sub", 1)),
+                "{text}"
+            );
+            lines[lines.len() - 3..].join("; ")
+        } else {
+            lines[lines.len() - 2..].join("; ")
+        }
     };
     let slot = |size: usize, align: usize| {
         format!(
@@ -775,7 +790,14 @@ func @f(i64, i64) -> i64 cc(c) {{
             slot(16, 8),
             darwin,
             speed,
-            "ldp x20, x19, [sp, #16]; add sp, sp, #32",
+            "ldp x20, x19, [sp, #16]; ldp x29, x30, [sp, #32]; add sp, sp, #48",
+        ),
+        // The last aligned frame record in range of a pair load.
+        (
+            slot(480, 8),
+            darwin,
+            speed,
+            "ldp x20, x19, [sp, #480]; ldp x29, x30, [sp, #496]; add sp, sp, #512",
         ),
         // The last offset a pair load encodes, and the first it does not.
         (

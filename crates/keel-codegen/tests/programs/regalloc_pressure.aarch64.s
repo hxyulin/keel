@@ -6,25 +6,25 @@ _pressure:
 Lpressure_begin:
 	; regalloc: v0=x9 v1=x10 v2=[sp, #0] v3=x11 v4=[sp, #8] v5=x12 v6=[sp, #16] v7=x13 v8=[sp, #24] v9=x14 v10=[sp, #32] v11=x15 v12=[sp, #40] v13=x19 v14=[sp, #48] v15=x20 v16=[sp, #56] v17=x21 v18=[sp, #64] v19=x22 v20=x22 v21=x23 v22=x23 v23=x24 v24=x24 v25=x25 v26=x25 v27=x26 v28=x26 v29=x27 v30=x27 v31=x28 v32=x28 v33=x10 v34=x10 v35=x11 v36=x11 v37=x12 v38=x12 v39=x13 v40=x13 v41=x14 v42=x14 v43=x15 v44=x15 v45=x19 v46=x19 v47=x20 v48=x9 v49=x20 v50=x21 v51=x21 v52=x9 v53=x9 v54=x9 v55=x9 v56=x9 v57=x9 v58=x9 v59=x9 v60=x9 v61=x9 v62=x9 v63=x9 v64=x9 v65=x9 v66=x9 v67=x9 v68=x9 v69=x9 v70=x9 v71=x9 v72=x9 v73=x9 v74=x9 v75=x9 v76=x9 v77=x9 v78=x9 v79=x9 v80=x9 v81=x9 v82=x9 v83=x9 v84=x9 v85=x9 v86=x9 v87=x9 v88=x9 v89=x9 v90=x9 v91=x9 v92=x9 v93=x9 v94=x9 v95=x9 v96=x9 v97=x9 v98=x9
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
+	sub	sp, sp, #176
+	stp	x28, x27, [sp, #80]
+	stp	x26, x25, [sp, #96]
+	stp	x24, x23, [sp, #112]
+	stp	x22, x21, [sp, #128]
+	stp	x20, x19, [sp, #144]
+	stp	x29, x30, [sp, #160]
+	add	x29, sp, #160
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	sub	sp, sp, #160
-	stp	x20, x19, [x29, #-16]
 	.cfi_offset x19, -24
 	.cfi_offset x20, -32
-	stp	x22, x21, [x29, #-32]
 	.cfi_offset x21, -40
 	.cfi_offset x22, -48
-	stp	x24, x23, [x29, #-48]
 	.cfi_offset x23, -56
 	.cfi_offset x24, -64
-	stp	x26, x25, [x29, #-64]
 	.cfi_offset x25, -72
 	.cfi_offset x26, -80
-	stp	x28, x27, [x29, #-80]
 	.cfi_offset x27, -88
 	.cfi_offset x28, -96
 	mov	x9, x0
@@ -226,8 +226,8 @@ Lpressure_block0:
 	ldp	x24, x23, [sp, #112]
 	ldp	x22, x21, [sp, #128]
 	ldp	x20, x19, [sp, #144]
-	add	sp, sp, #160
-	ldp	x29, x30, [sp], #16
+	ldp	x29, x30, [sp, #160]
+	add	sp, sp, #176
 	ret
 Lpressure_end:
 	.cfi_endproc
@@ -238,25 +238,25 @@ _pressure_call:
 Lpressure_call_begin:
 	; regalloc: v0=x19 v1=x9 v2=[sp, #0] v3=x9 v4=[sp, #8] v5=x9 v6=[sp, #16] v7=x9 v8=[sp, #24] v9=x9 v10=[sp, #32] v11=x9 v12=[sp, #40] v13=x9 v14=[sp, #48] v15=x9 v16=[sp, #56] v17=x9 v18=[sp, #64] v19=x9 v20=[sp, #72] v21=x9 v22=[sp, #80] v23=x9 v24=[sp, #88] v25=x9 v26=[sp, #96] v27=x9 v28=[sp, #104] v29=x9 v30=x25 v31=x9 v32=x26 v33=x9 v34=x27 v35=x9 v36=x28 v37=x9 v38=x20 v39=x9 v40=x21 v41=x9 v42=x22 v43=x9 v44=x23 v45=x9 v46=x24 v47=x9 v48=x19 v49=x9 v50=x10 v51=x10 v52=x10 v53=x10 v54=x10 v55=x10 v56=x10 v57=x10 v58=x10 v59=x10 v60=x10 v61=x10 v62=x10 v63=x10 v64=x10 v65=x10 v66=x10 v67=x10 v68=x10 v69=x10 v70=x10 v71=x10 v72=x10 v73=x10 v74=x10 v75=x10 v76=x10 v77=x10 v78=x10 v79=x10 v80=x10 v81=x10 v82=x10 v83=x10 v84=x10 v85=x10 v86=x10 v87=x10 v88=x10 v89=x10 v90=x10 v91=x10 v92=x10 v93=x10 v94=x10 v95=x10 v96=x10 v97=x9 v98=x9
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
+	sub	sp, sp, #208
+	stp	x28, x27, [sp, #112]
+	stp	x26, x25, [sp, #128]
+	stp	x24, x23, [sp, #144]
+	stp	x22, x21, [sp, #160]
+	stp	x20, x19, [sp, #176]
+	stp	x29, x30, [sp, #192]
+	add	x29, sp, #192
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	sub	sp, sp, #192
-	stp	x20, x19, [x29, #-16]
 	.cfi_offset x19, -24
 	.cfi_offset x20, -32
-	stp	x22, x21, [x29, #-32]
 	.cfi_offset x21, -40
 	.cfi_offset x22, -48
-	stp	x24, x23, [x29, #-48]
 	.cfi_offset x23, -56
 	.cfi_offset x24, -64
-	stp	x26, x25, [x29, #-64]
 	.cfi_offset x25, -72
 	.cfi_offset x26, -80
-	stp	x28, x27, [x29, #-80]
 	.cfi_offset x27, -88
 	.cfi_offset x28, -96
 	mov	x19, x0
@@ -472,8 +472,8 @@ Lpressure_call_block0:
 	ldp	x24, x23, [sp, #144]
 	ldp	x22, x21, [sp, #160]
 	ldp	x20, x19, [sp, #176]
-	add	sp, sp, #192
-	ldp	x29, x30, [sp], #16
+	ldp	x29, x30, [sp, #192]
+	add	sp, sp, #208
 	ret
 Lpressure_call_end:
 	.cfi_endproc

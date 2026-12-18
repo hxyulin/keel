@@ -6,13 +6,13 @@ _main:
 Lmain_begin:
 	; regalloc: v0=x19 v1=x9 v2=x9 v3=x9 v4=x20 v6=x10 v7=x10 v8=x10 v10=x10 v11=x10 v12=x11 v13=x9 v14=x9 v15=x10 v16=x10 v17=x10 v18=x11 v19=x10 v20=x10 v21=x11 v22=x9 v23=x9 v25=x9 v26=x10 v27=x9
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
+	sub	sp, sp, #80
+	stp	x20, x19, [sp, #48]
+	stp	x29, x30, [sp, #64]
+	add	x29, sp, #64
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	sub	sp, sp, #64
-	stp	x20, x19, [x29, #-16]
 	.cfi_offset x19, -24
 	.cfi_offset x20, -32
 Lmain_block0:
@@ -85,8 +85,8 @@ Lmain_block3:
 	; return v27
 	mov	x0, x9
 	ldp	x20, x19, [sp, #48]
-	add	sp, sp, #64
-	ldp	x29, x30, [sp], #16
+	ldp	x29, x30, [sp, #64]
+	add	sp, sp, #80
 	ret
 Lmain_end:
 	.cfi_endproc

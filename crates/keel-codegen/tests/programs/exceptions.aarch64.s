@@ -324,19 +324,19 @@ Lk_invoke_storage_begin:
 	.cfi_startproc
 	.cfi_personality 155, ___gxx_personality_v0
 	.cfi_lsda 16, Lk_invoke_storage_lsda
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
+	sub	sp, sp, #144
+	stp	x24, x23, [sp, #80]
+	stp	x22, x21, [sp, #96]
+	stp	x20, x19, [sp, #112]
+	stp	x29, x30, [sp, #128]
+	add	x29, sp, #128
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	sub	sp, sp, #128
-	stp	x20, x19, [x29, #-16]
 	.cfi_offset x19, -24
 	.cfi_offset x20, -32
-	stp	x22, x21, [x29, #-32]
 	.cfi_offset x21, -40
 	.cfi_offset x22, -48
-	stp	x24, x23, [x29, #-48]
 	.cfi_offset x23, -56
 	.cfi_offset x24, -64
 	mov	x9, x0
@@ -409,8 +409,8 @@ Lk_invoke_storage_block2:
 	ldp	x24, x23, [sp, #80]
 	ldp	x22, x21, [sp, #96]
 	ldp	x20, x19, [sp, #112]
-	add	sp, sp, #128
-	ldp	x29, x30, [sp], #16
+	ldp	x29, x30, [sp, #128]
+	add	sp, sp, #144
 	ret
 Lk_invoke_storage_block1:
 	; v13 = load.i64 v3
@@ -420,8 +420,8 @@ Lk_invoke_storage_block1:
 	ldp	x24, x23, [sp, #80]
 	ldp	x22, x21, [sp, #96]
 	ldp	x20, x19, [sp, #112]
-	add	sp, sp, #128
-	ldp	x29, x30, [sp], #16
+	ldp	x29, x30, [sp, #128]
+	add	sp, sp, #144
 	ret
 Lk_invoke_storage_end:
 	.cfi_endproc
@@ -1095,25 +1095,25 @@ Lk_rotate_begin:
 	.cfi_startproc
 	.cfi_personality 155, ___gxx_personality_v0
 	.cfi_lsda 16, Lk_rotate_lsda
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
+	sub	sp, sp, #128
+	stp	x28, x27, [sp, #32]
+	stp	x26, x25, [sp, #48]
+	stp	x24, x23, [sp, #64]
+	stp	x22, x21, [sp, #80]
+	stp	x20, x19, [sp, #96]
+	stp	x29, x30, [sp, #112]
+	add	x29, sp, #112
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	sub	sp, sp, #112
-	stp	x20, x19, [x29, #-16]
 	.cfi_offset x19, -24
 	.cfi_offset x20, -32
-	stp	x22, x21, [x29, #-32]
 	.cfi_offset x21, -40
 	.cfi_offset x22, -48
-	stp	x24, x23, [x29, #-48]
 	.cfi_offset x23, -56
 	.cfi_offset x24, -64
-	stp	x26, x25, [x29, #-64]
 	.cfi_offset x25, -72
 	.cfi_offset x26, -80
-	stp	x28, x27, [x29, #-80]
 	.cfi_offset x27, -88
 	.cfi_offset x28, -96
 	mov	x9, x0
@@ -1248,8 +1248,8 @@ Lk_rotate_block2:
 	ldp	x24, x23, [sp, #64]
 	ldp	x22, x21, [sp, #80]
 	ldp	x20, x19, [sp, #96]
-	add	sp, sp, #112
-	ldp	x29, x30, [sp], #16
+	ldp	x29, x30, [sp, #112]
+	add	sp, sp, #128
 	ret
 Lk_rotate_inst15_unwind:
 	mov	x28, x21

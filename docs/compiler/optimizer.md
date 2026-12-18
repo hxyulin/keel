@@ -1444,6 +1444,13 @@ back edges meet only when this ends every move: each parameter that needed one
 must get such a sum. Otherwise the move and its jump would remain after the
 copied test, and the loop stays as it is.
 
+Full can rotate just the direct back edge of a byte scan. One edge
+increments the index and keeps the slice. The other restarts on a new slice
+based on the address of the byte just read. The restart still passes through
+the original guard. When the load and the restart are the only users of that
+address, the pass recomputes it at the restart so the load can use indexed
+addressing. A second use of the increment prevents this rotation.
+
 A loop of at most four body blocks with one latch may carry a header result,
 such as the `i + 4` of `i + 4 <= n`, into its body. The carried value becomes a
 second induction variable with its own move on the back edge. Larger loops and
@@ -1453,7 +1460,7 @@ parameters alone.
 The pass forwards the current header values as block arguments through up to
 twelve downstream blocks dominated by the original header. Existing edge
 arguments still reach shared tails. Source locations in the loop, debugger
-variable homes and cyclic bodies reject rotation. Empty lexical scopes alone
+variable homes and cycles inside the region being rotated reject rotation. Empty lexical scopes alone
 allow rotation.
 
 A loop that contains calls rotates only when some path from the first body

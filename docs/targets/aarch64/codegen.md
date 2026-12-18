@@ -403,7 +403,7 @@ x29                 saved x29, x30
 Outgoing arguments must be at `sp` when a call is made. Spill slots come right
 after them so `ldr x, [sp, #imm]` reaches them (at most 4095 × 8 bytes).
 
-The prologue pushes the frame record with `stp x29, x30, [sp, #-16]!` and sets
+The usual prologue pushes the frame record with `stp x29, x30, [sp, #-16]!` and sets
 x29. It then lowers `sp` once for the save area and the rest of the frame, and
 stores pair `k` at `x29 - 16 * (k + 1)`. Without a local frame, the pre-indexed
 store of the lowest pair makes that adjustment:
@@ -438,7 +438,7 @@ from which the system assembler derives the same encoding.
 Linux unwinds from `.eh_frame` alone: it pairs the used registers in ascending
 order (`stp x19, x20`), and an odd one out is stored alone in its 16 bytes.
 
-The epilogue loads each pair from the same place, moves `sp` up to the frame
+The corresponding epilogue loads each pair from the same place, moves `sp` up to the frame
 record and runs `ldp x29, x30, [sp], #16`. No save or restore waits on
 another's `sp` writeback, and the restores read memory above `sp`. There are
 two forms of the same length:
@@ -461,6 +461,24 @@ where the prologue left it: no `stack_alloc`, no realigned frame, no inline
 assembly. The save area and the frame together must be under 4096 bytes, the
 range of one `add`. A pair more than 504 bytes above `sp` is out of reach of
 `ldp` and is loaded from x29.
+
+When the fixed Darwin frame has both local storage and saved pairs, and
+the frame record fits within 504 bytes of the final `sp`, speed builds
+allocate the whole frame with one subtraction. All stores use offsets from
+that `sp`, so none needs the new x29. The epilogue loads the record before
+releasing the whole frame with one addition. For 16 bytes of locals and one
+saved pair the layout is unchanged.
+
+```text
+sub sp, sp, #48
+stp x20, x19, [sp, #16]
+stp x29, x30, [sp, #32]
+add x29, sp, #32
+...
+ldp x20, x19, [sp, #16]
+ldp x29, x30, [sp, #32]
+add sp, sp, #48
+```
 
 The first form does not depend on the size of the frame or on dynamic
 allocation. Functions compiled for size keep it, because equal epilogues are

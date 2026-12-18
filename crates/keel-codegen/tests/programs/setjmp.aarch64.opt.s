@@ -6,25 +6,25 @@ _k_setjmp:
 Lk_setjmp_begin:
 	; regalloc: v0=x19 v1=x10 v2=x10 v3=x9 v5=x10 v7=x10 v9=x10 v11=x10 v13=x10 v15=x10 v17=x10 v19=x10 v21=x10 v23=x10 v25=x10 v27=x10 v29=x9 v30=x9 v33=x9 v34=[sp, #0] v35=[sp, #8] v37=[sp, #16] v39=x12 v41=x13 v43=x14 v45=x15 v47=x20 v49=x21 v51=x22 v53=x23 v55=x24 v57=x25 v59=x26 v61=x27 v63=x28 v65=x9 v67=x10 v69=x11 v70=x11 v71=x11 v72=x11 v73=x11 v74=x11 v75=x11 v76=x11 v77=x11 v78=x11 v79=x11 v80=x11 v81=x11 v82=x11 v83=x11 v84=x9 v85=x9 v86=x10 v87=x9 v88=x9 v89=x9 v90=x9 v91=x9 v92=x9 v93=x9 v94=x9 v95=x9 v96=x9 v97=x9 v98=x9 v99=x9 v100=x9 v102=x10
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
+	sub	sp, sp, #320
+	stp	x28, x27, [sp, #224]
+	stp	x26, x25, [sp, #240]
+	stp	x24, x23, [sp, #256]
+	stp	x22, x21, [sp, #272]
+	stp	x20, x19, [sp, #288]
+	stp	x29, x30, [sp, #304]
+	add	x29, sp, #304
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	sub	sp, sp, #304
-	stp	x20, x19, [x29, #-16]
 	.cfi_offset x19, -24
 	.cfi_offset x20, -32
-	stp	x22, x21, [x29, #-32]
 	.cfi_offset x21, -40
 	.cfi_offset x22, -48
-	stp	x24, x23, [x29, #-48]
 	.cfi_offset x23, -56
 	.cfi_offset x24, -64
-	stp	x26, x25, [x29, #-64]
 	.cfi_offset x25, -72
 	.cfi_offset x26, -80
-	stp	x28, x27, [x29, #-80]
 	.cfi_offset x27, -88
 	.cfi_offset x28, -96
 	mov	x19, x0
@@ -116,8 +116,8 @@ Lk_setjmp_block2:
 	ldp	x24, x23, [sp, #256]
 	ldp	x22, x21, [sp, #272]
 	ldp	x20, x19, [sp, #288]
-	add	sp, sp, #304
-	ldp	x29, x30, [sp], #16
+	ldp	x29, x30, [sp, #304]
+	add	sp, sp, #320
 	ret
 Lk_setjmp_block1:
 	; v33 = iconst.i64 101
@@ -239,25 +239,25 @@ _k_setjmp_swapped:
 Lk_setjmp_swapped_begin:
 	; regalloc: v0=x19 v1=x10 v2=x10 v3=x9 v5=x10 v7=x10 v9=x10 v11=x10 v13=x10 v15=x10 v17=x10 v19=x10 v21=x10 v23=x10 v25=x10 v27=x10 v29=x9 v30=x9 v33=x9 v34=[sp, #0] v35=[sp, #8] v37=[sp, #16] v39=x12 v41=x13 v43=x14 v45=x15 v47=x20 v49=x21 v51=x22 v53=x23 v55=x24 v57=x25 v59=x26 v61=x27 v63=x28 v65=x9 v67=x10 v69=x11 v70=x11 v71=x11 v72=x11 v73=x11 v74=x11 v75=x11 v76=x11 v77=x11 v78=x11 v79=x11 v80=x11 v81=x11 v82=x11 v83=x11 v84=x9 v85=x9 v86=x10 v87=x9 v88=x9 v89=x9 v90=x9 v91=x9 v92=x9 v93=x9 v94=x9 v95=x9 v96=x9 v97=x9 v98=x9 v99=x9 v100=x9 v102=x10
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
+	sub	sp, sp, #320
+	stp	x28, x27, [sp, #224]
+	stp	x26, x25, [sp, #240]
+	stp	x24, x23, [sp, #256]
+	stp	x22, x21, [sp, #272]
+	stp	x20, x19, [sp, #288]
+	stp	x29, x30, [sp, #304]
+	add	x29, sp, #304
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	sub	sp, sp, #304
-	stp	x20, x19, [x29, #-16]
 	.cfi_offset x19, -24
 	.cfi_offset x20, -32
-	stp	x22, x21, [x29, #-32]
 	.cfi_offset x21, -40
 	.cfi_offset x22, -48
-	stp	x24, x23, [x29, #-48]
 	.cfi_offset x23, -56
 	.cfi_offset x24, -64
-	stp	x26, x25, [x29, #-64]
 	.cfi_offset x25, -72
 	.cfi_offset x26, -80
-	stp	x28, x27, [x29, #-80]
 	.cfi_offset x27, -88
 	.cfi_offset x28, -96
 	mov	x19, x0
@@ -349,8 +349,8 @@ Lk_setjmp_swapped_block2:
 	ldp	x24, x23, [sp, #256]
 	ldp	x22, x21, [sp, #272]
 	ldp	x20, x19, [sp, #288]
-	add	sp, sp, #304
-	ldp	x29, x30, [sp], #16
+	ldp	x29, x30, [sp, #304]
+	add	sp, sp, #320
 	ret
 Lk_setjmp_swapped_block1:
 	; v33 = iconst.i64 101

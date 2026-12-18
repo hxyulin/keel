@@ -57,25 +57,25 @@ _rotate_many:
 Lrotate_many_begin:
 	; regalloc: v0=x9 v1=[sp, #0] v2=x11 v3=[sp, #8] v4=x12 v5=[sp, #16] v6=x13 v7=[sp, #24] v8=x14 v9=[sp, #32] v10=x15 v11=x15 v12=x19 v13=x19 v14=x20 v15=x20 v16=x21 v17=x21 v18=x22 v19=x22 v20=x23 v21=x23 v22=x24 v23=x24 v24=x25 v25=x25 v26=x26 v27=x26 v28=x27 v29=x27 v30=x28 v31=x28 v32=x10 v33=x10 v34=x11 v35=x11 v36=x12 v37=x12 v38=x13 v39=x13 v40=x14 v41=x9 v42=x9 v43=x10 v44=x11 v45=x12 v46=x13 v47=x14 v48=x15 v49=x19 v50=x20 v51=x21 v52=x22 v53=x23 v54=x24 v55=x25 v56=x26 v57=[sp, #0] v58=[sp, #8] v59=[sp, #16] v60=[sp, #24] v61=[sp, #32] v62=x28 v63=x27 v65=x27 v66=x27 v67=x27 v68=x28 v69=x28 v70=x9 v71=x9 v72=x9 v73=x9 v74=x9 v75=x9 v76=x9 v77=x9 v78=x9 v79=x9 v80=x9 v81=x9 v82=x9 v83=x9 v84=x9 v85=x9 v86=x9 v87=x9 v88=x9 v89=x9 v90=x9 v91=x9 v92=x9 v93=x9 v94=x9 v95=x9 v96=x9 v97=x9 v98=x9 v99=x9 v100=x9 v101=x9 v102=x9 v103=x9 v104=x9 v105=x9 v106=x9 v107=x9 v108=x9
 	.cfi_startproc
-	stp	x29, x30, [sp, #-16]!
-	mov	x29, sp
+	sub	sp, sp, #144
+	stp	x28, x27, [sp, #48]
+	stp	x26, x25, [sp, #64]
+	stp	x24, x23, [sp, #80]
+	stp	x22, x21, [sp, #96]
+	stp	x20, x19, [sp, #112]
+	stp	x29, x30, [sp, #128]
+	add	x29, sp, #128
 	.cfi_def_cfa x29, 16
 	.cfi_offset x30, -8
 	.cfi_offset x29, -16
-	sub	sp, sp, #128
-	stp	x20, x19, [x29, #-16]
 	.cfi_offset x19, -24
 	.cfi_offset x20, -32
-	stp	x22, x21, [x29, #-32]
 	.cfi_offset x21, -40
 	.cfi_offset x22, -48
-	stp	x24, x23, [x29, #-48]
 	.cfi_offset x23, -56
 	.cfi_offset x24, -64
-	stp	x26, x25, [x29, #-64]
 	.cfi_offset x25, -72
 	.cfi_offset x26, -80
-	stp	x28, x27, [x29, #-80]
 	.cfi_offset x27, -88
 	.cfi_offset x28, -96
 	mov	x9, x0
@@ -300,8 +300,8 @@ Lrotate_many_block2:
 	ldp	x24, x23, [sp, #80]
 	ldp	x22, x21, [sp, #96]
 	ldp	x20, x19, [sp, #112]
-	add	sp, sp, #128
-	ldp	x29, x30, [sp], #16
+	ldp	x29, x30, [sp, #128]
+	add	sp, sp, #144
 	ret
 Lrotate_many_end:
 	.cfi_endproc
