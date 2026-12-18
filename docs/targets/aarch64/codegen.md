@@ -633,6 +633,7 @@ counts the roots each one claimed.
 | `aarch64-replicate-load` | backend | Load splatted to every lane, as LD1R |
 | `aarch64-vector-immediate` | backend | Zero splats and shifts by a splatted constant as immediates |
 | `aarch64-widening-add` | backend | Low-half widening added to an accumulator, as SADDW or UADDW |
+| `aarch64-add-carry` | backend | Add a zero-extended unsigned overflow bit to an i64 with ADDS and ADC |
 | `aarch64-vector-mla` | backend | Adjacent integer vector multiply and add with a single-use product, as MLA on 8-, 16- or 32-bit lanes |
 
 ### Apple M5 tuning
@@ -707,7 +708,7 @@ cover, the backend emits CBZ to the false destination instead of
 on i64 it tests all 64. Far branch relaxation may invert CBZ to CBNZ over B.
 A loaded or compared i8 or i16 uses CBZ too, because its definition clears the
 upper bits. Other narrow values keep a masked TST, and i128
-keeps ORR of both halves and CMP. A function containing inline assembly keeps
+keeps ORR of both halves and CMP. A function containing opaque inline assembly keeps
 CMP and B.cond for every `brif`, because a template can read NZCV without
 declaring it. The proof that no other generated sequence reads the removed
 flags is documented on `BrifTest` in `crates/keel-codegen/src/aarch64.rs`.
@@ -760,6 +761,11 @@ register as `csel`, `csinc` or `csinv`, and `cset` when the arms are 1 and 0.
   custom operand/constraint claims retain materialization. Selected arithmetic
   writes its allocated destination directly. Narrow overflow and multiplication
   retain their separate materialized flag paths.
+- An i64 `uadd_overflow` whose sum is dead can supply the carry for an
+  adjacent `uext.i64` and `iadd`. ADDS discards the sum into XZR and ADC
+  adds the carry to the other word. The flag and extension must each
+  have one use. Source locations, operand overrides and opaque inline
+  assembly prevent this combination.
 - Other overflow flags come from the condition flags (`adds` and `cset hs/vs`),
   from the high half of the product for 64-bit multiplication, and from a
   range check for i8 and i16, computed in 32 bits where it cannot overflow.
@@ -784,7 +790,12 @@ register as `csel`, `csinc` or `csinv`, and `cset` when the arms are 1 and 0.
   `ldar`/`stlr`; fences are `dmb ishld` (acquire) or `dmb ish`. AArch64 Linux
   targets baseline ARMv8.0 and uses load-exclusive/store-exclusive loops
   instead, ordered as the [target README](README.md) describes.
-- Inline assembly operands go in reserved registers that no value is
+- An empty template or a single plain block comment with one generic
+  register output tied to its only input can move the value directly
+  between allocated locations. It preserves the compiler barrier and
+  cannot observe NZCV. Fixed registers, register clobbers and executable
+  templates keep the usual staging.
+- Other inline assembly operands go in reserved registers that no value is
   allocated to. Inputs move in before the template and outputs out after it.
   Clobbering an allocatable caller-saved register makes the asm a call for
   the allocator; clobbered callee-saved registers are saved by the prologue.

@@ -467,6 +467,63 @@ fn overflow_branches_preserve_value_polarity_edges_and_spill_transport() {
 }
 
 #[test]
+fn add_carry_keeps_overflow_in_flags_across_spills() {
+    let src = "func @rounded(i64,i64,i64) -> i64 {
+block0(v0:i64,v1:i64,v2:i64):
+ v3,v4 = uadd_overflow v0,v1
+ v5 = uext.i64 v4
+ v6 = iadd v2,v5
+ return v6
+}";
+    let commuted = src
+        .replace("@rounded", "@commuted")
+        .replace("iadd v2,v5", "iadd v5,v2");
+    let module = keel_ir::parse(&format!("{src}\n{commuted}")).unwrap();
+    let oracle = native_oracle::PreparedOracle::new(
+        "add-carry",
+        r#"
+#include <assert.h>
+#include <stdint.h>
+extern uint64_t rounded(uint64_t, uint64_t, uint64_t);
+extern uint64_t commuted(uint64_t, uint64_t, uint64_t);
+int main(void) {
+    uint64_t inputs[] = {0, 1, UINT32_MAX, 1ULL << 63, UINT64_MAX};
+    for (int i=0; i<5; ++i) for (int j=0; j<5; ++j) for (int k=0; k<5; ++k) {
+        uint64_t a=inputs[i], b=inputs[j], high=inputs[k];
+        uint64_t expected = high + (a > UINT64_MAX - b);
+        assert(rounded(a,b,high) == expected);
+        assert(commuted(a,b,high) == expected);
+    }
+}
+"#,
+        &["-O2"],
+    );
+    for pools in [&keel_codegen::aarch64::REGISTERS, &SPILLED] {
+        let (text, object) =
+            compile_module(&module, SelectionTier::Full, AllocationTier::Full, pools);
+        assert_eq!(text.matches("\tadc\t").count(), 2, "{text}");
+        assert!(!text.contains("cset"), "{text}");
+        oracle.run(&object, "add carry");
+    }
+    for other in [
+        src.replace("iadd v2,v5", "iadd v3,v5"),
+        src.replace("iadd v2,v5", "iadd v5,v5"),
+        src.replace(
+            "return v6",
+            "v7 = uext.i64 v4\n v8 = iadd v6,v7\n return v8",
+        ),
+        src.replace("uadd_overflow", "sadd_overflow"),
+        src.replace(
+            "return v6",
+            "v7 = asm \"cset %0, hs\", \"=r\"() -> i64\n return v6",
+        ),
+    ] {
+        let (text, _) = compile(&other, SelectionTier::Full, AllocationTier::Full, &SPILLED);
+        assert!(!text.contains("\tadc\t"), "{text}");
+    }
+}
+
+#[test]
 fn overflow_flag_extra_users_and_intervening_work_keep_materialization() {
     for body in [
         "v4=uext.i64 v3\n brif v3,block1(v4),block1(v4)",

@@ -26,6 +26,7 @@ pub(crate) struct InstKinds {
     pub symbol_addr: bool,
     /// `umulhi`/`smulhi` or overflowing `umul`/`smul`.
     pub high_multiply: bool,
+    pub uadd_overflow: bool,
     pub select: bool,
     pub ptradd: bool,
     /// `icmp` or `fcmp`.
@@ -115,6 +116,10 @@ fn visit(
             slots.va_arg_home(*home);
         }
         InstData::InlineAsm { .. } => kinds.inline_asm = true,
+        InstData::Overflow {
+            op: OverflowOp::Uadd,
+            ..
+        } => kinds.uadd_overflow = true,
         InstData::LandingPad { .. } => kinds.landing_pad = true,
         InstData::EhTypeid { .. } => kinds.eh_typeid = true,
         InstData::Call { func: callee, .. } | InstData::Invoke { func: callee, .. } => {

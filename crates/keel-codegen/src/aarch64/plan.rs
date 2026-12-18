@@ -206,7 +206,7 @@ impl CallArea {
 pub(super) struct InlineAsmPlans {
     pub asm_saved: Vec<u8>,
     pub asm_float_saved: Vec<u8>,
-    pub has_inline_asm: bool,
+    pub has_opaque_asm: bool,
     pub asm_plans: HashMap<Inst, AsmPlan>,
 }
 
@@ -217,13 +217,12 @@ impl InlineAsmPlans {
         moves_sp: bool,
     ) -> Result<Self, String> {
         let (mut asm_saved, mut asm_float_saved) = (Vec::new(), Vec::new());
-        let mut has_inline_asm = false;
+        let mut has_opaque_asm = false;
         let mut asm_plans = HashMap::default();
         for (_, inst) in func.layout_insts().filter(|_| present.inline_asm) {
             let InstData::InlineAsm { asm, args } = func.inst_data(inst) else {
                 continue;
             };
-            has_inline_asm = true;
             let at = |message: String| format!("`{}`: {message}", func.display_inst(inst));
             for (&constraint, &arg) in asm.inputs.iter().zip(args) {
                 if let AsmOperand::Tied(out) = constraint
@@ -232,7 +231,9 @@ impl InlineAsmPlans {
                     return Err(at("different-width asm ties require the x86 backend".into()));
                 }
             }
-            asm_plans.insert(inst, AsmPlan::new(func, asm, args).map_err(at)?);
+            let plan = AsmPlan::new(func, asm, args).map_err(at)?;
+            has_opaque_asm |= !plan.passthrough;
+            asm_plans.insert(inst, plan);
             for clobber in &asm.clobbers {
                 let AsmClobber::Reg(r) = *clobber else {
                     continue;
@@ -256,7 +257,7 @@ impl InlineAsmPlans {
         Ok(Self {
             asm_saved,
             asm_float_saved,
-            has_inline_asm,
+            has_opaque_asm,
             asm_plans,
         })
     }
@@ -451,7 +452,7 @@ pub(super) struct Covers {
 
 impl Covers {
     pub fn select(
-        func: &Function,
+        has_opaque_asm: bool,
         pipeline: &crate::CodegenPipeline<'_>,
         facts: &crate::kinds::FunctionFacts<'_>,
         leaf_summaries: &leaf_calls::Summaries,
@@ -459,6 +460,7 @@ impl Covers {
         size: bool,
         linux: bool,
     ) -> Self {
+        let func = facts.func;
         let (present, uses) = (facts.kinds, &facts.machine_uses);
         let size_comparisons = size && !func.attrs.optnone;
         let immediate_operand = |data: &InstData| {
@@ -549,7 +551,7 @@ impl Covers {
             HashMap::default()
         };
         // Inline assembly may observe the leaves; such functions keep them.
-        let extended_adds = if present.ptradd && !present.inline_asm && extended_add {
+        let extended_adds = if present.ptradd && !has_opaque_asm && extended_add {
             extended_add::select(func, &mut selection, uses, size && !func.attrs.optnone)
         } else {
             HashMap::default()
@@ -559,7 +561,7 @@ impl Covers {
         let branch_masks =
             (size || selection.trees) && !func.attrs.optnone && present.brif && compare_branch;
         if (present.compare || branch_masks)
-            && !present.inline_asm
+            && !has_opaque_asm
             && selection.enabled(Cover::Aarch64MaskTest)
         {
             selection.fold_mask_tests(
@@ -578,11 +580,11 @@ impl Covers {
                 },
             );
         }
-        if present.compare && !present.inline_asm && selection.enabled(Cover::Aarch64CompareChain) {
+        if present.compare && !has_opaque_asm && selection.enabled(Cover::Aarch64CompareChain) {
             compare_chain::select(func, &mut selection, uses);
         }
         // Inline assembly can observe an earlier NZCV definition without a flag input.
-        if present.select && select_compare && !present.inline_asm {
+        if present.select && select_compare && !has_opaque_asm {
             selection.fuse_aarch64_selects(func, |data| immediate_operand(data).collect(), uses);
         }
         let packed_low_loads = if present.vector_splat && low {
@@ -608,6 +610,9 @@ impl Covers {
         if present.vector_mul && selection.enabled(Cover::Aarch64VectorMla) {
             vector::select_mla(facts, &mut selection);
         }
+        if present.uadd_overflow && !has_opaque_asm && selection.enabled(Cover::Aarch64AddCarry) {
+            overflow_branch::select_add_carry(facts, &mut selection);
+        }
         overflow_branch::select(func, &mut selection, uses);
         let mut fused_compares = if present.compare && present.brif && compare_branch {
             backend_scope!(CompareFusion);
@@ -620,7 +625,7 @@ impl Covers {
         } else {
             HashSet::default()
         };
-        if present.compare && present.brif && compare_branch && !present.inline_asm {
+        if present.compare && present.brif && compare_branch && !has_opaque_asm {
             fused_compares.extend(selection.fuse_distant_compares(
                 func,
                 |data| immediate_operand(data).collect(),

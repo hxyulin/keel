@@ -32,7 +32,7 @@ impl FunctionCompiler<'_> {
 
     fn compare_bit_test(&mut self, compare: Inst) -> Option<BrifTest> {
         if !(self.size_optimized || self.selection.trees && !self.func.attrs.optnone)
-            || self.has_inline_asm
+            || self.has_opaque_asm
             || self.selection.conditions.contains_key(&compare)
         {
             return None;
@@ -69,7 +69,7 @@ impl FunctionCompiler<'_> {
 
     /// An equality test against zero needs no flags.
     fn compare_zero_test(&mut self, compare: Inst) -> Option<BrifTest> {
-        if self.has_inline_asm
+        if self.has_opaque_asm
             || self.selection.conditions.contains_key(&compare)
             || self.selection.mask_tests.contains_key(&compare)
         {
@@ -319,7 +319,7 @@ impl FunctionCompiler<'_> {
                         },
                         // CBZ reads the whole register, so a narrow value
                         // needs known zero bits above its width.
-                        _ if !self.has_inline_asm
+                        _ if !self.has_opaque_asm
                             && (matches!(self.ty(cond), Type::I32 | Type::I64 | Type::Ptr)
                                 || self.zero_extended_narrow(cond)) =>
                         {

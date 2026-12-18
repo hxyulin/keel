@@ -1,4 +1,4 @@
-//! Preserve arithmetic flags for a single branch without materializing its boolean.
+//! Consume arithmetic flags directly in a branch or an add with carry.
 use super::*;
 use crate::cover::Cover;
 
@@ -107,5 +107,68 @@ pub(super) fn select(func: &Function, selection: &mut crate::select::Selection, 
         selection
             .overflow_branches
             .insert(branch, (producer, negate.is_some()));
+    }
+}
+
+/// When the low sum is dead, ADDS to the zero register supplies the
+/// only bit that the next word needs. Keep all three operations adjacent.
+pub(super) fn select_add_carry(
+    facts: &crate::kinds::FunctionFacts<'_>,
+    selection: &mut crate::select::Selection,
+) {
+    let f = facts.func;
+    for block in f.blocks() {
+        for &[lo, ext, add] in f.block_insts(block).array_windows() {
+            let InstData::Overflow {
+                op: OverflowOp::Uadd,
+                args: [x, y],
+            } = *f.inst_data(lo)
+            else {
+                continue;
+            };
+            let InstData::Convert {
+                op: ConvertOp::Uext,
+                ty: Type::I64,
+                arg,
+            } = *f.inst_data(ext)
+            else {
+                continue;
+            };
+            let InstData::Binary {
+                op: BinaryOp::Iadd,
+                args,
+            } = *f.inst_data(add)
+            else {
+                continue;
+            };
+            let results = f.inst_results(lo);
+            let carry = f.first_result(ext);
+            let uses = facts.raw_uses();
+            if f.resolve(arg) != results[1]
+                || f.value_type(x) != Type::I64
+                || uses[results[0].index()] != 0
+                || uses[results[1].index()] != 1
+                || uses[carry.index()] != 1
+                || [lo, ext, add].iter().any(|&i| {
+                    f.inst_loc(i).is_some()
+                        || !selection.is_free(i)
+                        || selection.has_operand_override(i)
+                })
+            {
+                continue;
+            }
+            let [a, b] = args.map(|v| f.resolve(v));
+            let high = if a == carry {
+                b
+            } else if b == carry {
+                a
+            } else {
+                continue;
+            };
+            selection.cover(lo);
+            selection.cover(ext);
+            selection.claim(Cover::Aarch64AddCarry, add);
+            selection.set_operands(add, vec![f.resolve(x), f.resolve(y), high]);
+        }
     }
 }

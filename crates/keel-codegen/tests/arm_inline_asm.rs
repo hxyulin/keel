@@ -175,6 +175,38 @@ block0(v0:i64):
     }
 }
 
+#[test]
+fn only_a_plain_tied_barrier_can_skip_register_staging() {
+    let source = r#"func @pass(i64) -> i64 {
+block0(v0:i64):
+ v1 = asm "/*%x0*/", "=&r,0,~{memory},~{cc}"(v0) -> i64
+ brif v1, block1, block2
+block1:
+ return v1
+block2:
+ return v0
+}"#;
+    let lower = |src: &str| compile(src, SelectionTier::Full, AllocationTier::Full, true).0;
+    let text = lower(source);
+    assert!(text.contains("/*x0*/"), "{text}");
+    assert!(
+        text.contains("\tcbz\t") || text.contains("\tcbnz\t"),
+        "{text}"
+    );
+    for other in [
+        source.replace("=&r", "={x0}"),
+        source.replace("~{cc}", "~{x5}"),
+        source.replace("/*%x0*/", "/*%x0*/ add %x0, %x0, #1 /*real*/"),
+    ] {
+        let text = lower(&other);
+        assert!(text.contains("\tcmp\t"), "{text}");
+        assert!(
+            !text.contains("\tcbz\t") && !text.contains("\tcbnz\t"),
+            "{text}"
+        );
+    }
+}
+
 fn large_spills() -> String {
     let mut source = String::new();
     for (name, count, output) in [("spill_input", 31, false), ("spill_output", 30, true)] {

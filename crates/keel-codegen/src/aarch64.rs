@@ -1026,7 +1026,7 @@ const MAX_FRAME_SIZE: usize = (1 << 24) - 16;
 /// defining instruction on every path through its lowering, and
 /// `aarch64/vector.rs` has no NZCV consumers. A new flag-consuming lowering must
 /// keep that property. Inline assembly can read NZCV without declaring it, so a
-/// function containing any `InlineAsm` keeps CMP and B.cond for every Brif.
+/// function with any opaque template keeps CMP and B.cond for every Brif.
 enum BrifTest {
     Flags(&'static str),
     Zero(Reg),
@@ -1097,7 +1097,7 @@ struct FunctionCompiler<'a> {
     fused_compares: HashSet<Value>,
     /// Inline assembly has no declared flag inputs. Preserve the old NZCV
     /// definitions throughout such functions, including across block edges.
-    has_inline_asm: bool,
+    has_opaque_asm: bool,
     asm_plans: HashMap<Inst, AsmPlan>,
     call_layouts: HashMap<Inst, abi::CallLayout>,
     /// Offset from `sp` of the area where calls put copies of big structs
@@ -1363,7 +1363,7 @@ impl<'a> FunctionCompiler<'a> {
             plan::AllocationPools::plan(pools, private_bank, extended_bank, &asm, moves_sp);
         let pools = allocation_pools.pools(pools);
         let mut covers = plan::Covers::select(
-            func,
+            asm.has_opaque_asm,
             pipeline,
             &facts,
             leaf_summaries,
@@ -1403,7 +1403,7 @@ impl<'a> FunctionCompiler<'a> {
         let plan::InlineAsmPlans {
             mut asm_saved,
             asm_float_saved,
-            has_inline_asm,
+            has_opaque_asm,
             asm_plans,
         } = asm;
         if spills.end > MAX_SLOT_OFFSET {
@@ -1488,7 +1488,7 @@ impl<'a> FunctionCompiler<'a> {
             && !func.attrs.naked
             && !func.sig.returns_twice
             && func.debug_vars.is_empty()
-            && !has_inline_asm
+            && !has_opaque_asm
         {
             let is_call = |data: &InstData| is_call(func, data);
             let returns_twice = |data: &InstData| lowering::returns_twice(func, data);
@@ -1547,7 +1547,7 @@ impl<'a> FunctionCompiler<'a> {
         let entry_shortcut = (goal == crate::CodegenGoal::Speed
             && pipeline.allocator.uses_bounded_allocation()
             && frame_size != 0
-            && !has_inline_asm
+            && !has_opaque_asm
             && module.files.is_empty()
             && func.debug_loc.is_none()
             && func.debug_vars.is_empty())
@@ -1566,7 +1566,7 @@ impl<'a> FunctionCompiler<'a> {
             );
         let share_returns = !func.attrs.optnone
             && !frameless
-            && !has_inline_asm
+            && !has_opaque_asm
             && func.personality.is_none()
             && !func.attrs.naked
             && !func.attrs.interrupt
@@ -1630,7 +1630,7 @@ impl<'a> FunctionCompiler<'a> {
             select_condition: "ne",
             early_edges,
             fused_compares,
-            has_inline_asm,
+            has_opaque_asm,
             asm_plans,
             call_layouts: calls.call_layouts,
             selection,
@@ -1664,7 +1664,7 @@ impl<'a> FunctionCompiler<'a> {
                 && goal == crate::CodegenGoal::Speed
                 && !moves_sp
                 && realign.is_none()
-                && !has_inline_asm,
+                && !has_opaque_asm,
             variadic_offset: 16 + (incoming as usize).next_multiple_of(8),
             frame_size,
             frameless,
@@ -2309,6 +2309,19 @@ impl<'a> FunctionCompiler<'a> {
                 let addr = self.replicate_loads[&inst];
                 self.vector_replicate_load(addr, result);
             }
+            Some(Cover::Aarch64AddCarry) => {
+                let args = self.selection.operands(self.func, inst);
+                let a = self.use_reg(args[0], S0);
+                let b = self.use_reg(args[1], S1);
+                self.mach(
+                    "adds",
+                    [Reg::XZR.into(), Reg::x(a).into(), Reg::x(b).into()],
+                );
+                let c = self.use_reg(args[2], S0);
+                let d = self.def_reg(result);
+                self.mach("adc", [Reg::x(d).into(), Reg::x(c).into(), Reg::XZR.into()]);
+                self.def_done(result, d);
+            }
             Some(Cover::Aarch64VectorMla) => {
                 let args = self.selection.operands(self.func, inst);
                 self.vector_mla(args.try_into().unwrap(), result);
@@ -2395,6 +2408,13 @@ impl<'a> FunctionCompiler<'a> {
             InstData::X86RflagsRegion { .. } => unreachable!("rejected x86 FLAGS region"),
             InstData::InlineAsm { ref args, .. } => {
                 let plan = self.asm_plans.remove(&inst).expect("asm was planned");
+                if plan.passthrough {
+                    if let Some(dst) = self.defined(func.first_result(inst)) {
+                        self.emit_move(dst, self.loc(args[0]));
+                    }
+                    self.out.inline_assembly(&plan.text);
+                    return;
+                }
                 for (r, i) in plan.initializers {
                     self.emit_move(asm_loc(r), self.loc(args[i]));
                 }
@@ -3249,7 +3269,7 @@ impl<'a> FunctionCompiler<'a> {
     }
 
     fn fixed_sret_stack_offset(&self, arg: Value) -> Option<usize> {
-        if self.has_inline_asm {
+        if self.has_opaque_asm {
             return None;
         }
         let value = self.func.resolve(arg);
@@ -3824,7 +3844,7 @@ impl<'a> FunctionCompiler<'a> {
         if from_sp {
             let total = Arg::imm(total as i64);
             self.mach("add", [Reg::SP.into(), Reg::SP.into(), total]);
-        } else if !saves.is_empty() || self.frame_size > 0 || self.has_inline_asm {
+        } else if !saves.is_empty() || self.frame_size > 0 || self.has_opaque_asm {
             self.native(
                 Opcode::ADD_64_addsub_imm,
                 [
@@ -5912,6 +5932,7 @@ fn asm_regs(
 
 /// Operand copies and rendered text validated before allocation/emission.
 struct AsmPlan {
+    passthrough: bool,
     initializers: Vec<(PhysReg, usize)>,
     outputs: Vec<(usize, PhysReg)>,
     gprs: u16,
@@ -5922,6 +5943,32 @@ impl AsmPlan {
     fn new(func: &Function, asm: &InlineAsm, args: &[Value]) -> Result<Self, String> {
         let regs = asm_regs(func, asm, args)?;
         let text = asm_text(func, asm, args, &regs)?;
+        // A single generic inout in an empty template or one plain comment
+        // only carries its input through the compiler barrier. Keep the asm
+        // in the IR and validate its modifiers before bypassing staging.
+        let body = text.trim();
+        let passthrough = matches!(
+            asm.outputs.as_slice(),
+            [(AsmOperand::Reg | AsmOperand::FloatReg, _)]
+        ) && asm.inputs == [AsmOperand::Tied(0)]
+            && !asm.clobbers.iter().any(|c| matches!(c, AsmClobber::Reg(_)))
+            && (body.is_empty()
+                || body
+                    .strip_prefix("/*")
+                    .and_then(|s| s.strip_suffix("*/"))
+                    .is_some_and(|s| {
+                        s.bytes()
+                            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b' ' | b'\t' | b'_'))
+                    }));
+        if passthrough {
+            return Ok(Self {
+                passthrough,
+                initializers: Vec::new(),
+                outputs: Vec::new(),
+                gprs: 0,
+                text,
+            });
+        }
         let n_out = asm.outputs.len();
         let mut initializers =
             lowering::asm_initializers(func, args, &regs[n_out..], |_, _, _| Ok(()))?;
@@ -5946,6 +5993,7 @@ impl AsmPlan {
             mask | 1u16.checked_shl(r.num.into()).unwrap_or(0)
         });
         Ok(Self {
+            passthrough,
             initializers,
             outputs,
             gprs,

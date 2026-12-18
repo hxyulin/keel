@@ -1038,8 +1038,11 @@ stores cover lengths of four to eight bytes. The original copy handles
 all other lengths.
 
 On AArch64 the same two-word path handles a dynamic `memmove` from
-`dst + 1` to `dst` at up to two sites per pass. Both loads precede both
-stores, so the move reads the original bytes even when the ranges overlap.
+`dst + 1` to `dst` at up to two sites per pass. For two or three bytes
+it uses two 16-bit chunks. For one byte it uses one byte load and store.
+All loads precede the stores, so the move reads the original bytes even
+when the ranges overlap. Lengths of zero or more than eight bytes keep
+the original move.
 
 At up to two sites per pass, AArch64 also specializes dynamic `memcpy`
 from the base of a stack slot that holds 16 to 32 bytes. It copies the

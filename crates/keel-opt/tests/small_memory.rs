@@ -263,8 +263,15 @@ block0(v0: ptr, v1: i64):
     keel_opt::run_passes_for_target(&mut module, &pass, Aarch64Neon).unwrap();
     keel_ir::verify_module(&module).unwrap();
     let f = &module.functions[0];
-    assert_eq!(f.blocks().count(), 4);
-    for len in [0usize, 3, 4, 5, 7, 8, 9] {
+    let widths: Vec<_> = f
+        .layout_insts()
+        .filter_map(|(_, inst)| match f.inst_data(inst) {
+            InstData::Load { ty, .. } => Some(bytes(*ty)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(widths, [4, 4, 2, 2, 1]);
+    for len in [0usize, 1, 2, 3, 4, 5, 7, 8, 9] {
         let mut vm = Interpreter::for_function(f);
         let mut expected: Vec<_> = (0..len as u8 + 2).collect();
         let base = vm.memory_mut().alloc_bytes(&expected, 1);

@@ -14,6 +14,7 @@ enum CopyPath {
     Empty,
     Record,
     ShortBuffer,
+    ByteShift,
     StackBuffer,
 }
 
@@ -63,7 +64,7 @@ fn buffer_copies(f: &Function, copies: &mut Vec<CopySite>) {
                     args: [base, offset],
                 },
             ) if f.resolve(*base) == f.resolve(dst) && int_const(f, *offset) == Some(1) => {
-                (CopyPath::ShortBuffer, &mut shifts)
+                (CopyPath::ByteShift, &mut shifts)
             }
             // Flush a small stack buffer, e.g. the digits of a number.
             (Intrinsic::Memcpy, InstData::StackAddr { slot })
@@ -220,7 +221,7 @@ fn short_buffer(f: &Function, dst: Value, src: Value, bytes: Value) -> Option<Co
 fn specialize(f: &mut Function, site: CopySite) {
     let CopySite {
         inst,
-        args: [dst, src, bytes],
+        args: [_, _, bytes],
         path,
     } = site;
     let block = f.inst_block(inst);
@@ -236,23 +237,29 @@ fn specialize(f: &mut Function, site: CopySite) {
         CopyPath::Empty => {
             f.ins(gate).brif(bytes, slow, &[], tail, &[]);
         }
-        CopyPath::Record => {
-            let fast = f.create_block();
-            let sixteen = f.ins(gate).iconst(Type::I64, 16);
-            let one = f.ins(gate).icmp(IntCC::Eq, bytes, sixteen);
-            f.ins(gate).brif(one, fast, &[], slow, &[]);
-            let flags = MemoryFlags {
-                trap_ub: !f.attrs.preserve_memory_faults,
-                ..MemoryFlags::default()
-            };
-            let emit = InsertPoint::End(fast);
-            let value = f
-                .ins(emit)
-                .load_with_flags(Type::Vector(VectorType::I8x16), src, flags);
-            f.ins(emit).store_with_flags(value, dst, flags);
-            f.ins(emit).jump(tail, &[]);
-        }
+        CopyPath::Record => copy_exact(
+            f,
+            gate,
+            site.args,
+            Type::Vector(VectorType::I8x16),
+            slow,
+            tail,
+        ),
         CopyPath::ShortBuffer => copy_chunks(f, gate, site.args, Type::I32, slow, tail),
+        CopyPath::ByteShift => {
+            let small = f.create_block();
+            let single = f.create_block();
+            copy_chunks(f, gate, site.args, Type::I32, small, tail);
+            copy_chunks(
+                f,
+                InsertPoint::End(small),
+                site.args,
+                Type::I16,
+                single,
+                tail,
+            );
+            copy_exact(f, InsertPoint::End(single), site.args, Type::I8, slow, tail);
+        }
         CopyPath::StackBuffer => {
             let medium = f.create_block();
             copy_chunks(
@@ -273,6 +280,30 @@ fn specialize(f: &mut Function, site: CopySite) {
             );
         }
     }
+}
+
+fn copy_exact(
+    f: &mut Function,
+    gate: InsertPoint,
+    [dst, src, bytes]: [Value; 3],
+    ty: Type,
+    fallback: Block,
+    tail: Block,
+) {
+    let fast = f.create_block();
+    let width = f
+        .ins(gate)
+        .iconst(Type::I64, i64::from(ty.bytes().unwrap()));
+    let fits = f.ins(gate).icmp(IntCC::Eq, bytes, width);
+    f.ins(gate).brif(fits, fast, &[], fallback, &[]);
+    let flags = MemoryFlags {
+        trap_ub: !f.attrs.preserve_memory_faults,
+        ..MemoryFlags::default()
+    };
+    let emit = InsertPoint::End(fast);
+    let value = f.ins(emit).load_with_flags(ty, src, flags);
+    f.ins(emit).store_with_flags(value, dst, flags);
+    f.ins(emit).jump(tail, &[]);
 }
 
 fn copy_chunks(
