@@ -171,6 +171,9 @@ pub(crate) fn scan_block(
                     aliases.marker_keeps(func, inst, fact.addr, ty.bytes())
                 });
             }
+            // Register-only NEON operations stay pinned for FPCR/FPSR, but
+            // cannot invalidate a successful read. Memory forms still fence.
+            InstData::Neon { op, .. } if op.memory().is_none() => {}
             ref data if data.memory_effects().may_write() => facts.clear(),
             _ => {}
         }

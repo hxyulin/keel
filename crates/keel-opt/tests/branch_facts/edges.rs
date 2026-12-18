@@ -72,6 +72,45 @@ block6(v23: i64):
 }
 
 #[test]
+fn a_tied_register_barrier_does_not_prevent_threading_an_unrelated_join() {
+    for pass in ["thread-edges", "thread-boolean-edges"] {
+        for (template, expected) in [("/*%x[0]*/", 1), ("/*%x[0]*/ nop /*x*/", 2)] {
+            let mut module = keel_ir::parse(&format!(
+                r#"func @f(i64, i64) -> i64 {{
+block0(v0: i64, v1: i64):
+ v2 = asm "{template}", "=&r,0,~{{memory}},~{{cc}}"(v0) -> i64
+ brif v2, block1, block2
+block1:
+ v3 = iconst.i64 1
+ jump block3(v3)
+block2:
+ v4 = iconst.i64 0
+ jump block3(v4)
+block3(v5: i64):
+ brif v5, block4, block5
+block4:
+ return v2
+block5:
+ return v1
+}}"#
+            ))
+            .unwrap();
+            keel_ir::verify_module(&module).unwrap();
+            keel_opt::run_passes_for_target(
+                &mut module,
+                &[pass],
+                keel_opt::VectorTarget::Aarch64Neon,
+            )
+            .unwrap();
+            keel_ir::verify_module(&module).unwrap();
+            let ir = module.to_string();
+            assert_eq!(ir.matches("brif ").count(), expected, "{pass}: {ir}");
+            assert_eq!(ir.matches("asm ").count(), 1, "{pass}: {ir}");
+        }
+    }
+}
+
+#[test]
 fn a_constant_or_an_earlier_condition_picks_the_successor() {
     for (first, second, test) in [
         ("v3", "v2", " brif v9, block4, block5"),

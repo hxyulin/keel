@@ -495,6 +495,56 @@ fn compact_record_decoder(f: &Function) -> bool {
     reads && writes && calls <= 1 && acyclic_cfg(f)
 }
 
+/// After helpers inline, a numeric writer can be a leaf with many short
+/// blocks for rounding, signs and exponents. Keep the buffer address and
+/// the returned end pointer in the caller's allocation.
+pub(super) fn float_buffer_writer(f: &Function) -> bool {
+    if f.sig.cc != CallConv::Fast
+        || !f.attrs.inlinehint
+        || f.sig
+            .params
+            .iter()
+            .chain(&f.sig.returns)
+            .any(|p| p.purpose != Purpose::Normal)
+        || !matches!(f.sig.params.as_slice(), [x, dst] if x.ty.is_float() && dst.ty == Type::Ptr)
+        || !matches!(f.sig.returns.as_slice(), [end] if end.ty == Type::Ptr)
+        || !at_most(f.blocks(), 48)
+        || !at_most(code_insts(f), 576)
+        || f.first_inst_loc().is_some()
+        || !f.debug_vars.is_empty()
+    {
+        return false;
+    }
+    let Some(entry) = f.entry_block() else {
+        return false;
+    };
+    let dst = f.block_params(entry)[1];
+    let mut writes = false;
+    for (_, i) in f.layout_insts() {
+        match *f.inst_data(i) {
+            InstData::Store { addr, flags, .. } if !flags.volatile => {
+                writes |= f.resolve(addr) == dst
+            }
+            InstData::StackAddr { .. } | InstData::Store { .. } => return false,
+            ref data if data.call_target().is_some() => return false,
+            _ => {}
+        }
+    }
+    writes && acyclic_cfg(f)
+}
+
+pub(super) fn writes_small_slot(f: &Function, call: Inst) -> bool {
+    let InstData::Call { args, .. } = f.inst_data(call) else {
+        return false;
+    };
+    let [_, dst] = &args[..] else {
+        return false;
+    };
+    crate::ir_match::def(f, *dst).is_some_and(|i| {
+        matches!(*f.inst_data(i), InstData::StackAddr { slot } if f.stack_slot(slot).size <= 64)
+    })
+}
+
 /// Unrolled loops can have many short blocks. Inlining a helper that updates
 /// several caller locals lets promotion carry the cursors across those blocks.
 pub(super) fn stack_cursor_helper(f: &Function, limits: InlineLimits) -> bool {

@@ -322,6 +322,30 @@ pub fn run(f: &mut Function) -> bool {
 /// How often to look for edges that earlier copies exposed.
 const MAX_ROUNDS: usize = 2;
 
+/// A register passed through a comment-only compiler barrier cannot
+/// observe flags set on a predecessor edge. The barrier itself stays
+/// pinned and is never part of a copied or bypassed check.
+pub(crate) fn blocks_threading(data: &InstData) -> bool {
+    use keel_ir::{AsmClobber, AsmOperand};
+    let InstData::InlineAsm { asm, .. } = data else {
+        return crate::gcm::observes_x86_flags(data);
+    };
+    let tied = matches!(
+        asm.outputs.as_slice(),
+        [(AsmOperand::Reg | AsmOperand::FloatReg, _)]
+    ) && asm.inputs == [AsmOperand::Tied(0)]
+        && asm
+            .clobbers
+            .iter()
+            .all(|c| matches!(c, AsmClobber::Memory | AsmClobber::Flags));
+    let comment = asm
+        .template
+        .trim()
+        .strip_prefix("/*")
+        .and_then(|s| s.strip_suffix("*/"));
+    !(tied && comment.is_some_and(|s| !s.contains(['*', '\r', '\n'])))
+}
+
 /// Also sends edges past joins whose branch they decide.
 pub(crate) fn run_threading(f: &mut Function) -> bool {
     // A join, what leads to it and what it chooses from take four blocks.
@@ -333,9 +357,7 @@ pub(crate) fn run_threading(f: &mut Function) -> bool {
         || !f.debug_vars.is_empty()
         || f.layout_insts().any(|(_, inst)| {
             let data = f.inst_data(inst);
-            f.inst_loc(inst).is_some()
-                || matches!(data, InstData::InlineAsm { .. })
-                || crate::gcm::observes_x86_flags(data)
+            f.inst_loc(inst).is_some() || blocks_threading(data)
         });
     if fixed {
         return run_once(f, false);

@@ -565,6 +565,12 @@ at most 16 blocks, no stack slots or store instructions, and at most two direct 
 whose results it does not use. The ordinary instruction and growth limits
 still apply.
 
+AArch64 Full can inline a hinted fast-convention floating-point writer
+that stores through its buffer argument and returns a pointer. The call
+must pass a stack slot of at most 64 bytes. The acyclic writer has at
+most four direct call sites, 48 blocks and 576 instructions, with no
+live slot addresses or calls. Cold-site and growth limits still apply.
+
 AArch64 Full also admits local record decoders with two pointer arguments and
 an integer dispatch argument. The dispatch has 8 to 16 cases. The decoder
 reads and writes memory without volatile accesses. It has at most 16 blocks
@@ -1105,7 +1111,9 @@ values available from every predecessor. Unprocessed predecessors supply no
 facts. Chains stop after eight edges and snapshots hold at most 128 facts.
 Exact stores publish their value, but forwarding a later load also requires a
 prior successful read or an explicit `notrap` promise on that load. Writes
-invalidate possibly overlapping facts. Address analysis is shared with
+invalidate possibly overlapping facts. Register-only NEON instructions
+preserve read facts while remaining pinned for FPCR and FPSR effects.
+NEON memory operations still invalidate them. Address analysis is shared with
 `memory-forward`. Balanced, Size and Full run it. When reuse changes a function,
 it also numbers equivalent pure expressions that depend on the reads removed
 by that invocation. This cleanup preserves GCM's local copies of operandless
@@ -1661,6 +1669,10 @@ the loop could pay for the moves in every iteration. The pass runs at most two
 rounds and bounds the copied instructions and visited blocks of each. A
 function with debug locations, `optnone`, `naked` or `interrupt` attributes,
 inline assembly or reads of the x86 flags gets `branch-facts` alone.
+
+The edge passes allow one exception for assembly that passes a register
+through a single comment with a tied input and output. The barrier stays
+in place. It cannot read flags, so unrelated joins can still be threaded.
 
 Tests: `cargo test -p keel-opt --test branch_facts`.
 

@@ -49,6 +49,18 @@ fn successful_loads_reused_without_hoisting_and_with_exact_types() {
 }
 
 #[test]
+fn register_neon_preserves_reads_but_neon_stores_and_memory_barriers_do_not() {
+    let source = edge("v6 = neon_sqdmulh.i32x4(v4, v4)", "i32x4", "v0");
+    let module = optimize(&source);
+    assert_eq!(loads(&module), 1);
+    assert!(module.to_string().contains("neon_sqdmulh"));
+    for middle in ["neon_st1.i32x4(v0, v4)", r#"asm "", "~{memory}"()"#] {
+        let module = optimize(&edge(middle, "i32x4", "v0"));
+        assert_eq!(loads(&module), 2, "{module}");
+    }
+}
+
+#[test]
 fn stale_load_result_alias_cannot_supply_a_memory_fact() {
     let mut m = keel_ir::parse(&edge("", "i64", "v0")).unwrap();
     let f = &mut m.functions[0];

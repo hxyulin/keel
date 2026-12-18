@@ -88,6 +88,55 @@ block0(v0: ptr, v1: i64):
 }
 
 #[test]
+fn aarch64_full_inlines_a_float_writer_only_into_a_small_stack_buffer() {
+    use keel_opt::VectorTarget::{Aarch64Neon, X86Sse2};
+    let chain = (1..24)
+        .map(|i| format!("block{i}:\n    jump block{}\n", i + 1))
+        .collect::<String>();
+    let source = format!(
+        "
+func @write(f64, ptr) -> ptr cc(fast) inlinehint local {{
+block0(v0: f64, v1: ptr):
+    v2 = iconst.i8 45
+    store v2, v1
+    jump block1
+{chain}block24:
+    v3 = iconst.i64 1
+    v4 = ptradd v1, v3
+    return v4
+}}
+func @caller(f64, ptr) -> i64 {{
+    ss0 = stack_slot 64, align 1
+block0(v0: f64, v1: ptr):
+    v2 = stack_addr ss0
+    v3 = call @write(v0, v2)
+    v4 = ptrtoint.i64 v3
+    v5 = ptrtoint.i64 v2
+    v6 = isub v4, v5
+    return v6
+}}"
+    );
+    let observed =
+        |src: &str, target| outcome_on(src, "inline-cheap-reserve", "caller", "write", target);
+    assert_eq!(observed(&source, Aarch64Neon), "inlined");
+    assert_eq!(observed(&source, X86Sse2), "profitability_blocks");
+    for other in [
+        source.replace("slot 64", "slot 65"),
+        source.replace("call @write(v0, v2)", "call @write(v0, v1)"),
+    ] {
+        assert_eq!(observed(&other, Aarch64Neon), "non_stack_buffer");
+    }
+    for other in [
+        source.replace("store v2, v1", ""),
+        source.replace("inlinehint", "noinline"),
+        source.replace("f64", "i64"),
+        source.replace("jump block23\n", "jump block22\n"),
+    ] {
+        assert_ne!(observed(&other, Aarch64Neon), "inlined");
+    }
+}
+
+#[test]
 fn aarch64_full_admits_a_bounded_pointer_scanner() {
     use keel_opt::VectorTarget::{Aarch64Neon, X86Sse2};
 

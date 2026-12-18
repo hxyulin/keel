@@ -52,9 +52,7 @@ fn run_with_policy(f: &mut Function, policy: Policy) -> bool {
     if joins.is_empty()
         || f.layout_insts().any(|(_, inst)| {
             let data = f.inst_data(inst);
-            f.inst_loc(inst).is_some()
-                || matches!(data, InstData::InlineAsm { .. })
-                || crate::gcm::observes_x86_flags(data)
+            f.inst_loc(inst).is_some() || crate::branch_facts::blocks_threading(data)
         })
     {
         return false;

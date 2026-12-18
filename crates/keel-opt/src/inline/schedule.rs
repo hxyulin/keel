@@ -22,6 +22,7 @@ use keel_ir::{Function, Inst, InstData, Module};
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Template {
     Body,
+    StackWriter,
     Specialize,
     Rejected(&'static str),
 }
@@ -310,6 +311,14 @@ pub(super) fn run_observed_policy_budgeted(
         };
         templates[index] = match reason {
             None => Template::Body,
+            Some("profitability_blocks" | "profitability_instructions")
+                if admit_aarch64_helpers
+                    && !merged
+                    && calls[index] <= 4
+                    && super::cost::float_buffer_writer(f) =>
+            {
+                Template::StackWriter
+            }
             Some("profitability_blocks" | "profitability_instructions")
                 if (cheap_reserve || merged) && super::specialize::eligible(f) =>
             {
@@ -663,6 +672,10 @@ pub(super) fn run_observed_policy_budgeted(
                 exception_site_reason(caller, callee, uses)
             }) {
                 Some(("exception handling mismatch", detail))
+            } else if templates[t] == Template::StackWriter
+                && !super::cost::writes_small_slot(caller, call)
+            {
+                Some(("profitability threshold", "non_stack_buffer"))
             } else if merged
                 && !requested
                 && (large_dispatch_caller || caller.num_blocks() >= MERGED_LARGE_CALLER_BLOCKS)
