@@ -109,6 +109,21 @@ pub(super) fn simplify(f: &Function, data: &D, uses: Uses<'_>) -> Option<Fold> {
                     lane: index % ty.lanes(),
                 }))
             }
+            // A single integer lane already occupies the entire register.
+            // Keep the bits in SSA instead of extracting through a stack slot.
+            D::Convert {
+                op: ConvertOp::Bitcast,
+                arg: source,
+                ..
+            } if f.value_type(*arg) == Type::Vector(VectorType::I64x1)
+                && f.value_type(*source).is_vector() =>
+            {
+                Some(Fold::Data(D::Convert {
+                    op: ConvertOp::Bitcast,
+                    ty: Type::I64,
+                    arg: *source,
+                }))
+            }
             _ => None,
         },
         D::VectorInsert {
@@ -178,7 +193,7 @@ pub(super) fn simplify(f: &Function, data: &D, uses: Uses<'_>) -> Option<Fold> {
             op: ConvertOp::Bitcast,
             ty,
             arg,
-        } if ty.is_vector() || f.value_type(*arg).is_vector() => {
+        } => {
             if *ty == f.value_type(*arg) {
                 return Some(Fold::Value(*arg));
             }

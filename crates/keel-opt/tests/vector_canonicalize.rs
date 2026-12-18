@@ -249,6 +249,26 @@ fn conversions_compose_only_lossless_low_lane_extensions() {
 }
 
 #[test]
+fn extracting_the_only_integer_lane_preserves_all_bits() {
+    let m = clean(&body(
+        "i8x8",
+        "i64",
+        "v0: i8x8",
+        "v1 = bitcast.i64x1 v0\nv2 = vextract v1, 0\nv3 = bitcast.f64 v2\nv4 = bitcast.i64 v3\nreturn v4",
+    ));
+    assert!(m.to_string().contains("bitcast.i64 v0"), "{m}");
+    assert_eq!(m.functions[0].layout_insts().count(), 2, "{m}");
+
+    let m = clean(&body(
+        "i8x16",
+        "i64",
+        "v0: i8x16",
+        "v1 = bitcast.i64x2 v0\nv2 = vextract v1, 0\nreturn v2",
+    ));
+    assert!(m.to_string().contains("vextract"), "{m}");
+}
+
+#[test]
 fn bitcast_chains_preserve_legal_scalar_endpoints() {
     for input in ["i64", "f64"] {
         for output in ["i64", "f64"] {

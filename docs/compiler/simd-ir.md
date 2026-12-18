@@ -95,7 +95,9 @@ shuffle for 32-bit and 64-bit lanes. When both halves already match, either
 six levels of bitcasts, lane-wise integer operations, and NEON `sqdmulh` to
 splats or shuffles that repeat the same lanes. The saturating multiply stays
 in place to preserve its effect on FPSR.QC. Integer shifts by a zero splat
-return the original vector.
+return the original vector. Extracting the sole lane after reinterpreting
+a vector as `i64x1` becomes a direct bitcast to `i64`. Inverse scalar
+bitcasts cancel without converting the floating-point value.
 
 A narrow C-intent pilot recognizes complete four-lane `i32x4` wrapping sums:
 exact `i32` extract/add trees become the existing `vreduce_add` only when every

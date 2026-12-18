@@ -243,6 +243,51 @@ block1:
     }
 }
 
+#[test]
+fn byte_shift_snapshots_both_words_before_writing() {
+    use keel_ir_interp::{Interpreter, Outcome, Val};
+    use keel_opt::VectorTarget::{Aarch64Neon, X86Sse2};
+
+    let source = "func @shift(ptr, i64) {
+block0(v0: ptr, v1: i64):
+    v2 = iconst.i64 1
+    v3 = ptradd v0, v2
+    intrinsic memmove(v0, v3, v1)
+    return
+}";
+    let pass = ["short-record-copies"];
+    let mut module = keel_ir::parse(source).unwrap();
+    let before = module.to_string();
+    keel_opt::run_passes_for_target(&mut module, &pass, X86Sse2).unwrap();
+    assert_eq!(module.to_string(), before);
+    keel_opt::run_passes_for_target(&mut module, &pass, Aarch64Neon).unwrap();
+    keel_ir::verify_module(&module).unwrap();
+    let f = &module.functions[0];
+    assert_eq!(f.blocks().count(), 4);
+    for len in [0usize, 3, 4, 5, 7, 8, 9] {
+        let mut vm = Interpreter::for_function(f);
+        let mut expected: Vec<_> = (0..len as u8 + 2).collect();
+        let base = vm.memory_mut().alloc_bytes(&expected, 1);
+        let result = vm.call("shift", &[Val::Ptr(base + 1), Val::I64(len as u64)]);
+        assert!(matches!(result, Outcome::Return(_)), "{result:?}");
+        expected.copy_within(2.., 1);
+        assert_eq!(
+            vm.memory()
+                .read(base, expected.len().try_into().unwrap())
+                .unwrap(),
+            expected
+        );
+    }
+    let once = module.to_string();
+    keel_opt::run_passes_for_target(&mut module, &pass, Aarch64Neon).unwrap();
+    assert_eq!(module.to_string(), once);
+
+    let mut other = keel_ir::parse(&source.replace("iconst.i64 1", "iconst.i64 2")).unwrap();
+    let before = other.to_string();
+    keel_opt::run_passes_for_target(&mut other, &pass, Aarch64Neon).unwrap();
+    assert_eq!(other.to_string(), before);
+}
+
 fn source(op: &str, length: &str) -> String {
     let second = if op == "memset" { "i8" } else { "ptr" };
     let length = if length == "variable" {
