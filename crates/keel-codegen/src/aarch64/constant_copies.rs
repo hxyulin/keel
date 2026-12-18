@@ -38,14 +38,24 @@ pub(super) fn build_in_place(
             if selection.covered(inst) {
                 continue;
             }
-            if let InstData::Iconst { ty, imm } = *func.inst_data(inst) {
+            let data = func.inst_data(inst);
+            if matches!(
+                data,
+                InstData::Iconst { .. }
+                    | InstData::Convert {
+                        op: ConvertOp::IntToPtr,
+                        ..
+                    }
+            ) {
                 let value = func.first_result(inst);
                 if let Some(Loc::Reg(register)) = alloc.loc(value)
-                    && matches!(
-                        regalloc::remat_recipe(func, value),
-                        Some(RematRecipe::Iconst(_))
-                    )
-                    && single_instruction(ty, imm)
+                    && match (data, regalloc::remat_recipe(func, value)) {
+                        (InstData::Iconst { ty, imm }, Some(RematRecipe::Iconst(_))) => {
+                            single_instruction(*ty, *imm)
+                        }
+                        (_, Some(RematRecipe::NullPtr)) => true,
+                        _ => false,
+                    }
                 {
                     if index.is_empty() {
                         index.resize(func.num_values(), 0);
@@ -60,7 +70,10 @@ pub(super) fn build_in_place(
                     });
                     index[value.index()] = constants.len() as u32;
                 }
-                continue;
+                // An inttoptr still reads its integer operand.
+                if matches!(data, InstData::Iconst { .. }) {
+                    continue;
+                }
             }
             if constants.is_empty() {
                 continue;

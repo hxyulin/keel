@@ -1,4 +1,4 @@
-//! Replace a dense switch whose cases only pick a constant with a table load.
+//! Replace switches and byte comparisons that pick constants with table loads.
 
 use keel_ir::{
     Block, BlockCall, DataInit, DataItem, DataObject, Function, InsertPoint, Inst, InstData, IntCC,
@@ -16,7 +16,7 @@ const MAX_SPARSE: usize = 64;
 
 pub(crate) static SWITCH_TABLES: crate::ModulePass = crate::ModulePass::scoped(
     "switch-tables",
-    "replace a dense switch that only picks a constant with a table load",
+    "replace switches and byte comparisons that pick constants with table loads",
     |module, context| {
         if context.target == crate::VectorTarget::Portable {
             return Some(false);
@@ -42,6 +42,10 @@ enum Target {
 
 struct Plan {
     term: Inst,
+    arg: Value,
+    miss: BlockCall,
+    /// A hole in a byte table resumes the unconverted tail of the chain.
+    check_holes: bool,
     target: Target,
     /// The values each case passes on; the table gives number `picked`.
     args: Vec<Value>,
@@ -137,12 +141,106 @@ fn plan(f: &Function, term: Inst) -> Option<Plan> {
         .any(|entry| *entry != table[0])
         .then_some(Plan {
             term,
+            arg: *arg,
+            miss: dests[0].clone(),
+            check_holes: false,
             target,
             args,
             picked,
             base,
             entries: table,
         })
+}
+
+/// A code and up to two constant payloads passed to a shared join.
+fn byte_arm(f: &Function, hit: &BlockCall) -> Option<(Target, Vec<Value>, [i64; 3])> {
+    let (target, args) = follow(f, hit)?;
+    if !matches!(target, Target::Join(_)) || !(1..=3).contains(&args.len()) {
+        return None;
+    }
+    let mut fields = [0; 3];
+    for (i, &arg) in args.iter().enumerate() {
+        let ty = f.value_type(f.resolve(arg));
+        if !ty.is_int() || ty == Type::I128 {
+            return None;
+        }
+        fields[i] = crate::ir_match::int_const(f, arg)?;
+    }
+    Some((target, args, fields))
+}
+
+/// Keep the original miss path for both out-of-range keys and holes.
+/// This also lets a final arm carry a value computed at runtime.
+fn byte_chain(
+    f: &Function,
+    term: Inst,
+    uses: &mut Option<Vec<u8>>,
+    consumed: &mut FxHashSet<Block>,
+) -> Option<Plan> {
+    use crate::dense_switch::{byte_case, count_uses};
+    const MIN_TESTS: usize = 6;
+    const MAX_TESTS: usize = 32;
+    if f.num_blocks() < MIN_TESTS
+        || !matches!(f.inst_data(term), InstData::Brif { .. })
+        || consumed.contains(&f.inst_block(term))
+    {
+        return None;
+    }
+    let (arg, first, hit, mut miss) = byte_case(f, term, None)?;
+    let (target, args, fields) = byte_arm(f, hit)?;
+    let mut cases = vec![(f.inst_block(term), first, fields)];
+    let mut picked = None;
+    while cases.len() < MAX_TESTS && !consumed.contains(&miss.block) {
+        let &branch = f.block_insts(miss.block).last()?;
+        let Some((input, key, hit, next)) =
+            byte_case(f, branch, Some(uses.get_or_insert_with(|| count_uses(f))))
+        else {
+            break;
+        };
+        if input != arg || cases.iter().any(|&(_, k, _)| k == key) {
+            break;
+        }
+        let Some((join, _, row)) = byte_arm(f, hit) else {
+            break;
+        };
+        if join != target {
+            break;
+        }
+        let column = picked.or_else(|| (0..args.len()).find(|&i| row[i] != fields[i]));
+        if (0..args.len()).any(|i| Some(i) != column && row[i] != fields[i]) {
+            break;
+        }
+        picked = column;
+        cases.push((miss.block, key, row));
+        miss = next;
+    }
+    let picked = picked?;
+    // Index directly with the byte. Bound the padding to keep the table
+    // comparable in size to the tests and constant moves it replaces.
+    let len = usize::from(cases.iter().map(|&(_, k, _)| k).max()?) + 1;
+    if cases.len() < MIN_TESTS || len > 20 * cases.len() {
+        return None;
+    }
+    let mut entries = vec![Constant::Bits(-1); len];
+    for &(_, key, row) in &cases {
+        // All codes fit in a signed byte and leave -1 available for holes.
+        if !(0..=127).contains(&row[picked]) {
+            return None;
+        }
+        entries[usize::from(key)] = Constant::Bits(row[picked]);
+    }
+    consumed.extend(cases.iter().map(|&(b, _, _)| b));
+    Some(Plan {
+        term,
+        arg,
+        miss: miss.clone(),
+        check_holes: true,
+        target,
+        args,
+        picked,
+        base: 0,
+        entries,
+    })
 }
 
 fn run(module: &mut Module, context: &mut ModuleContext<'_>) -> bool {
@@ -160,9 +258,14 @@ fn run(module: &mut Module, context: &mut ModuleContext<'_>) -> bool {
         {
             continue;
         }
+        let mut uses = None;
+        let mut consumed = FxHashSet::default();
         let found: Vec<_> = f
             .blocks()
-            .filter_map(|b| plan(f, *f.block_insts(b).last()?))
+            .filter_map(|b| {
+                let term = *f.block_insts(b).last()?;
+                plan(f, term).or_else(|| byte_chain(f, term, &mut uses, &mut consumed))
+            })
             .collect();
         if !found.is_empty() {
             plans.push((index, found));
@@ -220,7 +323,7 @@ fn run(module: &mut Module, context: &mut ModuleContext<'_>) -> bool {
     !tables.is_empty()
 }
 
-/// The narrowest table of the entries, and the type to load and sign-extend.
+/// The narrowest table of the entries and the type to load.
 fn table(ty: Type, plan: &Plan) -> (Type, DataInit) {
     let fits = |ty: &Type| {
         let unused = 64 - 8 * ty.bytes().unwrap();
@@ -262,9 +365,7 @@ fn table(ty: Type, plan: &Plan) -> (Type, DataInit) {
 }
 
 fn apply(f: &mut Function, mut plan: Plan, load: Type, name: &str) {
-    let InstData::Switch { arg, dests, .. } = f.inst_data(plan.term).clone() else {
-        unreachable!("a plan still owns its switch");
-    };
+    let arg = plan.arg;
     let arg_ty = f.value_type(f.resolve(arg));
     let at = InsertPoint::Before(plan.term);
     let index = if plan.base == 0 {
@@ -295,9 +396,14 @@ fn apply(f: &mut Function, mut plan: Plan, load: Type, name: &str) {
         ..MemoryFlags::default()
     };
     let ty = f.value_type(plan.args[plan.picked]);
-    let mut value = f.ins(tail).load_with_flags(load, addr, flags);
+    let entry = f.ins(tail).load_with_flags(load, addr, flags);
+    let mut value = entry;
     if load != ty {
-        value = f.ins(tail).sext(ty, value);
+        value = if plan.check_holes {
+            f.ins(tail).uext(ty, value)
+        } else {
+            f.ins(tail).sext(ty, value)
+        };
     }
     for (i, arg) in plan.args.iter_mut().enumerate() {
         if i == plan.picked {
@@ -311,12 +417,22 @@ fn apply(f: &mut Function, mut plan: Plan, load: Type, name: &str) {
         }
     }
     let last = match plan.target {
-        Target::Join(block) => InstData::Jump {
-            dest: BlockCall {
+        Target::Join(block) => {
+            let dest = BlockCall {
                 block,
                 args: plan.args,
-            },
-        },
+            };
+            if plan.check_holes {
+                let sentinel = f.ins(tail).iconst(Type::I8, -1);
+                let found = f.ins(tail).icmp(IntCC::Ne, entry, sentinel);
+                InstData::Brif {
+                    cond: found,
+                    dests: Box::new([dest, plan.miss.clone()]),
+                }
+            } else {
+                InstData::Jump { dest }
+            }
+        }
         Target::Return => InstData::Return { args: plan.args },
     };
     f.insert_inst(tail, last);
@@ -328,7 +444,7 @@ fn apply(f: &mut Function, mut plan: Plan, load: Type, name: &str) {
         plan.term,
         InstData::Brif {
             cond: in_range,
-            dests: Box::new([lookup, dests[0].clone()]),
+            dests: Box::new([lookup, plan.miss]),
         },
     );
 }

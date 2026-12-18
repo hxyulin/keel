@@ -758,6 +758,36 @@ fn function<'a>(text: &'a str, name: &str) -> Vec<&'a str> {
 }
 
 #[test]
+fn null_pointer_copies_need_no_register_across_calls() {
+    use keel_codegen::{CodegenGoal, Target};
+    let module = codegen::parse(
+        "decl @take(ptr) cc(c)
+func @send() cc(c) {
+block0:
+ v0 = iconst.i64 0
+ v1 = inttoptr.ptr v0
+ call @take(v1)
+ call @take(v1)
+ return
+}",
+    );
+    let (text, _) = use_site(
+        &module,
+        Target::Aarch64AppleDarwin,
+        SelectionTier::Full,
+        AllocationTier::Full,
+        CodegenGoal::Size,
+    );
+    let body = function(&text, "send");
+    assert_eq!(
+        body.iter().filter(|l| **l == "movz\tx0, #0x0").count(),
+        2,
+        "{text}"
+    );
+    assert!(!body.iter().any(|l| l.contains("x19")), "{text}");
+}
+
+#[test]
 fn constants_are_built_where_atomics_selects_and_copies_use_them() {
     use keel_codegen::{CodegenGoal, Target};
     let (selects, _, _) = constant_selects();

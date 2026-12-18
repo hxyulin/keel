@@ -510,3 +510,80 @@ fn standard_cleanup_keeps_fast_definitions_without_compaction() {
     assert_eq!(module.functions.len(), 1);
     verify_module(&module).unwrap();
 }
+
+#[test]
+fn byte_comparisons_share_a_lookup_and_keep_the_fallback() {
+    use keel_ir_interp::{Interpreter, Val};
+    use std::fmt::Write;
+
+    // Direct arguments and blocks of constants can lead to the same join.
+    // The last match carries a runtime payload and must keep its own branch.
+    let mut source = String::from("func @pick(i8, i32) -> i32 {\nblock0(v0: i8, v1: i32):\n");
+    for (i, key) in [110, 125, 101, -125, 109, 113, 105].into_iter().enumerate() {
+        let n = 10 + i * 4;
+        let (test, yes, no, arg, aux) = (n + 1, i + 10, i + 1, n + 2, n + 3);
+        writeln!(source, " v{n} = iconst.i8 {key}").unwrap();
+        writeln!(source, " v{test} = icmp.eq v0, v{n}").unwrap();
+        if i % 2 == 0 {
+            writeln!(source, " brif v{test}, block{yes}, block{no}\nblock{yes}:").unwrap();
+        }
+        writeln!(source, " v{arg} = iconst.i32 {i}\n v{aux} = iconst.i32 17").unwrap();
+        if i % 2 == 0 {
+            writeln!(source, " jump block20(v{arg}, v{aux})").unwrap();
+        } else {
+            writeln!(source, " brif v{test}, block20(v{arg}, v{aux}), block{no}").unwrap();
+        }
+        writeln!(source, "block{no}:").unwrap();
+    }
+    source += " v50 = iconst.i8 120
+ v51 = icmp.eq v0, v50
+ v52 = iconst.i32 42
+ brif v51, block20(v52, v1), block21
+block20(v53: i32, v54: i32):
+ v55 = isub v53, v54
+ return v55
+block21:
+ return v1
+}";
+    let optimize = |text: &str| {
+        let mut m = parse(text).unwrap();
+        verify_module(&m).unwrap();
+        keel_opt::run_passes_for_target(
+            &mut m,
+            &["switch-tables"],
+            keel_opt::VectorTarget::Aarch64Neon,
+        )
+        .unwrap();
+        verify_module(&m).unwrap();
+        m
+    };
+    // Neither a side effect nor a definition needed on the miss path can
+    // be bypassed. A real code must never collide with the hole marker.
+    let effect = source.replace("block3:\n", "block3:\n call @effect()\n");
+    assert!(
+        optimize(&format!("decl @effect()\n{effect}"))
+            .data
+            .is_empty()
+    );
+    assert!(
+        optimize(&source.replace("return v1", "return v25"))
+            .data
+            .is_empty()
+    );
+    assert!(
+        optimize(&source.replace("iconst.i32 3\n", "iconst.i32 -1\n"))
+            .data
+            .is_empty()
+    );
+    let original = parse(&source).unwrap();
+    let m = optimize(&source);
+    assert_eq!(m.data.len(), 1, "{m}");
+    for byte in 0..=255 {
+        let args = [Val::I8(byte), Val::I32(98)];
+        assert_eq!(
+            Interpreter::new(&m).call("pick", &args),
+            Interpreter::new(&original).call("pick", &args),
+            "input {byte}: {m}"
+        );
+    }
+}

@@ -112,7 +112,43 @@ fn can_bypass(f: &Function, block: Block, term: Inst, test: &Test<'_>, uses: &[u
         })
 }
 
-fn count_uses(f: &Function) -> Vec<u8> {
+/// A test on a single SSA byte. A table may bypass later tests only
+/// when their definitions feed just the comparison and its hit edge.
+pub(super) fn byte_case<'a>(
+    f: &'a Function,
+    term: Inst,
+    bypass: Option<&[u8]>,
+) -> Option<(Value, u8, &'a BlockCall, &'a BlockCall)> {
+    let t = test(f, term)?;
+    if f.value_type(t.value) != Type::I8 || !t.miss.args.is_empty() || f.inst_loc(term).is_some() {
+        return None;
+    }
+    if let Some(uses) = bypass {
+        let block = f.inst_block(term);
+        if !f.block_params(block).is_empty() {
+            return None;
+        }
+        for &inst in f.block_insts(block) {
+            if inst == term {
+                continue;
+            }
+            let [result] = f.inst_results(inst) else {
+                return None;
+            };
+            let hit_constant = matches!(f.inst_data(inst), InstData::Iconst { .. })
+                && t.hit.args.iter().any(|&arg| f.resolve(arg) == *result);
+            if f.inst_loc(inst).is_some()
+                || uses[result.index()] != 1
+                || !(t.other_instructions[..2].contains(&Some(inst)) || hit_constant)
+            {
+                return None;
+            }
+        }
+    }
+    Some((t.value, t.bits as u8, t.hit, t.miss))
+}
+
+pub(super) fn count_uses(f: &Function) -> Vec<u8> {
     let mut uses = vec![0u8; f.num_values()];
     for (_, inst) in f.layout_insts() {
         f.inst_data(inst).for_each_operand(|value| {

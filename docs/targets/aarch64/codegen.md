@@ -424,8 +424,9 @@ An odd register of the last pair already had 16 bytes, so most frames keep
 their size. Half a pair elsewhere would cost 16 bytes and a store and a load,
 so the registers are packed before the frame is laid out. The allocator hands
 them out in order, and later steps empty some again: a removed argument copy,
-a constant built at each of its copies, a stack address or constant folded
-into every instruction that reads it, whose definition then emits nothing. An
+a constant (including a null pointer) built at each of its copies, a stack
+address or constant folded into every instruction that reads it, whose
+definition then emits nothing. An
 emptied register is not saved. A register that lowering still writes stays
 saved, read or not: an `i128` constant is built even when every reader folds
 it. The others are renamed, by a permutation of the allocator's registers
