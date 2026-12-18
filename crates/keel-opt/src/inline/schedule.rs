@@ -152,13 +152,13 @@ pub(super) fn run_observed_policy_budgeted(
     // in the graph: a cycle may pass through an ineligible body. The indices
     // stay stable even as inlining imports more declarations into the caller.
     let count_all = cost_policy == InlineCost::Size || merged;
-    let check_cursors =
+    let native_full =
         cheap_reserve && !merged && !flatten && target != crate::VectorTarget::Portable;
     let mut removable: Vec<_> = module
         .functions
         .iter()
         .map(|f| {
-            f.local && (count_all || check_cursors && super::cost::stack_cursor_helper(f, limits))
+            f.local && (count_all || native_full && super::cost::stack_cursor_helper(f, limits))
         })
         .collect();
     let mut calls = vec![0u8; module.functions.len()];
@@ -188,8 +188,27 @@ pub(super) fn run_observed_policy_budgeted(
         original_sites.push(sites);
     }
     drop(definitions);
-    for (candidate, &count) in removable.iter_mut().zip(&calls) {
-        *candidate &= count == 1;
+    let (recursive, callee_first) = recursive_members(&graph);
+    let expandable = expandable_cycles(module, &mut graph);
+    let cyclic = expandable.as_deref().unwrap_or(&recursive);
+    drop(graph);
+    // A private helper on a recursive edge can pass an aggregate through
+    // several frames. Contract its only call so the caller can use the
+    // results directly or forward its return slot. Share the address
+    // escape check with the other single-use candidates.
+    for (i, candidate) in removable.iter_mut().enumerate() {
+        if native_full && cyclic[i] {
+            let f = &module.functions[i];
+            *candidate = f.local
+                && f.attrs.inlinehint
+                && f.sig.cc == keel_ir::CallConv::Fast
+                && (f.sig.returns.len() > 1
+                    || f.sig
+                        .params
+                        .iter()
+                        .any(|p| matches!(p.purpose, keel_ir::Purpose::Sret(_))));
+        }
+        *candidate &= calls[i] == 1;
     }
     if removable.contains(&true) {
         let roots = crate::assembly_symbols::roots(module);
@@ -199,10 +218,6 @@ pub(super) fn run_observed_policy_budgeted(
             }
         }
     }
-    let (recursive, callee_first) = recursive_members(&graph);
-    let expandable = expandable_cycles(module, &mut graph);
-    let cyclic = expandable.as_deref().unwrap_or(&recursive);
-    drop(graph);
     // Use the entire structural candidate set for edge checks, including
     // candidates outside an SCC or without legal binding. Binding changes must
     // not turn a formerly opaque small wrapper into a second expansion level.
@@ -239,6 +254,7 @@ pub(super) fn run_observed_policy_budgeted(
         // A local body with one direct reference can disappear after inlining.
         // Even in an SCC, contracting this edge leaves the other calls out of
         // line. Self-calls and the normal stack and growth limits still apply.
+        let single_use_cycle = native_full && cyclic[index] && removable[index];
         let merged_single_use = merged && removable[index] && merged_callee_fits(f, true);
         if merged_single_use {
             expanded_removable[index] = true;
@@ -254,7 +270,11 @@ pub(super) fn run_observed_policy_budgeted(
                                     "profitability_blocks" | "profitability_instructions"
                                 ) && merged_callee_fits(f, false));
                         }
-                        if check_cursors && reason == "profitability_blocks" && removable[index] {
+                        if native_full
+                            && !cyclic[index]
+                            && reason == "profitability_blocks"
+                            && removable[index]
+                        {
                             return false;
                         }
                         // A private body with one unaliased call site can
@@ -283,7 +303,7 @@ pub(super) fn run_observed_policy_budgeted(
         let recursion = !f.attrs.noinline && cyclic[index];
         let reason = if f.attrs.noinline {
             Some("noinline")
-        } else if recursion && !wrappers[index] && !merged_single_use {
+        } else if recursion && !wrappers[index] && !merged_single_use && !single_use_cycle {
             Some("recursive_callee")
         } else {
             legality.or(profitability)

@@ -362,6 +362,74 @@ fn legality_rejections_match_full_even_when_module_is_saturated() {
 }
 
 #[test]
+fn full_contracts_only_private_single_use_aggregate_edges_in_a_cycle() {
+    let pair = "decl @touch()
+func @step(i64) -> (i64, i64) cc(fast) inlinehint local {
+block0(v0: i64):
+ call @touch()
+ v1, v2 = call @walk(v0)
+ return v1, v2
+}
+func @walk(i64) -> (i64, i64) noinline {
+block0(v0: i64):
+ v1, v2 = call @step(v0)
+ return v1, v2
+}";
+    let slot = "decl @touch()
+func @step(ptr sret [4 x i64]) cc(fast) inlinehint local {
+block0(v0: ptr):
+ call @touch()
+ call @walk(v0)
+ return
+}
+func @walk(ptr) noinline {
+block0(v0: ptr):
+ call @step(v0)
+ return
+}";
+    for target in [
+        keel_opt::VectorTarget::Aarch64Neon,
+        keel_opt::VectorTarget::X86Sse2,
+    ] {
+        for source in [pair, slot] {
+            let (module, _) = run_for_target(source, PASS, target);
+            let walk = module
+                .functions
+                .iter()
+                .find(|f| f.name == "walk")
+                .unwrap()
+                .to_string();
+            assert_eq!(walk.matches("call @touch()").count(), 1, "{walk}");
+            assert_eq!(walk.matches("call @walk(").count(), 1, "{walk}");
+            assert!(!walk.contains("call @step"), "{walk}");
+        }
+        for source in [
+            pair.replace("inlinehint ", ""),
+            pair.replace("cc(fast)", "cc(c)"),
+            pair.replace("inlinehint", "noinline"),
+            pair.replace(
+                " v1, v2 = call @step",
+                " v3, v4 = call @step(v0)\n v1, v2 = call @step",
+            ),
+            format!("module_asm \".set alias, step\"\n{pair}"),
+            pair.replace("(i64, i64)", "i64").replace("v1, v2", "v1"),
+        ] {
+            let (module, _) = run_for_target(&source, PASS, target);
+            let walk = module
+                .functions
+                .iter()
+                .find(|f| f.name == "walk")
+                .unwrap()
+                .to_string();
+            assert!(
+                walk.contains("call @step") && !walk.contains("call @touch"),
+                "{walk}"
+            );
+        }
+    }
+}
+
+#[test]
 fn snapshot_cost_stack_and_scc_caller_guard_remain_bounded() {
     for (bytes, expected) in [(64, true), (65, false)] {
         let source = saturated()

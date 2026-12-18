@@ -812,6 +812,13 @@ cleanup and cost at most 48 instructions and half the original cost. The
 inliner charges and copies the simplified template. Each round tries at most
 384 combinations across the module and four per callee.
 
+In per-file native builds, Full can inline a local `cc(fast)` helper in a
+call cycle when it has an inline hint, one direct call site and no address
+or assembly references. The helper must return multiple values or use an
+`sret` parameter. Inlining lets the caller consume the values directly or
+reuse its result slot. The ordinary size, growth and recursive stack limits
+still apply, and the inliner never expands a direct self-call.
+
 Full's `inline-cheap-reserve` has a separate allowance for cheap recursive
 wrappers in callers initially larger than 8,192 instructions. A wrapper must
 have at most eight acyclic blocks, a predicate, at most one direct slow call,
