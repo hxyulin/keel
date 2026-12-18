@@ -1,4 +1,6 @@
 //! Fold comparisons whose outcome the edges into a block already decide.
+mod loop_tag;
+pub(crate) use loop_tag::peel_loop_tag;
 mod ranges;
 mod thread;
 use crate::relation::{self, ANY, EQ, Relation};

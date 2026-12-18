@@ -142,9 +142,25 @@ fn native_extraction_matches_independent_bits_with_spills() {
             );
         }
     }
+    // Keep the low input live after the insert so the result may take
+    // the source register. Exercise the same case with both inputs spilled.
+    ir += "func @insert(i64, i64) -> i64 {
+block0(v0: i64, v1: i64):
+ v2 = iconst.i64 8796093022207
+ v3 = and v1, v2
+ v4 = iconst.i64 43
+ v5 = shl v0, v4
+ v6 = or v3, v5
+ v7 = iadd v6, v1
+ return v7
+}
+";
+    c += "extern uint64_t insert(uint64_t,uint64_t);\n";
+    main += "uint64_t x=0x987654321abcdef0ULL, y=0xfedcba9876543210ULL;\n
+             if(insert(x,y)!=(((x<<43)|(y&((1ULL<<43)-1)))+y)) return 9;\n";
     c += &main;
     c += "return 0;\n}\n";
-    // One image per allocation and pool runs all eight extractions.
+    // One image per allocation and pool runs all bitfield operations.
     let oracle = PreparedOracle::new("arm-ubfx", &c, &["-O2"]);
     for allocation in [AllocationTier::Fast, AllocationTier::Full] {
         for (pool, pools) in [
@@ -153,6 +169,37 @@ fn native_extraction_matches_independent_bits_with_spills() {
         ] {
             let (_, object) = compile(&ir, SelectionTier::Full, allocation, pools);
             oracle.run(&object, &format!("{allocation:?} {pool}"));
+        }
+    }
+}
+
+#[test]
+fn insert_high_bits_preserves_the_low_field() {
+    for (bits, shift) in [(32, 7), (64, 43)] {
+        for delta in [0, 1] {
+            let mask = (1u64 << shift) - 1 + delta;
+            let src = format!(
+                "func @f(i{bits}, i{bits}) -> i{bits} {{
+block0(v0: i{bits}, v1: i{bits}):
+ v2 = iconst.i{bits} {mask}
+ v3 = and v0, v2
+ v4 = iconst.i{bits} {shift}
+ v5 = shl v1, v4
+ v6 = or v5, v3
+ return v6
+}}"
+            );
+            for (tier, allocation, pools) in crate::codegen::matrix(
+                &[SelectionTier::Baseline, SelectionTier::Full],
+                &[&EMPTY, &keel_codegen::aarch64::REGISTERS],
+            ) {
+                let (text, _) = compile(&src, tier, allocation, pools);
+                assert_eq!(
+                    text.contains("\tbfi\t"),
+                    delta == 0 && matches!(tier, SelectionTier::Full),
+                    "{text}"
+                );
+            }
         }
     }
 }

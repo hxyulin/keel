@@ -61,6 +61,8 @@ covers! {
     X86WideExtract = "x86-wide-extract", X86;
     /// A shifted low-bit mask as one UBFX.
     Aarch64Ubfx = "aarch64-ubfx", AARCH64;
+    /// Replace the high bits of a register with a shifted input.
+    Aarch64Bfi = "aarch64-bfi", AARCH64;
     /// A multiply by a tuned constant as shift and add.
     Aarch64MultiplyShift = "aarch64-multiply-shift", AARCH64;
 

@@ -754,3 +754,64 @@ fn affine_streams_reject_nonconstant_coefficients_and_coupled_terms() {
 }
 #[path = "loop_unroll/jam.rs"]
 mod jam;
+
+#[test]
+fn strided_stores_keep_the_last_increment_and_empty_ranges_scalar() {
+    use keel_ir_interp::Val;
+    let source = "func @stride(ptr, i64, i64, i64, i8) -> i64 {
+block0(v0: ptr, v1: i64, v2: i64, v3: i64, v4: i8):
+ brif v4, block1(v1), block4
+block1(v5: i64):
+ v6 = icmp.ult v5, v2
+ brif v6, block2, block3
+block2:
+ v7 = ptradd v0, v5
+ v8 = iconst.i8 0
+ store trap_ub v8, v7
+ v9 = iadd v3, v5
+ jump block1(v9)
+block3:
+ return v5
+block4:
+ return v1
+}";
+    let before = optimize(source, &[]);
+    let after = optimize(source, &["loop-unroll"]);
+    assert_eq!(after.to_string().matches("store ").count(), 5, "{after}");
+    for (start, end, step, enter) in [
+        (8, 5, 0, 1),
+        (0, 8, 0, 0),
+        (0, 8, 0, 1),
+        (1, 13, 3, 1),
+        (1, 14, 3, 1),
+        (2, 60, 5, 1),
+        (5, 8, u64::MAX - 1, 1),
+    ] {
+        let run = |module| {
+            let mut interp = Interpreter::new(module).with_step_limit(256);
+            let base = interp.memory_mut().alloc_bytes(&[0xff; 64], 8);
+            let outcome = interp.call(
+                "stride",
+                &[
+                    Val::Ptr(base),
+                    Val::I64(start),
+                    Val::I64(end),
+                    Val::I64(step),
+                    Val::I8(enter),
+                ],
+            );
+            (outcome, interp.memory().read(base, 64).unwrap().to_vec())
+        };
+        assert_eq!(run(&before), run(&after));
+    }
+    for reject in [
+        source.replace("icmp.ult", "icmp.slt"),
+        source.replace(" trap_ub", " volatile"),
+    ] {
+        assert!(
+            !optimize(&reject, &["loop-unroll"])
+                .to_string()
+                .contains("udiv")
+        );
+    }
+}

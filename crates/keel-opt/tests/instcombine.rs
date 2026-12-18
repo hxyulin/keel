@@ -648,3 +648,35 @@ block0(v0: i32, v1: i32):
         }
     }
 }
+
+#[test]
+fn reinsert_tested_bit_into_low_field() {
+    for (test, bit, fold) in [("eq", 42, true), ("ne", 42, false), ("eq", 41, false)] {
+        let (before, after) = optimize(&format!(
+            "func @f(i64, i64) -> i64 {{
+block0(v0: i64, v1: i64):
+ v2 = iconst.i64 {bit}
+ v3 = ushr v0, v2
+ v4 = iconst.i64 1
+ v5 = and v3, v4
+ v6 = icmp.{test} v5, v4
+ v7 = iconst.i64 4398046511104
+ v8 = iconst.i64 0
+ v9 = select v6, v7, v8
+ v10 = or v1, v9
+ v11 = iconst.i64 4398046511103
+ v12 = and v0, v11
+ v13 = or v12, v10
+ return v13
+}}"
+        ));
+        assert_eq!(after.to_string().contains("8796093022207"), fold, "{after}");
+        for value in [0, 1 << 41, 1 << 42, u64::MAX] {
+            let args = [value, 17 << 43];
+            assert_eq!(
+                execute(&before.functions[0], &args),
+                execute(&after.functions[0], &args)
+            );
+        }
+    }
+}

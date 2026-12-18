@@ -11,8 +11,9 @@
 //! field of its slot, so a load after a start needs a store after that
 //! start. An end changes nothing: a load after it is undefined. Once no
 //! access to a slot is left, `dce` removes its markers.
+mod selected;
 use crate::DataLayout;
-use crate::ir_match::{int_const, word_or_pointer};
+use crate::ir_match::{int_const, splat_byte, word_or_pointer};
 use crate::stack_address::{self, access_end, max_width};
 use keel_ir::fxhash::{FxHashMap, FxHashSet};
 use keel_ir::{
@@ -31,7 +32,7 @@ pub fn run(f: &mut Function, layout: Option<DataLayout>) -> bool {
 
 /// Prune dead incoming values before admitting larger release functions.
 pub fn run_large(f: &mut Function, layout: Option<DataLayout>) -> bool {
-    let changed = promote_private(f, layout, true, false, None);
+    let changed = selected::promote(f) || promote_private(f, layout, true, false, None);
     crate::stack_cache::promote(f) || changed
 }
 
@@ -697,15 +698,4 @@ fn unify_pointer_words(
 
 fn repeated_byte(byte: u8, ty: Type) -> i64 {
     ((u64::MAX / 255 * u64::from(byte)) >> (64 - max_width(ty) * 8)) as i64
-}
-
-fn splat_byte(f: &Function, value: Value) -> Option<u8> {
-    let ty = f.value_type(value);
-    if !matches!(ty, Type::I8 | Type::I16 | Type::I32 | Type::I64) {
-        return None;
-    }
-    let imm = int_const(f, value)?;
-    let byte = imm as u8;
-    let mask = u64::MAX >> (64 - max_width(ty) * 8);
-    ((imm as u64 & mask) == repeated_byte(byte, ty) as u64).then_some(byte)
 }

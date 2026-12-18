@@ -1225,3 +1225,47 @@ block5:
         assert!(after.contains(conversion), "{text}");
     }
 }
+
+#[test]
+fn selected_fields_require_two_private_initialized_arms() {
+    let src = "func @fields(i8, i64, i64) -> i64 {
+ ss0 = stack_slot 16, align 8
+ ss1 = stack_slot 16, align 8
+block0(v0: i8, v1: i64, v2: i64):
+ v3 = stack_addr ss0
+ v4 = stack_addr ss1
+ v5 = iconst.i64 8
+ v6 = ptradd v3, v5
+ v7 = ptradd v4, v5
+ store v1, v6
+ store v2, v7
+ v8 = select v0, v3, v4
+ v9 = ptradd v8, v5
+ v10 = load.i64 v9
+ v11 = iadd v10, v1
+ store v11, v9
+ v12 = load.i64 v6
+ v13 = load.i64 v7
+ v14 = isub v12, v13
+ return v14
+}";
+    let before = keel_ir::parse(src).unwrap();
+    let after = optimize_with_pass(src, "stack-promote-large");
+    assert_eq!(memory(&after.functions[0]), 0, "{after}");
+    for flag in [0, 1, 2] {
+        let args = [flag, 11, 17];
+        assert_eq!(
+            support::execute(&before.functions[0], &args),
+            support::execute(&after.functions[0], &args)
+        );
+    }
+    for rejected in [
+        src.replace("store v2, v7", ""),
+        src.replace("store v11", "store volatile v11"),
+        src.replace("v10 = load", "intrinsic lifetime_start(v3)\n v10 = load"),
+        src.replace("v10 = load", "v15 = ptrtoint.i64 v8\n v10 = load"),
+    ] {
+        let m = optimize_with_pass(&rejected, "stack-promote-large");
+        assert!(m.to_string().contains("select v0, v3, v4"), "{m}");
+    }
+}

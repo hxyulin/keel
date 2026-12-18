@@ -101,3 +101,15 @@ pub(crate) fn guard_integer(data: &InstData) -> bool {
             }
     )
 }
+
+/// The common byte of an integer literal up to one word wide.
+pub(crate) fn splat_byte(f: &Function, value: Value) -> Option<u8> {
+    let bits = int_bits(f, value)?;
+    let bytes = f.value_type(value).bytes()?;
+    if bytes > 8 {
+        return None;
+    }
+    let byte = bits as u8;
+    let repeated = u64::from(byte) * (u64::MAX / 255);
+    (u128::from(repeated >> (64 - bytes * 8)) == bits).then_some(byte)
+}

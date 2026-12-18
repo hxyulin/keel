@@ -33,6 +33,9 @@ pub enum Machine {
     LeaMul3 {
         displacement: i32,
     },
+    Bfi {
+        lsb: u8,
+    },
     /// AArch64-only, exact-width unsigned bitfield extraction.
     Ubfx {
         lsb: u8,
@@ -1788,6 +1791,56 @@ impl Selection {
                             break;
                         }
                         if plan.matches.contains_key(&inst) {
+                            break;
+                        }
+                    }
+                    if plan.matches.contains_key(&inst) {
+                        continue;
+                    }
+                }
+                // (x & ((1 << k) - 1)) | (y << k) replaces the high bits of x.
+                if target == Target::Aarch64
+                    && op == BinaryOp::Or
+                    && plan.enabled(Cover::Aarch64Bfi)
+                    && matches!(ty, Type::I32 | Type::I64)
+                {
+                    let bits = if ty == Type::I32 { 32 } else { 64 };
+                    for side in [0, 1] {
+                        let child = |v: Value, expected| {
+                            let v = func.resolve(v);
+                            let ValueDef::Result(i, _) = func.value_def(v) else {
+                                return None;
+                            };
+                            let InstData::Binary { op, args } = *func.inst_data(i) else {
+                                return None;
+                            };
+                            (op == expected
+                                && uses[v.index()] == 1
+                                && !func.is_removed(i)
+                                && func.inst_block(i) == block
+                                && !plan.covered(i)
+                                && same_debug_line(func, i, inst))
+                            .then_some((i, args))
+                        };
+                        if let Some((and, [base, mask])) = child(args[side], BinaryOp::And)
+                            && let Some((shl, [source, count])) =
+                                child(args[1 - side], BinaryOp::Shl)
+                            && let Some(shift) = crate::fold::iconst(func, count)
+                            && let lsb = (shift as u8) & (bits - 1)
+                            && lsb != 0
+                            && crate::fold::iconst(func, mask) == Some(((1u64 << lsb) - 1) as i64)
+                        {
+                            plan.claim(Cover::Aarch64Bfi, inst);
+                            plan.cover(and);
+                            plan.cover(shl);
+                            plan.matches.insert(
+                                inst,
+                                Match {
+                                    machine: Machine::Bfi { lsb },
+                                    args: vec![func.resolve(base), func.resolve(source)],
+                                    shift: 0,
+                                },
+                            );
                             break;
                         }
                     }

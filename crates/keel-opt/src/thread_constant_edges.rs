@@ -15,7 +15,8 @@ pub(crate) fn run(f: &mut Function) -> bool {
 }
 
 pub(crate) fn run_boolean_branches(f: &mut Function) -> bool {
-    run_with_policy(f, Policy::BooleanBranch)
+    let changed = run_with_policy(f, Policy::BooleanBranch);
+    crate::branch_facts::peel_loop_tag(f) || changed
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

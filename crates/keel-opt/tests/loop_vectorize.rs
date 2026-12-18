@@ -960,3 +960,57 @@ mod columns;
 
 #[path = "loop_vectorize/word_compare.rs"]
 mod word_compare;
+
+#[test]
+fn fill_uses_memset_only_for_uniform_bytes_in_the_checked_range() {
+    let source = "func @fill(ptr, i64, i64) {
+block0(v0: ptr, v1: i64, v2: i64):
+ v3 = iconst.i64 0
+ jump block1(v3)
+block1(v4: i64):
+ v5 = icmp.ult v4, v1
+ brif v5, block2, block3
+block2:
+ v6 = iconst.i64 3
+ v7 = shl v4, v6
+ v8 = ptradd v0, v7
+ store trap_ub v2, v8
+ v9 = iconst.i64 1
+ v10 = iadd v4, v9
+ jump block1(v10)
+block3:
+ return
+}";
+    let module = optimize(source, VectorTarget::Aarch64Neon);
+    assert!(module.to_string().contains("intrinsic memset"), "{module}");
+    let zero = source.replace("store trap_ub v2", "v11 = iconst.i64 0\n store trap_ub v11");
+    let filled = optimize(&zero, VectorTarget::X86Sse2).to_string();
+    assert!(
+        filled.contains("intrinsic memset") && !filled.contains("vsplat"),
+        "{filled}"
+    );
+    for n in [0, 7, 8, 17] {
+        for word in [0, 0xabababababababab, 0x12345678] {
+            let mut interp = Interpreter::new(&module);
+            let base = interp.memory_mut().alloc_bytes(&[0x55; 144], 16);
+            let outcome = interp.call("fill", &[Val::Ptr(base), Val::I64(n), Val::I64(word)]);
+            assert!(matches!(outcome, Outcome::Return(_)), "{outcome:?}");
+            let mut expected = [0x55; 144];
+            for chunk in expected[..n as usize * 8].as_chunks_mut::<8>().0 {
+                chunk.copy_from_slice(&word.to_le_bytes());
+            }
+            assert_eq!(interp.memory().read(base, 144).unwrap(), &expected);
+        }
+    }
+    for rejected in [
+        source.replace(" trap_ub", ""),
+        source.replace(" trap_ub", " volatile"),
+        source.replace("@fill", "@memset"),
+    ] {
+        assert!(
+            !optimize(&rejected, VectorTarget::Aarch64Neon)
+                .to_string()
+                .contains("intrinsic memset")
+        );
+    }
+}

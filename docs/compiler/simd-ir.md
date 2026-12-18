@@ -187,6 +187,14 @@ Copies and fills use one. `no-unroll-loops` keeps one vector per iteration.
 Packed FMA contraction and refined f32 `1/sqrt(x)` lowering run later in the
 `fast-math` pass; general normalization retains hardware root and division.
 
+A zero-based integer fill with a loop-invariant value can use `memset`
+for the entire checked range, including the tail. For an unknown word the
+pass repeats its low byte and compares the result to the word. A mismatch
+takes the vector loop. The same trip-count and address checks still send
+short or wrapping ranges to the scalar loop. Modules defining `memset` or
+`bzero` keep the vector loop so a helper cannot call back into its caller.
+The C driver also keeps it when the `memset` builtin is disabled.
+
 The full `-O` pipeline includes `loop-reduce`, which lets read-only i32/i64 sum reductions use independent vector accumulators, provided
 the only extra loop-carried value is the wrapping sum. The initial scalar
 accumulator is added once after reducing the vector lanes; the original scalar

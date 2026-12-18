@@ -2117,6 +2117,34 @@ impl<'a> FunctionCompiler<'a> {
         let d = self.def_reg(result);
         let (ra, rb, rd) = (reg(a, ty), reg(b, ty), reg(d, ty));
         match matched.machine {
+            Machine::Bfi { lsb } => {
+                // BFI reads its destination. Save the source if allocation
+                // gave its dying register to the result.
+                let source = if d == b && a != d {
+                    self.move_gp(S1, b, ty == Type::I64);
+                    S1
+                } else {
+                    b
+                };
+                if d != a {
+                    self.move_gp(d, a, ty == Type::I64);
+                }
+                let width = (if ty == Type::I64 { 64 } else { 32 }) - lsb;
+                self.native(
+                    if ty == Type::I64 {
+                        Opcode::BFM_64M_bitfield
+                    } else {
+                        Opcode::BFM_32M_bitfield
+                    },
+                    [
+                        (FieldId::Rd, d.into()),
+                        (FieldId::Rn, source.into()),
+                        (FieldId::immr, width.into()),
+                        (FieldId::imms, (width - 1).into()),
+                    ],
+                    |out| write!(out, "bfi\t{}, {}, #{lsb}, #{width}", rd, reg(source, ty)),
+                );
+            }
             Machine::Madd | Machine::Msub => {
                 let c = self.use_reg(matched.args[2], S2);
                 let rc = reg(c, ty);
@@ -2257,7 +2285,10 @@ impl<'a> FunctionCompiler<'a> {
                 self.vector_widening_add(add, result);
             }
             Some(
-                Cover::Aarch64Ubfx | Cover::Aarch64MultiplyShift | Cover::Aarch64RotateImmediate,
+                Cover::Aarch64Bfi
+                | Cover::Aarch64Ubfx
+                | Cover::Aarch64MultiplyShift
+                | Cover::Aarch64RotateImmediate,
             ) => {
                 let matched = self.selection.matches[&inst].clone();
                 self.selected(result, matched);

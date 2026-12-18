@@ -2461,6 +2461,7 @@ impl<'a> FunctionCompiler<'a> {
             Some(
                 cover @ (Cover::Aarch64MaskTest
                 | Cover::Aarch64RotateImmediate
+                | Cover::Aarch64Bfi
                 | Cover::Aarch64Ubfx
                 | Cover::Aarch64MultiplyShift
                 | Cover::Aarch64Abs

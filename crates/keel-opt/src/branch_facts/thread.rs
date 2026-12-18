@@ -33,7 +33,8 @@ pub(super) struct Thread {
     source: Inst,
     edge: usize,
     join: Block,
-    arm: usize,
+    // None retains an intervening guard on a peeled loop entry.
+    arm: Option<usize>,
 }
 
 impl Thread {
@@ -140,7 +141,7 @@ pub(super) fn collect(
                 source,
                 edge,
                 join: dest.block,
-                arm,
+                arm: Some(arm),
             });
         }
     }
@@ -351,7 +352,7 @@ impl Threader<'_> {
             self.work = left;
             region.push(blocks);
         }
-        let mut arms: Vec<usize> = threads.iter().map(|t| t.arm).collect();
+        let mut arms: Vec<_> = threads.iter().map(|t| t.arm).collect();
         arms.sort_unstable();
         arms.dedup();
         let copied = arms.len() * self.f.block_insts(join).len();
@@ -391,8 +392,8 @@ impl Threader<'_> {
         true
     }
 
-    /// Copies `join` with a jump to its successor `arm` in place of its branch.
-    fn copy(&mut self, join: Block, arm: usize) -> Source {
+    /// Copy the join, keeping its branch unless the incoming edge decides it.
+    fn copy(&mut self, join: Block, arm: Option<usize>) -> Source {
         let block = self.f.create_block();
         let mut map: Vec<(Value, Value)> = Vec::new();
         for param in self.f.block_params(join).to_vec() {
@@ -401,7 +402,9 @@ impl Threader<'_> {
         }
         for inst in self.f.block_insts(join).to_vec() {
             let mut data = self.f.inst_data(inst).clone();
-            if data.is_terminator() {
+            if data.is_terminator()
+                && let Some(arm) = arm
+            {
                 let dest = data.branch_dests()[arm].clone();
                 data = InstData::Jump { dest };
             }
@@ -409,7 +412,7 @@ impl Threader<'_> {
                 let old = self.f.resolve(*v);
                 *v = map.iter().find(|(of, _)| *of == old).map_or(old, |m| m.1);
             });
-            let target = data.branch_dests().first().map(|dest| dest.block);
+
             let copy = self.f.insert_inst(InsertPoint::End(block), data);
             self.f.set_inst_loc(copy, self.f.inst_loc(inst));
             let results = self.f.inst_results(inst).to_vec();
@@ -418,7 +421,8 @@ impl Threader<'_> {
             let f = &*self.f;
             f.inst_data(copy)
                 .for_each_operand(|v| note_user(f, &mut self.users, copy, v));
-            if let Some(target) = target {
+            for edge in 0..self.f.inst_data(copy).branch_dests().len() {
+                let target = self.f.inst_data(copy).branch_dests()[edge].block;
                 self.preds_mut(target).push(block);
             }
         }
@@ -528,4 +532,26 @@ impl Threader<'_> {
             }
         }
     }
+}
+
+/// Duplicate one incoming edge's destination, optionally taking a known arm.
+pub(super) fn peel(
+    f: &mut Function,
+    source: Inst,
+    edge: usize,
+    arm: Option<usize>,
+) -> Option<Block> {
+    let join = f.inst_data(source).branch_dests()[edge].block;
+    let analysis = crate::analysis::get(f);
+    run(
+        f,
+        &analysis.cfg,
+        vec![Thread {
+            source,
+            edge,
+            join,
+            arm,
+        }],
+    )
+    .then(|| f.inst_data(source).branch_dests()[edge].block)
 }

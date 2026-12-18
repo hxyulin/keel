@@ -2,6 +2,45 @@ use super::{invoke, successful};
 use std::{fs, path::Path};
 
 #[test]
+fn fill_helpers_do_not_call_back_into_memset() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("memset-helper");
+    fs::create_dir_all(&dir).unwrap();
+    let helper = "
+        __attribute__((noinline)) void bytes(unsigned char *p, unsigned char c, unsigned long n) {
+            for (unsigned long i = 0; i < n; ++i) p[i] = c;
+        }";
+    let wrapper = "
+        void *memset(void *p, int c, unsigned long n) {
+            bytes(p, (unsigned char)c, n);
+            return p;
+        }";
+    let compile = |source: &str, flag| {
+        fs::write(dir.join("input.c"), source).unwrap();
+        let args = [
+            "cc",
+            "--target",
+            "aarch64-apple-darwin",
+            "-O",
+            "--emit-ir",
+            flag,
+            "input.c",
+        ];
+        String::from_utf8(successful(&dir, &args)).unwrap()
+    };
+    assert!(compile(helper, "-fhosted").contains("intrinsic memset"));
+    for ir in [
+        compile(&format!("{helper}{wrapper}"), "-fhosted"),
+        compile(helper, "-ffreestanding"),
+        compile(helper, "-fno-builtin-memset"),
+    ] {
+        assert!(
+            !ir.contains("intrinsic memset") && ir.contains("vsplat.i8x16"),
+            "{ir}"
+        );
+    }
+}
+
+#[test]
 fn math_errno_is_independent_and_ordered() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("math-errno-flags");
     fs::create_dir_all(&dir).unwrap();

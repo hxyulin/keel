@@ -1,4 +1,4 @@
-//! Bounded two-way unrolling of wrapping additive and affine reductions.
+//! Bounded unrolling of wrapping reductions and strided byte stores.
 //! The original loop is retained as the scalar tail. Full runs this pass in its
 //! epilogue, after loop-reduce-multi and before loop-rotate.
 //! Accept zero-based signed/unsigned counted innermost loops at any nesting depth.
@@ -15,9 +15,12 @@ use keel_ir::{
     Type, Value,
 };
 
+#[path = "loop_unroll_stride.rs"]
+mod stride;
+
 pub(crate) static LOOP_UNROLL: crate::BuiltinPass = crate::BuiltinPass::serial(
     "loop-unroll",
-    "unroll bounded wrapping integer additive and constant-affine reductions",
+    "unroll wrapping integer reductions and variable-stride byte stores",
     |f, _| run(f),
     crate::PassFamily::Unroll,
 );
@@ -351,7 +354,9 @@ fn run(f: &mut Function) -> bool {
     let headers: Vec<_> = f.blocks().collect();
     let mut changed = false;
     for header in headers {
-        if let Some(c) = analyze(f, header) {
+        if stride::unroll(f, header).is_some() {
+            changed = true;
+        } else if let Some(c) = analyze(f, header) {
             // Cloning would drop the loop's debugger locations. Calls and
             // locations elsewhere in the function do not affect the loop.
             if [c.header, c.body].iter().any(|&b| {

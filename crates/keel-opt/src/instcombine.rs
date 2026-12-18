@@ -849,6 +849,37 @@ fn algebra(
     if matches!(op, BinaryOp::Iadd | BinaryOp::Isub) {
         return offsets(func, inst, op, a, b, uses);
     }
+    // A third field can separate the two masks after inlining.
+    if op == BinaryOp::Or {
+        for (part, pair) in [(a, b), (b, a)] {
+            if let Some((BinaryOp::And, [x, m])) = binary(func, part)
+                && let Some(m) = int_bits(func, m)
+                && let Some((BinaryOp::Or, [u, v])) = binary(func, pair)
+                && uses.single(func, pair)
+            {
+                for (other, rest) in [(u, v), (v, u)] {
+                    if let Some((BinaryOp::And, [y, n])) = binary(func, other)
+                        && x == y
+                        && let Some(n) = int_bits(func, n)
+                        && uses.single(func, other)
+                    {
+                        let both = literal(func, inst, ty, m | n)?;
+                        let masked = func.insert_inst(
+                            InsertPoint::Before(inst),
+                            InstData::Binary {
+                                op: BinaryOp::And,
+                                args: [x, both],
+                            },
+                        );
+                        return Some(Fold::Data(InstData::Binary {
+                            op,
+                            args: [func.first_result(masked), rest],
+                        }));
+                    }
+                }
+            }
+        }
+    }
     // Two masked parts of one value are the value under both masks.
     if op == BinaryOp::Or
         && let (Some((BinaryOp::And, [x, m])), Some((BinaryOp::And, [y, n]))) =
@@ -1061,6 +1092,21 @@ fn select(
             [x, b, a]
         };
         return Some(Fold::Data(InstData::Select { args }));
+    }
+    // Selecting the tested bit in its original position just masks the input.
+    if let Some(bit) = int_bits(func, a)
+        && bit.is_power_of_two()
+        && int_bits(func, b) == Some(0)
+        && let Some((BinaryOp::And, [shifted, one])) = binary(func, cond)
+        && int_bits(func, one) == Some(1)
+        && let Some((BinaryOp::Ushr, [source, shift])) = binary(func, shifted)
+        && func.value_type(source) == ty
+        && count(func, shift, 8 * ty.bytes()?) == Some(bit.trailing_zeros())
+    {
+        return Some(Fold::Data(InstData::Binary {
+            op: BinaryOp::And,
+            args: [source, a],
+        }));
     }
     if let Some(arm) = covering_arm(func, [cond, a, b]) {
         return Some(Fold::Value(arm));

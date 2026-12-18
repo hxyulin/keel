@@ -341,7 +341,8 @@ impl LibraryBuiltins {
         self.math_errno
     }
 
-    pub(crate) const fn allows(self, operation: LibraryBuiltin) -> bool {
+    /// Whether ordinary calls to this function may use builtin semantics.
+    pub const fn allows(self, operation: LibraryBuiltin) -> bool {
         self.enabled & operation.bit() != 0
     }
 }

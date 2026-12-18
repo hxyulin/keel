@@ -82,6 +82,8 @@ pub struct OptimizationContext {
     pub layout: Option<DataLayout>,
     /// Expand constant-size memory intrinsics with scalar chunks only.
     pub scalar_memory_expansion: bool,
+    /// Keep fill loops self-contained when the runtime provides its own memset.
+    pub disable_memset_idiom: bool,
     /// Every instruction is canonical on entry. The pass manager sets this to
     /// [`Pass::requires_canonical_form`] for each run, whatever the caller passed.
     pub canonical: bool,
@@ -99,6 +101,7 @@ impl OptimizationContext {
             capabilities,
             layout,
             scalar_memory_expansion: false,
+            disable_memset_idiom: false,
             canonical: false,
         }
     }
@@ -1461,6 +1464,9 @@ impl<'a> Pipeline<'a> {
         }
         let mut math_changed = false;
         for function in &mut module.functions {
+            // The fill loop can live in a helper called by the runtime entry point.
+            self.context.disable_memset_idiom |=
+                matches!(function.name.as_str(), "memset" | "bzero");
             let policy = keel_ir::FunctionPolicy::resolve(&function.attrs).map_err(|message| {
                 OptError::FunctionPolicy {
                     func: function.name.clone(),

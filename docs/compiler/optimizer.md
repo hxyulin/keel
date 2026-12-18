@@ -190,7 +190,7 @@ exit. Direct calls to `Pass::run` bypass it, and a caller-built context leaves
 | `loop-batch` (opt-in) | Batch contiguous floating sums and absolute values in scalar addition order |
 | `loop-dot` (opt-in) | Batch floating dot products while preserving scalar addition order; see [SIMD IR](simd-ir.md) |
 | `loop-strength-reduce` | Replace wrapping i32/i64 induction products with recurrences in two-block loops |
-| `loop-unroll` | Two-way unrolling of wrapping integer reductions |
+| `loop-unroll` | Unroll wrapping reductions by two and variable-stride byte stores by four |
 | `loop-jam` | Run four iterations of an outer loop in one pass over an inner loop that updates memory, on AArch64 |
 | `loop-unroll-exact` | Fully unroll tiny literal-trip loops in scalar operation order |
 | `stack-index-unroll` | Expose fixed stack offsets in short readback loops whose arrays can be eliminated |
@@ -206,7 +206,7 @@ exit. Direct calls to `Pass::run` bypass it, and a caller-built context leaves
 | `specialize-single-count-exit` | Give a guarded single-element exit a short continuation on AArch64 |
 | `thread-entry-status` | Route a constant entry status directly to its destination in large local x86-64 functions |
 | `thread-constant-edges` | Bypass a shared integer check on edges that already determine the result in x86-64 Size |
-| `thread-boolean-edges` | Bypass a branch-only join when every incoming edge carries a constant or a local comparison in native Balanced and Full. The join may compare the Boolean with 0 or 1 first |
+| `thread-boolean-edges` | Bypass a branch-only join when every incoming edge carries a constant or a local comparison in native Balanced and Full. The join may compare the Boolean with 0 or 1 first. Peel the initial test of a loop flag that stays set on every back edge |
 | `constant-args`, `constant-returns`, `empty-calls`, `unused-functions`, `compact-unused-functions` | [Module cleanup](#module-cleanup) of constant arguments, constant results, empty calls and unreachable functions |
 | `inline-guards` | Inline bounded scalar no-op guards while retaining the original slow call |
 | `private-aggregate-cleanup` | Pass private two-word by-value aggregates as word pairs |
@@ -285,6 +285,10 @@ result is often a block parameter until `select-arms` turns it into selects.
 Balanced and Full therefore run `select-arms-fold`, which folds branches again
 in the functions that `select-arms` changed. It does not merge or bypass
 blocks. Size creates no selects, so its three-way matches keep their `switch`.
+
+When a select returns bit `k` or zero after testing that same bit of `x`,
+`instcombine` replaces it with `x & (1 << k)`. It combines masks on the same
+input even when a third field separates them in an OR expression.
 
 `instcombine` uses a consumer worklist, so a substitution exposes further folds
 regardless of block layout. Integer rules follow wrapping arithmetic. Division
@@ -1192,6 +1196,13 @@ value and walks backward to the defining stores. Reaching entry or a lifetime
 start without a store rules out promotion. This walk also identifies the
 edges that need block arguments. Each policy visits a block at most once per
 field during propagation.
+
+The large policy also handles a select between two fixed stack addresses.
+A load selects between field values. A store updates the chosen field and
+keeps the other field's old value. The pass tries this on a copy and keeps
+it only when both arms promote, including the reads of the old values.
+A constant byte offset after the select may identify a field.
+
 Balanced uses `stack-promote-balanced`: the larger policy on AArch64 and the
 smaller policy on x86 and Portable. Promotion can trade stack traffic for
 register pressure and edge copies; the target choice preserves Balanced's
@@ -1379,6 +1390,13 @@ The pair guard checks `bound - iv >= 2` in the original signedness, keeping
 increments in range. Both complete body copies run in their original order,
 including loads. The original loop handles the final odd iteration. No
 loop-carried floating-point operation is reassociated.
+
+For an unsigned i64 loop that stores a byte at `base + i` and adds an
+invariant runtime step, the pass groups four stores per branch. It checks
+`start < bound` and `step != 0` before dividing. Only
+`(bound - 1 - start) / step` increments are guaranteed to stay below the
+bound. The scalar loop handles the remainder and the potentially wrapping
+last increment.
 
 ### loop-rotate
 

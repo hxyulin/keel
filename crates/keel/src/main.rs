@@ -462,6 +462,9 @@ impl Options {
             keel_codegen::x86_features::vector_capabilities(self.target()?, &selector)
                 .map_err(str::to_string)?;
         let mut context = keel_opt::OptimizationContext::new(target, capabilities);
+        context.disable_memset_idiom = !self
+            .library_builtins()
+            .allows(keel_c::LibraryBuiltin::Memset);
         // Short copies can run before the kernel enables the FPU.
         context.scalar_memory_expansion =
             self.x86_code_model == Some(keel_codegen::x86_64::CodeModel::Kernel);

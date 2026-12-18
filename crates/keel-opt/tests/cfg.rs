@@ -1248,3 +1248,52 @@ block2:
     keel_opt::run_passes(&mut m, &["terminal-merge"]).unwrap();
     assert_eq!(m.to_string(), before);
 }
+
+#[test]
+fn loop_tag_can_stay_set_or_reset_through_a_shared_latch() {
+    let source = "func @f(i64, i64) -> i64 {
+block0(v0: i64, v1: i64):
+ v2 = iconst.i8 0
+ v3 = iconst.i64 0
+ jump block1(v3, v3, v2)
+block1(v4: i64, v5: i64, v6: i8):
+ v7 = icmp.ult v4, v0
+ brif v7, block2, block6
+block2:
+ v8 = iconst.i8 1
+ v9 = icmp.eq v6, v8
+ brif v9, block3, block4
+block3:
+ v10 = icmp.ult v4, v1
+ brif v10, block5(v5,v6), block4
+block4:
+ v11 = iadd v5, v4
+ v12 = iconst.i8 1
+ jump block5(v11, v12)
+block5(v13: i64, v14: i8):
+ v15 = iconst.i64 1
+ v16 = iadd v4, v15
+ jump block1(v16, v13, v14)
+block6:
+ return v5
+}";
+    for (set, expected) in [("v12", true), ("v2", false)] {
+        let src = source.replace("block5(v11, v12)", &format!("block5(v11, {set})"));
+        let before = keel_ir::parse(&src).unwrap();
+        let mut after = before.clone();
+        keel_opt::run_passes_for_target(
+            &mut after,
+            &["thread-boolean-edges"],
+            keel_opt::VectorTarget::Aarch64Neon,
+        )
+        .unwrap();
+        keel_ir::verify_module(&after).unwrap();
+        assert_eq!(!after.to_string().contains("icmp.eq"), expected, "{after}");
+        for args in [[0, 0], [1, 1], [8, 0], [8, 5], [8, 8]] {
+            assert_eq!(
+                execute(&before.functions[0], &args),
+                execute(&after.functions[0], &args)
+            );
+        }
+    }
+}

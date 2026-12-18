@@ -594,6 +594,7 @@ counts the roots each one claimed.
 | `offset-address`, `indexed-address` | selection | Constant or register offsets in loads and stores |
 | `zero-test` | selection | Zero test of an extended compare reuses the compare |
 | `aarch64-ubfx` | selection | Shifted low-bit mask as UBFX |
+| `aarch64-bfi` | selection | Keep the low bits of one word and insert a second word above them with BFI |
 | `aarch64-multiply-shift` | selection | Multiply by a tuned constant as shift and add (see [M5 tuning](#apple-m5-tuning)) |
 | `compare-branch` | backend | Single-use compare re-emitted at its branch, at any distance in its block when it reads one register; a zero or sign test that only branches read becomes `cbz`, `cbnz`, `tbz` or `tbnz` at each, in any block; a compare-and-swap flag or i128 compare used only by the next `brif` becomes a branch on the flags the `cas` compare, the LL/SC loop or the i128 compare leaves |
 | `aarch64-mask-test` | backend | Adjacent single-use integer AND and equality test against zero as TST with a logical immediate |

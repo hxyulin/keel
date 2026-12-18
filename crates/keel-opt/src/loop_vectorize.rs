@@ -66,7 +66,7 @@ impl VectorTarget {
 pub(crate) static LOOP_VECTORIZE: crate::BuiltinPass = crate::BuiltinPass::serial(
     "loop-vectorize",
     "vectorize contiguous counted loops with runtime alias checks and scalar tails",
-    |f, context| run(f, context.target),
+    |f, context| run(f, *context),
     crate::PassFamily::Vectorize,
 );
 
@@ -1795,7 +1795,8 @@ fn reduce_body(
     jump(f, finish, c.header, tail);
 }
 
-fn transform(f: &mut Function, mut c: Candidate, target: VectorTarget) {
+fn transform(f: &mut Function, mut c: Candidate, context: crate::OptimizationContext) {
+    let target = context.target;
     // Keep rejected candidates untouched. Only accepted loops move their pure
     // header literals and body addresses, preserving SSA identities for scalar
     // tails and exits.
@@ -2004,17 +2005,22 @@ fn transform(f: &mut Function, mut c: Candidate, target: VectorTarget) {
         safe = bin(f, guard, B::And, safe, ok);
     }
     branch(f, guard, safe, setup, vec![], c.header, scalar_args);
+    *f.inst_data_mut(pre_jump) = D::Jump {
+        dest: BlockCall {
+            block: entry,
+            args: vec![],
+        },
+    };
+    let setup = if context.disable_memset_idiom {
+        setup
+    } else if let Some(next) = fill_path(f, &c, setup, dst, len) {
+        next
+    } else {
+        f.remove_block(vector);
+        return;
+    };
     if reduction {
         reduce_body(f, &c, target, setup, vector, vi, count);
-        let pre = *f.block_insts(c.pre).last().unwrap();
-        // The preheader must enter the cheap trip-count guard, not the later
-        // pointer-range guard created above.
-        *f.inst_data_mut(pre) = D::Jump {
-            dest: BlockCall {
-                block: entry,
-                args: vec![],
-            },
-        };
         return;
     }
     let end_of = |f: &mut Function, lanes: i64| {
@@ -2068,13 +2074,66 @@ fn transform(f: &mut Function, mut c: Candidate, target: VectorTarget) {
     let next = map_body(f, &c, target, &mut mapping, (vector, vi), 1);
     let more = cmp(f, vector, IntCC::Ult, next, end);
     branch(f, vector, more, vector, vec![next], c.header, vec![next]);
-    let pre = *f.block_insts(c.pre).last().unwrap();
-    *f.inst_data_mut(pre) = D::Jump {
-        dest: BlockCall {
-            block: entry,
-            args: vec![],
-        },
+}
+
+/// The range checks already proved the whole output fits. A uniform byte
+/// fill consumes it, including the tail. An invariant word can become a
+/// literal only after its caller inlines this loop, so guard that case too.
+fn fill_path(
+    f: &mut Function,
+    c: &Candidate,
+    setup: Block,
+    dst: Option<Value>,
+    len: Value,
+) -> Option<Block> {
+    use keel_ir::InsertPoint::End;
+    let Output::Store(store) = c.output else {
+        return Some(setup);
     };
+    let D::Store { value, .. } = *f.inst_data(store) else {
+        unreachable!()
+    };
+    let value = f.resolve(value);
+    let ty = f.value_type(value);
+    if !ty.is_int()
+        || int_const(f, c.start) != Some(0)
+        || f.name == "memset"
+        || f.name == "bzero"
+        || def(f, value).is_some_and(|i| f.inst_block(i) == c.body && int_const(f, value).is_none())
+    {
+        return Some(setup);
+    }
+    let mut fallback = None;
+    let (fill, byte) = if int_const(f, value).is_some() {
+        let Some(byte) = crate::ir_match::splat_byte(f, value) else {
+            return Some(setup);
+        };
+        (setup, iconst(f, setup, Type::I8, i64::from(byte as i8)))
+    } else if ty == Type::I8 {
+        (setup, value)
+    } else {
+        let byte = f.ins(End(setup)).trunc(Type::I8, value);
+        let low = f.ins(End(setup)).uext(ty, byte);
+        let pattern = iconst(
+            f,
+            setup,
+            ty,
+            ((u64::MAX / 255) >> (64 - c.stream_bytes * 8)) as i64,
+        );
+        let repeated = bin(f, setup, B::Imul, low, pattern);
+        let uniform = cmp(f, setup, IntCC::Eq, repeated, value);
+        let fill = f.create_block();
+        let vector = f.create_block();
+        branch(f, setup, uniform, fill, vec![], vector, vec![]);
+        fallback = Some(vector);
+        (fill, byte)
+    };
+    f.ins(End(fill)).intrinsic(
+        keel_ir::Intrinsic::Memset,
+        &[dst.expect("store destination"), byte, len],
+    );
+    jump(f, fill, c.header, vec![c.bound]);
+    fallback
 }
 
 /// Emits `unroll` vectors of a map into `vector`, whose counter is `vi`.
@@ -2287,7 +2346,7 @@ fn run_candidates_with_context(
             {
                 prefer_wide_plain_signed_sum(f, &mut c);
             }
-            transform(f, c, target);
+            transform(f, c, context);
             shared.invalidate();
             facts.invalidate();
             changed = true;
@@ -2295,7 +2354,7 @@ fn run_candidates_with_context(
     }
     changed
 }
-pub fn run(f: &mut Function, target: VectorTarget) -> bool {
+fn run(f: &mut Function, context: crate::OptimizationContext) -> bool {
     // Every cycle has at least one edge that does not increase the block
     // number, regardless of where the blocks occur in the layout.
     if !f.blocks().any(|block| {
@@ -2308,8 +2367,8 @@ pub fn run(f: &mut Function, target: VectorTarget) -> bool {
     }) {
         return false;
     }
-    let mut changed = run_candidates(f, target, false);
-    changed |= region::run(f, target, true);
+    let mut changed = run_candidates_with_context(f, context, false, false);
+    changed |= region::run(f, context.target, true);
     scan::run(f) || changed
 }
 
@@ -2335,7 +2394,7 @@ fn run_extended(f: &mut Function, target: VectorTarget, casts: bool, multi: bool
                 conditional: true,
             },
         ) {
-            transform(f, c, target);
+            transform(f, c, target.into());
             shared.invalidate();
             changed = true;
         }
