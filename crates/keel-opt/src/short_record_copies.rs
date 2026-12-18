@@ -1,19 +1,20 @@
-//! Specialize short dynamic record copies and overlapping byte shifts.
+//! Specialize short dynamic copies of records and byte buffers.
 use crate::ir_match::{def, int_const};
 use crate::{OptimizationContext, VectorTarget, small_memory};
 use keel_ir::{
-    BinaryOp, ConvertOp, Function, InsertPoint, Inst, InstData, IntCC, Intrinsic, MemoryFlags,
-    Type, Value, VectorType,
+    BinaryOp, Block, ConvertOp, Function, InsertPoint, Inst, InstData, IntCC, Intrinsic,
+    MemoryFlags, Type, Value, VectorType,
 };
 
 const MAX_COPIES: usize = 8;
-const MAX_BYTE_SHIFTS: usize = 2;
+const MAX_SITES_PER_BUFFER_KIND: usize = 2;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CopyPath {
     Empty,
     Record,
     ShortBuffer,
+    StackBuffer,
 }
 
 struct CopySite {
@@ -34,32 +35,7 @@ pub(crate) fn run(f: &mut Function, context: &OptimizationContext) -> bool {
         record_copies(f, context, &mut copies);
     }
     if context.target == VectorTarget::Aarch64Neon && !f.attrs.preserve_memory_faults {
-        // Shifting a byte buffer left by one often moves just a few bytes.
-        // Keep the original operation for all lengths outside 4..=8.
-        copies.extend(
-            f.layout_insts()
-                .filter_map(|(_, inst)| {
-                    let args = copy_args(f, inst, Intrinsic::Memmove)?;
-                    let [dst, src, bytes] = args;
-                    if int_const(f, bytes).is_some() {
-                        return None;
-                    }
-                    let InstData::Binary {
-                        op: BinaryOp::Ptradd,
-                        args: [base, offset],
-                    } = *f.inst_data(def(f, src)?)
-                    else {
-                        return None;
-                    };
-                    (f.resolve(base) == f.resolve(dst) && int_const(f, offset) == Some(1))
-                        .then_some(CopySite {
-                            inst,
-                            args,
-                            path: CopyPath::ShortBuffer,
-                        })
-                })
-                .take(MAX_BYTE_SHIFTS),
-        );
+        buffer_copies(f, &mut copies);
     }
     if copies.is_empty() {
         return false;
@@ -70,10 +46,50 @@ pub(crate) fn run(f: &mut Function, context: &OptimizationContext) -> bool {
     true
 }
 
+fn buffer_copies(f: &Function, copies: &mut Vec<CopySite>) {
+    let mut shifts = 0;
+    let mut buffers = 0;
+    for (_, inst) in f.layout_insts() {
+        let Some((id, args @ [dst, src, bytes])) = copy_args(f, inst) else {
+            continue;
+        };
+        let Some(source) = def(f, src) else { continue };
+        let (path, count) = match (id, f.inst_data(source)) {
+            // Shift a byte buffer left by one.
+            (
+                Intrinsic::Memmove,
+                InstData::Binary {
+                    op: BinaryOp::Ptradd,
+                    args: [base, offset],
+                },
+            ) if f.resolve(*base) == f.resolve(dst) && int_const(f, *offset) == Some(1) => {
+                (CopyPath::ShortBuffer, &mut shifts)
+            }
+            // Flush a small stack buffer, e.g. the digits of a number.
+            (Intrinsic::Memcpy, InstData::StackAddr { slot })
+                if (16..=32).contains(&f.stack_slot(*slot).size) =>
+            {
+                (CopyPath::StackBuffer, &mut buffers)
+            }
+            _ => continue,
+        };
+        // A record-length guard can already own this memcpy.
+        if *count < MAX_SITES_PER_BUFFER_KIND
+            && int_const(f, bytes).is_none()
+            && !copies.iter().any(|site| site.inst == inst)
+        {
+            copies.push(CopySite { inst, args, path });
+            *count += 1;
+        }
+    }
+}
+
 fn record_copies(f: &Function, context: &OptimizationContext, copies: &mut Vec<CopySite>) {
     let calls = || {
-        f.layout_insts()
-            .filter_map(|(_, inst)| Some((inst, copy_args(f, inst, Intrinsic::Memcpy)?)))
+        f.layout_insts().filter_map(|(_, inst)| {
+            let (id, args) = copy_args(f, inst)?;
+            (id == Intrinsic::Memcpy).then_some((inst, args))
+        })
     };
     copies.extend(
         calls()
@@ -118,18 +134,21 @@ fn record_copies(f: &Function, context: &OptimizationContext, copies: &mut Vec<C
     }
 }
 
-fn copy_args(f: &Function, inst: Inst, kind: Intrinsic) -> Option<[Value; 3]> {
+fn copy_args(f: &Function, inst: Inst) -> Option<(Intrinsic, [Value; 3])> {
     let InstData::Intrinsic { id, args } = f.inst_data(inst) else {
         return None;
     };
-    if *id != kind || f.inst_loc(inst).is_some() || !f.inst_results(inst).is_empty() {
+    if !matches!(id, Intrinsic::Memcpy | Intrinsic::Memmove)
+        || f.inst_loc(inst).is_some()
+        || !f.inst_results(inst).is_empty()
+    {
         return None;
     }
     // Skip the isolated fallback emitted by an earlier invocation.
     if f.inst_index(inst) == 0 {
         return None;
     }
-    args.as_slice().try_into().ok()
+    Some((*id, args.as_slice().try_into().ok()?))
 }
 
 fn record_path(f: &Function, bytes: Value) -> Option<CopyPath> {
@@ -233,23 +252,51 @@ fn specialize(f: &mut Function, site: CopySite) {
             f.ins(emit).store_with_flags(value, dst, flags);
             f.ins(emit).jump(tail, &[]);
         }
-        CopyPath::ShortBuffer => {
-            let fast = f.create_block();
-            let offset = small_memory::guard_two_words(f, gate, bytes, fast, slow);
-            let emit = InsertPoint::End(fast);
-            let tail_src = f.ins(emit).ptradd(src, offset);
-            let tail_dst = f.ins(emit).ptradd(dst, offset);
-            let flags = MemoryFlags {
-                trap_ub: !f.attrs.preserve_memory_faults,
-                ..MemoryFlags::default()
-            };
-            // Load both words before either store, since the source and
-            // destination may overlap. Overlapping stores agree byte for byte.
-            let head = f.ins(emit).load_with_flags(Type::I32, src, flags);
-            let last = f.ins(emit).load_with_flags(Type::I32, tail_src, flags);
-            f.ins(emit).store_with_flags(head, dst, flags);
-            f.ins(emit).store_with_flags(last, tail_dst, flags);
-            f.ins(emit).jump(tail, &[]);
+        CopyPath::ShortBuffer => copy_chunks(f, gate, site.args, Type::I32, slow, tail),
+        CopyPath::StackBuffer => {
+            let medium = f.create_block();
+            copy_chunks(
+                f,
+                gate,
+                site.args,
+                Type::Vector(VectorType::I8x16),
+                medium,
+                tail,
+            );
+            copy_chunks(
+                f,
+                InsertPoint::End(medium),
+                site.args,
+                Type::I64,
+                slow,
+                tail,
+            );
         }
     }
+}
+
+fn copy_chunks(
+    f: &mut Function,
+    gate: InsertPoint,
+    [dst, src, bytes]: [Value; 3],
+    ty: Type,
+    fallback: Block,
+    tail: Block,
+) {
+    let fast = f.create_block();
+    let offset = small_memory::guard_two_chunks(f, gate, bytes, ty, fast, fallback);
+    let emit = InsertPoint::End(fast);
+    let tail_src = f.ins(emit).ptradd(src, offset);
+    let tail_dst = f.ins(emit).ptradd(dst, offset);
+    let flags = MemoryFlags {
+        trap_ub: !f.attrs.preserve_memory_faults,
+        ..MemoryFlags::default()
+    };
+    // Load both chunks before either store, since the source and
+    // destination may overlap. Overlapping stores agree byte for byte.
+    let head = f.ins(emit).load_with_flags(ty, src, flags);
+    let last = f.ins(emit).load_with_flags(ty, tail_src, flags);
+    f.ins(emit).store_with_flags(head, dst, flags);
+    f.ins(emit).store_with_flags(last, tail_dst, flags);
+    f.ins(emit).jump(tail, &[]);
 }

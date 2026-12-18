@@ -2309,6 +2309,10 @@ impl<'a> FunctionCompiler<'a> {
                 let addr = self.replicate_loads[&inst];
                 self.vector_replicate_load(addr, result);
             }
+            Some(Cover::Aarch64VectorMla) => {
+                let args = self.selection.operands(self.func, inst);
+                self.vector_mla(args.try_into().unwrap(), result);
+            }
             Some(Cover::Aarch64WideningAdd) => {
                 let add = self.widening_adds[&inst];
                 self.vector_widening_add(add, result);

@@ -82,7 +82,8 @@ fn specialize(f: &mut Function, inst: Inst, [left, right, size]: [Value; 3], tar
     f.remove_inst(inst);
     f.ins(InsertPoint::End(slow)).jump(tail, &[fallback]);
 
-    let offset = small_memory::guard_two_words(f, InsertPoint::End(block), size, fast, slow);
+    let offset =
+        small_memory::guard_two_chunks(f, InsertPoint::End(block), size, Type::I32, fast, slow);
 
     let at = InsertPoint::End(fast);
     let left_end = f.ins(at).ptradd(left, offset);

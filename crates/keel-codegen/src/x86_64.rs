@@ -2474,6 +2474,7 @@ impl<'a> FunctionCompiler<'a> {
                 | Cover::Aarch64SignedLoad
                 | Cover::Aarch64ReplicateLoad
                 | Cover::Aarch64VectorImmediate
+                | Cover::Aarch64VectorMla
                 | Cover::Aarch64WideningAdd),
             ) => unreachable!("AArch64 cover {} on x86", cover.name()),
             // Generated tree rules and custom selectors.

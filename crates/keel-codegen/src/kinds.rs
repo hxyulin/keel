@@ -41,6 +41,7 @@ pub(crate) struct InstKinds {
     /// `fnearest`, `ffloor`, `fceil` or `ftrunc`.
     pub rounding: bool,
     pub vector_splat: bool,
+    pub vector_mul: bool,
     pub vector_icmp: bool,
     pub vector_select: bool,
     pub vector_bnot: bool,
@@ -163,6 +164,10 @@ fn visit(
             ..
         } => kinds.rounding = true,
         InstData::VectorSplat { .. } => kinds.vector_splat = true,
+        InstData::VectorBinary {
+            op: keel_ir::VectorBinaryOp::Imul,
+            ..
+        } => kinds.vector_mul = true,
         InstData::VectorIcmp { .. } => kinds.vector_icmp = true,
         InstData::VectorSelect { .. } => kinds.vector_select = true,
         InstData::VectorUnary {

@@ -605,6 +605,9 @@ impl Covers {
         } else {
             HashMap::default()
         };
+        if present.vector_mul && selection.enabled(Cover::Aarch64VectorMla) {
+            vector::select_mla(facts, &mut selection);
+        }
         overflow_branch::select(func, &mut selection, uses);
         let mut fused_compares = if present.compare && present.brif && compare_branch {
             backend_scope!(CompareFusion);

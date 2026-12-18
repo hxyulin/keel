@@ -633,6 +633,7 @@ counts the roots each one claimed.
 | `aarch64-replicate-load` | backend | Load splatted to every lane, as LD1R |
 | `aarch64-vector-immediate` | backend | Zero splats and shifts by a splatted constant as immediates |
 | `aarch64-widening-add` | backend | Low-half widening added to an accumulator, as SADDW or UADDW |
+| `aarch64-vector-mla` | backend | Adjacent integer vector multiply and add with a single-use product, as MLA on 8-, 16- or 32-bit lanes |
 
 ### Apple M5 tuning
 

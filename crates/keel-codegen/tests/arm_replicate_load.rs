@@ -77,6 +77,21 @@ block0(v0: ptr,v1: ptr,v2: ptr):
             }
         }
     }
+    for (bits, lanes, args) in [(8, 8, "v6,v5"), (16, 8, "v5,v6"), (32, 4, "v6,v5")] {
+        src += &format!(
+            "func @mla{bits}(ptr,ptr,ptr) {{
+block0(v0: ptr,v1: ptr,v2: ptr):
+ v3 = load.i{bits}x{lanes} v0
+ v4 = load.i{bits}x{lanes} v1
+ v5 = load.i{bits}x{lanes} v2
+ v6 = vimul v3,v4
+ v7 = viadd {args}
+ store v7,v2
+ store v5,v0
+ return
+}}\n"
+        );
+    }
     src
 }
 
@@ -125,6 +140,7 @@ fn exact_replicates_and_conservative_rejections() {
             for spilled in [false, true] {
                 let (text, _) = compile_module(&module, selection, allocation, spilled);
                 assert_eq!(text.matches("ld1r\t").count(), 28);
+                assert_eq!(text.matches("mla\t").count(), 3);
                 assert_eq!(text.matches("saddw\t").count(), 6);
                 assert_eq!(text.matches("uaddw\t").count(), 6);
                 let shared_text = compile_module(&shared_widen, selection, allocation, spilled).0;
@@ -209,6 +225,23 @@ fn native_exact_guarded_reads_aliases_and_spilled_values() {
  }}\n",lanes=128/to);
             }
         }
+    }
+    for (bits, lanes) in [(8, 8), (16, 8), (32, 4)] {
+        harness += &format!("extern void mla{bits}(void*,const void*,void*);\n");
+        checks += &format!(
+            "{{
+                uint{bits}_t x[{lanes}], y[{lanes}], a[{lanes}], expected[{lanes}];
+                for (unsigned i=0; i<{lanes}; i++) {{
+                    x[i] = UINT{bits}_MAX - 3*i;
+                    y[i] = 17*i + 7;
+                    a[i] = UINT{bits}_MAX - 5*i;
+                    expected[i] = (uint{bits}_t)((uint64_t)x[i]*y[i] + a[i]);
+                }}
+                mla{bits}(x,y,a);
+                for (unsigned i=0; i<{lanes}; i++)
+                    if (a[i] != expected[i] || x[i] != UINT{bits}_MAX - 5*i) return 13;
+            }}\n"
+        );
     }
     harness += &format!(
         "int main(void){{ size_t n=sysconf(_SC_PAGESIZE); unsigned char *p=mmap(0,2*n,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANON,-1,0); if(p==MAP_FAILED||mprotect(p+n,n,PROT_NONE))return 5; unsigned char *end=p+n; {checks} puts(\"exact replicate guard/alias/spill oracle passed\"); return 0; }}"

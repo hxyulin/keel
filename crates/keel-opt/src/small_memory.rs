@@ -12,19 +12,22 @@ pub(crate) const MAX_BYTES: i64 = 32;
 /// gain from it.
 pub(crate) const LATE_MAX_BYTES: i64 = 128;
 
-/// Branch to `fast` when two I32 accesses can cover exactly `bytes` bytes.
-/// Returns the offset of the last word, which is valid only on that edge.
-pub(crate) fn guard_two_words(
+/// Branch to `fast` when two accesses of type `ty` can cover exactly `bytes` bytes.
+/// Returns the offset of the last chunk, which is valid only on that edge.
+pub(crate) fn guard_two_chunks(
     f: &mut Function,
     gate: InsertPoint,
     bytes: Value,
+    ty: Type,
     fast: Block,
     slow: Block,
 ) -> Value {
-    let word = f.ins(gate).iconst(Type::I64, 4);
-    let offset = f.ins(gate).isub(bytes, word);
-    // The wrapped subtraction also rejects lengths below one word.
-    let fits = f.ins(gate).icmp(IntCC::Ule, offset, word);
+    let width = f
+        .ins(gate)
+        .iconst(Type::I64, i64::from(ty.bytes().unwrap()));
+    let offset = f.ins(gate).isub(bytes, width);
+    // The wrapped subtraction also rejects lengths below one chunk.
+    let fits = f.ins(gate).icmp(IntCC::Ule, offset, width);
     f.ins(gate).brif(fits, fast, &[], slow, &[]);
     offset
 }

@@ -145,7 +145,7 @@ exit. Direct calls to `Pass::run` bypass it, and a caller-built context leaves
 | `inline-noninterposable`, `inline-balanced-reserve`, `inline-cheap-reserve`, `inline-size`, `inline-size-framed` | Binding-aware inlining variants used by Balanced, Full and Size. x86 Size can inline a private wrapper whose body is one scalar load or store. |
 | `inline-late-record-copy` | Inline bounded local record-copy helpers after loop optimization on AArch64 and x86-64 |
 | `small-memory` | Expand constant memory intrinsics of 0 to 32 bytes; see [memory passes](#memory-passes) |
-| `short-record-copies` | Specialize dynamic record copies and short AArch64 byte shifts |
+| `short-record-copies` | Specialize dynamic record copies, AArch64 byte shifts and stack buffer copies |
 | `short-memcmp` | Compare guarded four- to eight-byte ranges directly on native targets |
 | `memory-expand` | Expand constant memory intrinsics of 0 to 128 bytes in Fast and Basic; see [memory passes](#memory-passes) |
 | `stack-forward` | Block-local byte forwarding for nonescaping fixed stack objects |
@@ -1040,7 +1040,13 @@ all other lengths.
 On AArch64 the same two-word path handles a dynamic `memmove` from
 `dst + 1` to `dst` at up to two sites per pass. Both loads precede both
 stores, so the move reads the original bytes even when the ranges overlap.
-Functions that preserve memory faults keep the original move.
+
+At up to two sites per pass, AArch64 also specializes dynamic `memcpy`
+from the base of a stack slot that holds 16 to 32 bytes. It copies the
+first and last 16 bytes for lengths from 16 through 32, or the first and
+last eight bytes for lengths from eight through 15. Other lengths use the
+original copy. Functions that preserve memory faults keep both operations
+unchanged.
 
 ### memory-expand
 

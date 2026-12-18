@@ -20,13 +20,27 @@ block0(v0: ptr,v1: ptr,v2: ptr):
  store v6,v2
  return
 }";
+const MLA: &str = "func @accumulate(ptr,ptr,ptr) {
+block0(v0: ptr,v1: ptr,v2: ptr):
+ v3 = load.i16x8 v0
+ v4 = load.i16x8 v1
+ v5 = load.i16x8 v2
+ v6 = vimul v3,v4
+ v7 = viadd v6,v5
+ store v7,v2
+ return
+}";
 fn pair(f: &Function) -> (keel_ir::Inst, keel_ir::Inst) {
     let consumer = f
         .layout_insts()
         .find(|(_, i)| {
             matches!(
                 f.inst_data(*i),
-                InstData::VectorSplat { .. } | InstData::VectorBinary { .. }
+                InstData::VectorSplat { .. }
+                    | InstData::VectorBinary {
+                        op: keel_ir::VectorBinaryOp::Iadd,
+                        ..
+                    }
             )
         })
         .unwrap()
@@ -68,7 +82,7 @@ impl InstructionSelector for Constrained {
 }
 #[test]
 fn either_instruction_constraint_prevents_vector_cover() {
-    for (src, fused) in [(REPLICATE, "ld1r\t"), (ADD, "saddw\t")] {
+    for (src, fused) in [(REPLICATE, "ld1r\t"), (ADD, "saddw\t"), (MLA, "mla\t")] {
         let m = keel_ir::parse(src).unwrap();
         for producer in [false, true] {
             let selector = Constrained { producer };
@@ -88,7 +102,7 @@ fn either_instruction_constraint_prevents_vector_cover() {
 }
 #[test]
 fn distinct_source_lines_prevent_covers_but_same_lines_allow_them() {
-    for (src, fused) in [(REPLICATE, "ld1r\t"), (ADD, "saddw\t")] {
+    for (src, fused) in [(REPLICATE, "ld1r\t"), (ADD, "saddw\t"), (MLA, "mla\t")] {
         for same in [false, true] {
             let mut m = keel_ir::parse(src).unwrap();
             m.files.push("fusion.c".into());
@@ -117,5 +131,19 @@ fn distinct_source_lines_prevent_covers_but_same_lines_allow_them() {
             .unwrap();
             assert_eq!(text.contains(fused), same, "{text}");
         }
+    }
+}
+
+#[test]
+fn mla_requires_a_single_use_and_supported_lanes() {
+    for source in [
+        MLA.replace(" store v7,v2", " store v6,v0\n store v7,v2"),
+        MLA.replace("i16x8", "i64x2"),
+        MLA.replace(" v7 = ", " store v3,v0\n v7 = "),
+    ] {
+        let module = super::parse(&source);
+        let (text, _) =
+            super::compile_module(&module, SelectionTier::Full, AllocationTier::Full, false);
+        assert!(!text.contains("mla\t"), "{text}");
     }
 }

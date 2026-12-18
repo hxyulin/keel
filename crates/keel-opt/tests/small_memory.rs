@@ -288,6 +288,64 @@ block0(v0: ptr, v1: i64):
     assert_eq!(other.to_string(), before);
 }
 
+#[test]
+fn stack_buffer_copies_write_exactly_the_requested_prefix() {
+    use keel_ir_interp::{Interpreter, Outcome, Val};
+    use keel_opt::VectorTarget::{Aarch64Neon, X86Sse2};
+
+    let source = "func @send(ptr, ptr, i64) {
+    ss0 = stack_slot 32, align 1
+block0(v0: ptr, v1: ptr, v2: i64):
+    v3 = stack_addr ss0
+    v4 = iconst.i64 32
+    intrinsic memcpy(v3, v0, v4)
+    intrinsic memcpy(v1, v3, v2)
+    return
+}";
+    let pass = ["short-record-copies"];
+    let mut module = keel_ir::parse(source).unwrap();
+    keel_opt::run_passes_for_target(&mut module, &pass, Aarch64Neon).unwrap();
+    keel_ir::verify_module(&module).unwrap();
+    let f = &module.functions[0];
+    assert_eq!(f.blocks().count(), 6);
+    for width in [8, 16] {
+        let loads = f.layout_insts().filter(|&(_, inst)| {
+            matches!(f.inst_data(inst), InstData::Load { ty, .. } if bytes(*ty) == width)
+        });
+        assert_eq!(loads.count(), 2);
+    }
+    let input: Vec<_> = (0..32u8).collect();
+    for len in [0, 7, 8, 9, 15, 16, 17, 23, 31, 32] {
+        let mut vm = Interpreter::for_function(f);
+        let src = vm.memory_mut().alloc_bytes(&input, 1);
+        let mut expected = [0xa5; 34];
+        let dst = vm.memory_mut().alloc_bytes(&expected, 1);
+        let result = vm.call(
+            "send",
+            &[Val::Ptr(src), Val::Ptr(dst + 1), Val::I64(len as u64)],
+        );
+        assert!(matches!(result, Outcome::Return(_)), "{result:?}");
+        expected[1..1 + len].copy_from_slice(&input[..len]);
+        assert_eq!(vm.memory().read(dst, 34).unwrap(), expected);
+    }
+    let once = module.to_string();
+    keel_opt::run_passes_for_target(&mut module, &pass, Aarch64Neon).unwrap();
+    assert_eq!(module.to_string(), once);
+
+    for (target, size, preserve) in [
+        (X86Sse2, 32, false),
+        (Aarch64Neon, 32, true),
+        (Aarch64Neon, 15, false),
+        (Aarch64Neon, 33, false),
+    ] {
+        let mut module = keel_ir::parse(&source.replace("32", &size.to_string())).unwrap();
+        module.functions[0].attrs.preserve_memory_faults = preserve;
+        let before = module.to_string();
+        keel_opt::run_passes_for_target(&mut module, &pass, target).unwrap();
+        assert_eq!(module.to_string(), before);
+    }
+}
+
 fn source(op: &str, length: &str) -> String {
     let second = if op == "memset" { "i8" } else { "ptr" };
     let length = if length == "variable" {

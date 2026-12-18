@@ -481,6 +481,35 @@ impl FunctionCompiler<'_> {
         );
     }
 
+    pub(super) fn vector_mla(&mut self, [acc, x, y]: [Value; 3], result: Option<Value>) {
+        let shape = self.ty(acc).vector().unwrap();
+        let a = self.use_freg(acc, FS0);
+        let b = self.use_freg(x, FS1);
+        let c = self.use_freg(y, FS2);
+        let d = self.def_freg(result);
+        // MLA reads its destination. Preserve either dying multiplier
+        // when the allocator reuses its register for the result.
+        let work = if d == b || d == c { FS0 } else { d };
+        self.move_vector(work, a);
+        let suffix = arrangement(shape);
+        self.native(
+            Opcode::MLA_asimdsame_only,
+            [
+                (FieldId::Q, u32::from(shape.bytes() == 16)),
+                (
+                    FieldId::size,
+                    shape.lane_type().bytes().unwrap().trailing_zeros(),
+                ),
+                (FieldId::Rd, work.into()),
+                (FieldId::Rn, b.into()),
+                (FieldId::Rm, c.into()),
+            ],
+            |out| write!(out, "mla\tv{work}.{suffix}, v{b}.{suffix}, v{c}.{suffix}"),
+        );
+        self.move_vector(d, work);
+        self.def_done(result, d);
+    }
+
     pub(super) fn vector_widening_add(&mut self, add: WideningAdd, result: Option<Value>) {
         let source_shape = self.ty(add.source).vector().unwrap();
         let destination = self.ty(add.accumulator).vector().unwrap();
@@ -1437,6 +1466,51 @@ fn preserves_fusion_boundaries(
             (func.inst_loc(producer), func.inst_loc(consumer)),
             (Some(a), Some(b)) if a.file != b.file || a.line != b.line
         )
+}
+
+/// Adjacent wrapping operations have the same low bits as integer MLA.
+pub(super) fn select_mla(
+    facts: &crate::kinds::FunctionFacts<'_>,
+    selection: &mut crate::select::Selection,
+) {
+    let f = facts.func;
+    let uses = facts.raw_uses();
+    for block in f.blocks() {
+        for &[mul, add] in f.block_insts(block).array_windows() {
+            let InstData::VectorBinary {
+                op: V::Imul,
+                args: [x, y],
+            } = *f.inst_data(mul)
+            else {
+                continue;
+            };
+            let InstData::VectorBinary { op: V::Iadd, args } = *f.inst_data(add) else {
+                continue;
+            };
+            let product = f.first_result(mul);
+            let shape = f.value_type(product).vector().unwrap();
+            if !matches!(shape.bytes(), 8 | 16)
+                || !matches!(shape.lane_type(), Type::I8 | Type::I16 | Type::I32)
+                || uses[product.index()] != 1
+                || !preserves_fusion_boundaries(f, selection, mul, add)
+                || !selection.is_free_with_raw_operands(f, mul)
+                || !selection.is_free_with_raw_operands(f, add)
+            {
+                continue;
+            }
+            let [a, b] = args.map(|v| f.resolve(v));
+            let acc = if a == product {
+                b
+            } else if b == product {
+                a
+            } else {
+                continue;
+            };
+            selection.claim(crate::cover::Cover::Aarch64VectorMla, add);
+            selection.cover(mul);
+            selection.set_operands(add, vec![acc, f.resolve(x), f.resolve(y)]);
+        }
+    }
 }
 
 /// SADDW/UADDW have exactly the same low-lane extension followed by modular

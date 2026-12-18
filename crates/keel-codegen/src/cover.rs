@@ -117,6 +117,8 @@ covers! {
     Aarch64VectorImmediate = "aarch64-vector-immediate", AARCH64;
     /// A low-half widening added to an accumulator, as SADDW or UADDW.
     Aarch64WideningAdd = "aarch64-widening-add", AARCH64;
+    /// An integer lane product and its only addition, as MLA.
+    Aarch64VectorMla = "aarch64-vector-mla", AARCH64;
 }
 
 impl Cover {
