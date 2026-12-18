@@ -1066,6 +1066,18 @@ fn select(
     if !full {
         return None;
     }
+    // On either arm, another select on the same condition has
+    // already made the same choice. The inner value can have other users.
+    for (index, value) in [(1, a), (2, b)] {
+        if let ValueDef::Result(inner, 0) = func.value_def(value)
+            && let InstData::Select { args } = *func.inst_data(inner)
+            && func.resolve(args[0]) == cond
+        {
+            let mut outer = [cond, a, b];
+            outer[index] = func.resolve(args[index]);
+            return Some(Fold::Data(InstData::Select { args: outer }));
+        }
+    }
     if let Some((source, opposite)) = truth_source(func, inst, cond) {
         let args = if opposite {
             [source, b, a]

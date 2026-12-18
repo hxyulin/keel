@@ -331,3 +331,38 @@ block7:
     let entry = f.block_params(f.entry_block().unwrap());
     assert_eq!(paths, [(0, entry[0]), (1, entry[1])], "{module}");
 }
+
+#[test]
+fn a_known_tag_selects_the_pointer_before_the_null_test() {
+    // Only the selected pointer needs to be constant. The other one
+    // can contain an arbitrary payload from a previous call.
+    let source = diamond(
+        "v3",
+        "v2",
+        " v10 = icmp.eq v9, v3
+ v11 = select v10, v30, v31
+ v12 = ptrtoint.i64 v11
+ v13 = icmp.ne v12, v2
+ brif v13, block4, block5",
+    )
+    .replace(
+        " v5 = icmp",
+        " v30 = inttoptr.ptr v4\n v31 = inttoptr.ptr v2\n v5 = icmp",
+    );
+    let (left, after) = branches(&source);
+    assert_eq!(left, 1, "{after}");
+
+    // A runtime pointer must keep its test, even on the known-tag edge.
+    let unknown = source.replace("inttoptr.ptr v4", "inttoptr.ptr v0");
+    let (left, after) = branches(&unknown);
+    assert_eq!(left, 2, "{after}");
+}
+
+#[test]
+fn an_edge_can_decide_a_select_without_knowing_the_other_arm() {
+    let test = " v10 = select v9, v2, v8\n brif v10, block4, block5";
+    let (left, after) = branches(&diamond("v3", "v3", test));
+    assert_eq!(left, 1, "{after}");
+    let (left, after) = branches(&diamond("v3", "v2", test));
+    assert_eq!(left, 2, "{after}");
+}

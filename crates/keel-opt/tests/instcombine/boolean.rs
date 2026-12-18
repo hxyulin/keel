@@ -221,3 +221,37 @@ fn a_remainder_is_below_its_divisor() {
         agree(&source, true, if decided { "icmp" } else { "absent" });
     }
 }
+
+#[test]
+fn nested_selects_use_the_matching_arm_only_for_the_same_condition() {
+    for (condition, expected) in [("v0", 1), ("v1", 3)] {
+        let source = format!(
+            "func @f(i8, i8, i64, i64) -> i64 {{
+block0(v0: i8, v1: i8, v2: i64, v3: i64):
+ v4 = iconst.i64 13
+ v5 = select {condition}, v2, v4
+ v6 = select {condition}, v4, v3
+ v7 = select v0, v5, v6
+ return v7
+}}"
+        );
+        let before = keel_ir::parse(&source).unwrap();
+        let mut after = before.clone();
+        keel_opt::run_passes(&mut after, &["instcombine", "dce"]).unwrap();
+        keel_ir::verify_module(&after).unwrap();
+        assert_eq!(
+            after.to_string().matches("select ").count(),
+            expected,
+            "{after}"
+        );
+        for a in [0, 1, 2] {
+            for b in [0, 255] {
+                let args = [a, b, 7, 11];
+                assert_eq!(
+                    support::execute(&before.functions[0], &args),
+                    support::execute(&after.functions[0], &args)
+                );
+            }
+        }
+    }
+}

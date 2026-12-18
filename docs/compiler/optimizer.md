@@ -286,6 +286,10 @@ Balanced and Full therefore run `select-arms-fold`, which folds branches again
 in the functions that `select-arms` changed. It does not merge or bypass
 blocks. Size creates no selects, so its three-way matches keep their `switch`.
 
+When two nested selects test the same condition, the outer choice also
+determines the inner arm. `instcombine` uses that arm directly and leaves
+other uses of the inner select intact.
+
 When a select returns bit `k` or zero after testing that same bit of `x`,
 `instcombine` replaces it with `x & (1 << k)`. It combines masks on the same
 input even when a third field separates them in an OR expression.
@@ -1608,7 +1612,10 @@ unreachable panic records stop consuming storage.
 `thread-edges` looks at each edge into a join that ends in a branch or a
 switch. The edge may decide that choice by a constant it passes, by its own
 condition or by a fact that dominates it. Rust drop flags and nested `Result`
-matches have this shape. The edge then runs its own copy of the join's
+matches have this shape. A known tag can select a constant even when the
+other arm carries an unknown payload. This includes a selected pointer
+converted back to the integer it came from, as in a null error check.
+The edge then runs its own copy of the join's
 instructions and goes straight to the chosen successor. Every path runs the
 same instructions in the same order as before, except the branch. Edges with
 the same successor share one copy. Values of the join that later code reads

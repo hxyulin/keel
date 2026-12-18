@@ -30,39 +30,26 @@
 	# call @clobber()
 	call	"clobber"@PLT
 	# v5 = icmp.slt v0, v1
-	cmp	rbx, r12
-	setl	bl
 	# v6 = select v5, v4, v2
-	test	bl, bl
-	mov	r12, r13
-	cmovne	r12, r14
+	cmp	rbx, r12
+	mov	rbx, r13
+	cmovl	rbx, r14
 	# v7 = call @null_observe(v4, v6, v4, v4, v4, v4, v4, v4, v4, v4)
 	mov	qword ptr [rsp], r14
 	mov	qword ptr [rsp + 8], r14
 	mov	qword ptr [rsp + 16], r14
 	mov	qword ptr [rsp + 24], r14
 	mov	rdi, r14
-	mov	rsi, r12
+	mov	rsi, rbx
 	mov	rdx, r14
 	mov	rcx, r14
 	mov	r8, r14
 	mov	r9, r14
 	call	"null_observe"@PLT
 	mov	rsi, rax
-	# v14 = select v5, v4, v6
-	test	bl, bl
-	mov	rdi, r12
-	cmovne	rdi, r14
-	# v15 = select v5, v6, v4
-	test	bl, bl
-	mov	r8, r14
-	cmovne	r8, r12
-	# v10 = ptrtoint.i64 v14
-	# v11 = ptrtoint.i64 v15
-	# v12 = iadd v10, v11
-	add	rdi, r8
-	# v13 = iadd v7, v12
-	add	rsi, rdi
+	# v10 = ptrtoint.i64 v6
+	# v13 = iadd v7, v10
+	add	rsi, rbx
 	# return v13
 	mov	rax, rsi
 	lea	rsp, [rbp + -32]

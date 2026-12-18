@@ -4,7 +4,7 @@
 	.p2align	2
 _null_probe:
 Lnull_probe_begin:
-	; regalloc: v0=x19 v1=x20 v2=x21 v3=x9 v4=x22 v5=x19 v6=x20 v7=x9 v10=x10 v11=x11 v12=x10 v13=x9 v14=x10 v15=x11
+	; regalloc: v0=x19 v1=x20 v2=x21 v3=x9 v4=x22 v6=x19 v7=x9 v10=x19 v13=x9
 	.cfi_startproc
 	stp	x29, x30, [sp, #-16]!
 	mov	x29, sp
@@ -28,16 +28,14 @@ Lnull_probe_block0:
 	; call @clobber()
 	bl	_clobber
 	; v5 = icmp.slt v0, v1
-	cmp	x19, x20
-	cset	w19, lt
 	; v6 = select v5, v4, v2
-	tst	w19, #255
-	csel	x20, x21, xzr, eq
+	cmp	x19, x20
+	csel	x19, x21, xzr, ge
 	; v7 = call @null_observe(v4, v6, v4, v4, v4, v4, v4, v4, v4, v4)
 	str	x22, [sp, #0]
 	str	x22, [sp, #8]
 	mov	x0, x22
-	mov	x1, x20
+	mov	x1, x19
 	mov	x2, x22
 	mov	x3, x22
 	mov	x4, x22
@@ -46,18 +44,9 @@ Lnull_probe_block0:
 	mov	x7, x22
 	bl	_null_observe
 	mov	x9, x0
-	; v14 = select v5, v4, v6
-	tst	w19, #255
-	csel	x10, x20, xzr, eq
-	; v15 = select v5, v6, v4
-	tst	w19, #255
-	csel	x11, x20, xzr, ne
-	; v10 = ptrtoint.i64 v14
-	; v11 = ptrtoint.i64 v15
-	; v12 = iadd v10, v11
-	add	x10, x10, x11
-	; v13 = iadd v7, v12
-	add	x9, x9, x10
+	; v10 = ptrtoint.i64 v6
+	; v13 = iadd v7, v10
+	add	x9, x9, x19
 	; return v13
 	mov	x0, x9
 	ldp	x22, x21, [sp, #16]

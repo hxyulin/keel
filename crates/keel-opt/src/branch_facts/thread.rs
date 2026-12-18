@@ -16,7 +16,7 @@ use keel_ir::dominators::ControlFlowGraph;
 use keel_ir::fxhash::{FxHashMap, FxHashSet};
 use keel_ir::loops::LoopInfo;
 use keel_ir::{
-    Block, BlockCall, EntityRef, Function, InsertPoint, Inst, InstData, Value, ValueDef,
+    Block, BlockCall, ConvertOp, EntityRef, Function, InsertPoint, Inst, InstData, Value, ValueDef,
 };
 
 /// How many instructions a copy may repeat, besides constants and addresses.
@@ -169,13 +169,56 @@ fn decide(
     let mut literals: Vec<(Value, InstData)> = Vec::new();
     let constant = dest.args.iter().any(|&v| constant_ref(f, v).is_some());
     for &i in body.iter().filter(|_| constant) {
-        let value = fold(f.inst_data(i), |v| {
+        let lookup = |v| {
             let v = passed(v);
             let computed = literals.iter().find(|(of, _)| *of == v);
             computed
                 .map(|(_, literal)| literal)
                 .or_else(|| constant_ref(f, v))
-        });
+        };
+        // A result tag can select a null error pointer even when the
+        // payload on the other arm is unknown. Keep the pointer cast
+        // until a matching ptrtoint exposes its integer bits.
+        let value = match *f.inst_data(i) {
+            InstData::Select {
+                args: [cond, yes, no],
+            } => {
+                let Some(InstData::Iconst { imm, .. }) = lookup(cond) else {
+                    continue;
+                };
+                let arm = if *imm == 0 { no } else { yes };
+                lookup(arm)
+                    .or_else(|| {
+                        let def = crate::ir_match::def(f, passed(arm))?;
+                        let cast = f.inst_data(def);
+                        matches!(
+                            cast,
+                            InstData::Convert {
+                                op: ConvertOp::IntToPtr,
+                                ..
+                            }
+                        )
+                        .then_some(cast)
+                    })
+                    .cloned()
+            }
+            InstData::Convert {
+                op: ConvertOp::PtrToInt,
+                arg,
+                ..
+            } => {
+                let Some(InstData::Convert {
+                    op: ConvertOp::IntToPtr,
+                    arg,
+                    ..
+                }) = lookup(arg)
+                else {
+                    continue;
+                };
+                lookup(*arg).cloned()
+            }
+            ref data => fold(data, lookup),
+        };
         if let Some(value) = value {
             literals.push((f.first_result(i), value));
         }
