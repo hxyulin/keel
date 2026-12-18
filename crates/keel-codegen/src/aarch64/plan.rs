@@ -1010,10 +1010,14 @@ impl SpillArea {
     }
 }
 
-/// Whether every vector is loaded into a register and only stored from it.
-/// No parallel copy moves such a value, so none needs the stack temporary.
+/// Whether every wide vector is loaded into a register and only stored from it.
+/// D values fit in the ordinary 64-bit parallel-copy temporary.
 fn only_copied_vectors(func: &Function, alloc: &Allocation) -> bool {
-    let vector = |value: Value| func.value_type(value).is_vector();
+    let vector = |value: Value| {
+        func.value_type(value)
+            .vector()
+            .is_some_and(|v| v.bytes() > 8)
+    };
     alloc.edits.is_empty()
         && func
             .blocks()

@@ -450,3 +450,117 @@ block4:
         }
     }
 }
+
+#[test]
+fn guarded_byte_roundtrips_use_only_dominating_unsigned_bounds() {
+    let source = "func @f(i64,i8) -> i64 {
+block0(v0: i64,v1: i8):
+ v2 = uext.i64 v1
+ v3 = iconst.i64 1
+ v4 = iadd v2,v3
+ v5 = icmp.ugt v4,v0
+ brif v5,block1,block2
+block1:
+ v6 = trunc.i8 v0
+ v7 = uext.i64 v6
+ v8 = icmp.ne v7,v0
+ brif v8,block3,block4
+block2:
+ return v3
+block3:
+ trap
+block4:
+ v9 = iconst.i8 0
+ v10 = select v8,v9,v6
+ v11 = uext.i64 v10
+ return v11
+}";
+    for (src, safe) in [
+        (source.to_owned(), true),
+        (
+            source
+                .replace("ugt", "ule")
+                .replace("block1,block2", "block2,block1"),
+            true,
+        ),
+        (source.replace("iconst.i64 1", "iconst.i64 2"), false),
+        (source.replace("ugt", "sgt"), false),
+        (source.replace("uext.i64 v6", "sext.i64 v6"), false),
+        (source.replace("block1,block2", "block1,block1"), false),
+        (
+            source.replace("block2:\n return v3", "block2:\n jump block1"),
+            false,
+        ),
+    ] {
+        let before = keel_ir::parse(&src).unwrap();
+        let mut after = before.clone();
+        keel_opt::run_passes(&mut after, &["range-checks"]).unwrap();
+        keel_ir::verify_module(&after).unwrap();
+        assert_eq!(!after.to_string().contains("trap"), safe, "{after}");
+        if safe {
+            assert!(!after.to_string().contains("trunc"), "{after}");
+        }
+        for x in [0, 127, 128, 254, 255, 256, u64::MAX] {
+            let args = [x, 255];
+            assert_eq!(
+                support::outcome(&before.functions[0], &args),
+                support::outcome(&after.functions[0], &args),
+                "{src} {x}"
+            );
+        }
+    }
+}
+
+#[test]
+fn peeling_a_tag_exposes_separate_byte_bounds_on_entry_and_backedge() {
+    let source = "func @f(i64, i8) -> i64 {
+block0(v0: i64, v1: i8):
+ v2 = uext.i64 v1
+ v3 = iconst.i64 1
+ v4 = iadd v2, v3
+ v5 = iconst.i8 0
+ v6 = icmp.ult v0, v4
+ brif v6, block1(v0, v5), block6(v0)
+block1(v7: i64, v8: i8):
+ v9 = trunc.i8 v7
+ v10 = uext.i64 v9
+ v11 = icmp.ne v10, v7
+ brif v11, block7, block2
+block2:
+ brif v8, block3, block4
+block3:
+ v12 = iconst.i64 2
+ jump block5(v8, v12)
+block4:
+ v13 = iconst.i8 1
+ jump block5(v13, v3)
+block5(v14: i8, v15: i64):
+ v16 = iadd v10, v15
+ v17 = icmp.ult v16, v4
+ brif v17, block1(v16, v14), block6(v16)
+block6(v18: i64):
+ return v18
+block7:
+ trap
+}";
+    let before = parse(source).unwrap();
+    let mut after = before.clone();
+    keel_opt::run_passes_for_target(
+        &mut after,
+        &["range-checks", "thread-boolean-edges"],
+        keel_opt::VectorTarget::Aarch64Neon,
+    )
+    .unwrap();
+    verify_module(&after).unwrap();
+    let ir = after.to_string();
+    assert!(
+        !ir.contains("trap") && !ir.contains("trunc") && branches(&after.functions[0]) == 2,
+        "{ir}"
+    );
+    for args in [[0, 0], [0, 255], [253, 255], [255, 255], [256, 255]] {
+        assert_eq!(
+            support::execute(&before.functions[0], &args),
+            support::execute(&after.functions[0], &args)
+        );
+    }
+}

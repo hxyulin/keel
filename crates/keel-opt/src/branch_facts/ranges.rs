@@ -1,6 +1,8 @@
 //! Scoped constant bounds. Every expression query has a fixed work budget.
 use keel_ir::fxhash::FxHashMap;
-use keel_ir::{BinaryOp, EntityRef, Function, InstData, IntCC, OverflowOp, Type, Value, ValueDef};
+use keel_ir::{
+    BinaryOp, ConvertOp, EntityRef, Function, InstData, IntCC, OverflowOp, Type, Value, ValueDef,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Interval {
@@ -166,6 +168,14 @@ impl Ranges {
         };
         let result = match *f.inst_data(i) {
             InstData::Iconst { imm, .. } => Bounds::literal(imm, w),
+            InstData::Convert {
+                op: ConvertOp::Uext,
+                arg,
+                ..
+            } => Bounds {
+                unsigned: self.bounds(f, arg, fuel)?.unsigned,
+                ..full
+            },
             InstData::Binary {
                 op: BinaryOp::Iadd | BinaryOp::Isub | BinaryOp::Imul,
                 args,

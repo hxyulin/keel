@@ -238,8 +238,8 @@ impl FunctionCompiler<'_> {
                 op: ConvertOp::Bitcast,
                 ty,
                 arg,
-            } if ty.is_vector() && self.ty(arg).is_vector() => {
-                self.vector_bitcast(arg, result);
+            } if ty.is_vector() || self.ty(arg).is_vector() => {
+                self.vector_bitcast(ty, arg, result);
             },
         });
     }

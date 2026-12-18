@@ -19,7 +19,33 @@ const TINY: Pools = Pools {
 };
 
 fn source() -> String {
-    let mut source = String::new();
+    let mut source = String::from(
+        "func @match_byte(ptr,i8 uext) -> i64 {
+block0(v0: ptr,v1: i8):
+ v2 = load.i8x8 v0
+ v3 = vsplat.i8x8 v1
+ v4 = vicmp.eq v2,v3
+ v5 = bitcast.i64 v4
+ return v5
+}
+func @different(i64,ptr) -> i64 {
+block0(v0: i64,v1: ptr):
+ v2 = bitcast.i16x4 v0
+ v3 = load.i16 v1
+ v4 = vsplat.i16x4 v3
+ v5 = vicmp.ne v2,v4
+ v6 = bitcast.i64 v5
+ return v6
+}
+func @negative(i32x2) -> i32x2 {
+block0(v0: i32x2):
+ v1 = iconst.i32 0
+ v2 = vsplat.i32x2 v1
+ v3 = vicmp.slt v0,v2
+ return v3
+}
+",
+    );
     for shape in VectorType::ALL_64 {
         let lane = shape.lane_type();
         let op = if lane.is_float() { "vfadd" } else { "viadd" };
@@ -134,6 +160,37 @@ fn d_values_use_exact_width_memory_and_both_object_routes() {
             assert!(text.contains("ldr\td"), "{text}");
             assert!(text.contains("str\td"), "{text}");
             assert!(text.contains("add\tv") && text.contains(".8b"), "{text}");
+            let bytes = text
+                .split_once("_match_byte:")
+                .unwrap()
+                .1
+                .split_once("\tret")
+                .unwrap()
+                .0;
+            for op in ["ldr\td", "dup\tv", "cmeq\tv", "fmov\tx"] {
+                assert!(bytes.contains(op), "{bytes}");
+            }
+            assert!(
+                !bytes.contains("str\t") && !bytes.contains(".16b"),
+                "{bytes}"
+            );
+            if matches!(selection, SelectionTier::Full) {
+                assert!(!bytes.contains("[sp"), "{bytes}");
+            }
+            assert!(
+                text.lines()
+                    .any(|l| l.contains("mvn\tv") && l.contains(".8b"))
+            );
+            assert!(
+                text.lines()
+                    .any(|l| l.contains("cmlt\tv") && l.contains(".2s"))
+            );
+            if matches!(selection, SelectionTier::Full) {
+                assert!(
+                    text.lines()
+                        .any(|l| l.contains("ld1r\t") && l.contains(".4h"))
+                );
+            }
         }
     }
 }
@@ -173,6 +230,9 @@ extern U64 identity_i64x1(U64);
 extern F32 identity_f32x2(F32);
 extern F64 identity_f64x1(F64);
 extern void spill_i8x8(const void*,void*);
+extern uint64_t match_byte(const void*,uint8_t);
+extern uint64_t different(uint64_t,const void*);
+extern U32 negative(U32);
 typedef struct { U8 a,b; } Pair;
 extern Pair hva_d(Pair);
 extern U8 stack_d(U8,U8,U8,U8,U8,U8,U8,U8,U8);
@@ -186,6 +246,13 @@ static void *edge(void) {
 
 int main(void) {
   uint8_t *a=edge(), *b=edge(), out[8];
+  memcpy(a,(uint8_t[]){0xfe,0x7f,0,0xfe,1,2,3,0xfe},8);
+  assert(match_byte(a,0xfe)==UINT64_C(0xff000000ff0000ff));
+  assert(match_byte(a,0x80)==0);
+  memset(b,0xab,8);
+  assert(different(UINT64_C(0xabab8000abab0001),b+6)==UINT64_C(0x0000ffff0000ffff));
+  U32 sign=negative((U32){0x80000000,0x7fffffff});
+  assert(sign[0]==UINT32_MAX && sign[1]==0);
   void (*integer[])(const void*,const void*,void*) = {
     add_i8x8,add_i16x4,add_i32x2,add_i64x1
   };

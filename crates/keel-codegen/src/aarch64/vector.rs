@@ -148,7 +148,24 @@ pub(super) fn lower(func: &Function) -> Cow<'_, Function> {
             narrow |= f.value_type(v).vector().is_some_and(|v| v.bytes() == 8);
         });
         if narrow {
+            // Packed integer comparisons and DUP have no .1d encoding.
+            let packed_integer = |ty| {
+                matches!(
+                    ty,
+                    Type::Vector(VectorType::I8x8 | VectorType::I16x4 | VectorType::I32x2)
+                )
+            };
             return match data {
+                InstData::VectorSplat { ty, .. } => packed_integer(*ty),
+                InstData::VectorIcmp { args, .. } => packed_integer(f.value_type(args[0])),
+                InstData::Convert {
+                    op: ConvertOp::Bitcast,
+                    ty,
+                    arg,
+                } => {
+                    let from = f.value_type(*arg);
+                    (ty.is_vector() && from.is_vector()) || *ty == Type::I64 || from == Type::I64
+                }
                 InstData::VectorBinary { op, args } => {
                     binary(*op, f.value_type(args[0]).vector().unwrap()).is_some()
                 }
@@ -509,7 +526,7 @@ impl FunctionCompiler<'_> {
         self.native(
             Opcode::LD1R_asisdlso_R1,
             [
-                (FieldId::Q, 1),
+                (FieldId::Q, u32::from(shape.bytes() == 16)),
                 (
                     FieldId::size,
                     shape.lane_type().bytes().unwrap().trailing_zeros(),
@@ -641,11 +658,21 @@ impl FunctionCompiler<'_> {
         self.def_done(result, d);
     }
 
-    pub(super) fn vector_bitcast(&mut self, arg: Value, result: Option<Value>) {
-        let source = self.use_freg(arg, FS0);
-        let d = self.def_freg(result);
-        self.move_vector(d, source);
-        self.def_done(result, d);
+    pub(super) fn vector_bitcast(&mut self, ty: Type, arg: Value, result: Option<Value>) {
+        let source = if self.ty(arg) == Type::I64 {
+            Loc::Reg(self.use_reg(arg, S0))
+        } else {
+            Loc::FReg(self.use_freg(arg, FS0))
+        };
+        if ty == Type::I64 {
+            let d = self.def_reg(result);
+            self.emit_move(Loc::Reg(d), source);
+            self.def_done(result, d);
+        } else {
+            let d = self.def_freg(result);
+            self.emit_move(Loc::FReg(d), source);
+            self.def_done(result, d);
+        }
     }
 
     fn vector_insert_lane(&mut self, d: u8, lane: u8, source: u8, index: u8, shape: VectorType) {
@@ -884,7 +911,7 @@ impl FunctionCompiler<'_> {
         self.native(
             opcode,
             [
-                (FieldId::Q, 1),
+                (FieldId::Q, u32::from(shape.bytes() == 16)),
                 (FieldId::imm5, lane.bytes().unwrap()),
                 (FieldId::Rd, d.into()),
                 (FieldId::Rn, source.into()),
@@ -1172,10 +1199,11 @@ impl FunctionCompiler<'_> {
         let a = self.use_freg(args[usize::from(swap)], FS0);
         let b = self.use_freg(args[usize::from(!swap)], FS1);
         let d = self.def_freg(result);
+        let wide = shape.bytes() == 16;
         self.native(
             op,
             [
-                (FieldId::Q, 1),
+                (FieldId::Q, u32::from(wide)),
                 (
                     FieldId::size,
                     shape.lane_type().bytes().unwrap().trailing_zeros(),
@@ -1195,14 +1223,15 @@ impl FunctionCompiler<'_> {
             },
         );
         if cond == IntCC::Ne {
+            let bytes = if wide { "16b" } else { "8b" };
             self.native(
                 Opcode::NOT_asimdmisc_R,
                 [
-                    (FieldId::Q, 1),
+                    (FieldId::Q, u32::from(wide)),
                     (FieldId::Rd, d.into()),
                     (FieldId::Rn, d.into()),
                 ],
-                |out| write!(out, "mvn\tv{d}.16b, v{d}.16b"),
+                |out| write!(out, "mvn\tv{d}.{bytes}, v{d}.{bytes}"),
             );
         }
         self.def_done(result, d);

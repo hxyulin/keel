@@ -193,6 +193,11 @@ exactly eight bytes. Named arguments and results use the low SIMD register
 bits. Packed architectural D forms use explicit Q=0 encodings; single-lane
 64-bit architectural forms use the corresponding scalar encoding.
 
+For `i8x8`, `i16x4` and `i32x2`, integer splats and comparisons use the
+packed D forms. A single-use scalar load can feed `ld1r` directly. A bitcast
+between a D vector and an `i64` uses `fmov`, so code can read a byte equality
+mask without storing it to the stack.
+
 Structured memory operations use the existing `neon_` instruction syntax,
 with a vector shape suffix. `neon_ld2`, `neon_ld3`, and `neon_ld4` return
 2–4 vectors in structure order; `neon_ld1` returns one. `neon_ld1x2`,

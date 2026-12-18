@@ -1583,6 +1583,13 @@ A condition that is not a comparison counts as a comparison with zero. A switch
 edge proves which case its value equals, and the default edge of a switch with
 at most eight cases proves that it equals none.
 
+The late `range-checks` pass also uses dominating bounds to remove
+`uext(trunc(x))` when all possible values of `x` fit the narrow type.
+For example, `index < uext(last_byte) + 1` proves that the index fits in a
+byte even when the upper bound is 256. Peeling the first tag test can
+separate entry and backedge guards, so the pass that peels the loop
+checks again before leaving it.
+
 Only a unique incoming conditional edge establishes a new fact; loops
 with another predecessor and duplicate branch destinations do not. Facts are
 restored on leaving each dominator subtree. This is neither a loop fixed point

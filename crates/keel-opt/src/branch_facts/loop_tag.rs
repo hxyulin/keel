@@ -188,6 +188,8 @@ pub(crate) fn peel_loop_tag(f: &mut Function) -> bool {
     crate::const_fold::run(&mut trial);
     crate::simplify_cfg::run(&mut trial);
     crate::dce::run(&mut trial);
+    // Peeling separates the entry and backedge bounds at a rotated header.
+    crate::range_checks::fold_guarded_casts(&mut trial);
     trial.commit(f);
     true
 }

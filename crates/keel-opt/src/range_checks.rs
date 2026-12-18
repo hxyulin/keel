@@ -30,7 +30,8 @@ struct Interval {
 }
 
 pub(crate) fn run(f: &mut Function) -> bool {
-    let mut changed = merge_joins(f);
+    let mut changed = fold_guarded_casts(f);
+    changed |= merge_joins(f);
     let mut edges = Scratch::filled(f.num_blocks(), 0u32);
     for block in f.blocks() {
         if let Some(&term) = f.block_insts(block).last() {
@@ -55,6 +56,55 @@ pub(crate) fn run(f: &mut Function) -> bool {
         crate::dce::run(f);
     }
     changed
+}
+
+/// A unique incoming guard such as `index < uext(last_byte) + 1` can
+/// prove that narrowing the index and extending it again loses no bits.
+/// Keep this late so early loop transforms still see the iterator's guard.
+pub(crate) fn fold_guarded_casts(f: &mut Function) -> bool {
+    if !remove_lossless_casts(f) {
+        return false;
+    }
+    // Folding the panic test can also simplify a select that supplies the
+    // narrowed array index. Check that newly exposed round trip once.
+    if crate::branch_facts::run(f) {
+        remove_lossless_casts(f);
+    }
+    crate::dce::run(f);
+    true
+}
+
+fn remove_lossless_casts(f: &mut Function) -> bool {
+    let mut folds = Vec::new();
+    for (block, inst) in f.layout_insts() {
+        let InstData::Convert {
+            op: ConvertOp::Uext,
+            ty,
+            arg,
+        } = *f.inst_data(inst)
+        else {
+            continue;
+        };
+        let Some(original) = converted(f, f.resolve(arg), &[ConvertOp::Trunc]) else {
+            continue;
+        };
+        if f.value_type(original) == ty
+            && f.resolve(f.first_result(inst)) == f.first_result(inst)
+            && let Some(limit) = size(f.value_type(arg))
+            && let Some((_, high)) = crate::branch_facts::unsigned_at(f, block, original)
+            && u128::from(high) < limit
+        {
+            folds.push((inst, original));
+        }
+    }
+    if folds.is_empty() {
+        return false;
+    }
+    for (inst, original) in folds {
+        f.replace_all_uses(f.first_result(inst), original);
+        f.remove_inst(inst);
+    }
+    true
 }
 
 /// Merge comparisons of one value that a tree of `and` or of `or` joins.
