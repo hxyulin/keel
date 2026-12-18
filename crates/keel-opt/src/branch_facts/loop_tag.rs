@@ -1,5 +1,4 @@
-//! Peel a loop's first tag test when every continuing path sets the tag
-//! or preserves it after a successful test.
+//! Peel a loop's first tag test when the backedges fix its value.
 use super::thread;
 use crate::analysis::Analysis;
 use crate::incoming_edges::IncomingEdges;
@@ -10,7 +9,9 @@ struct Peel {
     entry: Inst,
     edge: usize,
     guard: Option<usize>,
-    tag: Value,
+    // Known zero on entry and one thereafter. Otherwise keep the entry
+    // test, and let phi simplification propagate the constant backedge.
+    known_flag: Option<Value>,
 }
 
 fn candidate(
@@ -50,13 +51,34 @@ fn candidate(
         return None;
     };
     let hot = dests[0].block;
-    if owner != header
-        || f.value_type(tag) != Type::I8
-        || hot == dests[1].block
-        || hot == header
-        || cfg.preds(hot) != [test]
-        || !dom.dominates(header, hot)
+    if owner != header || f.value_type(tag) != Type::I8 || hot == dests[1].block {
+        return None;
+    }
+    // A first-element check can start with a runtime tag (e.g. empty
+    // or first), but the latch always writes the same next-element tag.
+    // Keep both outcomes of the initial test. Only the latch will reach
+    // the original header, so it no longer needs a tag test in the loop.
+    if guard.is_some()
+        && let &[a, b] = incoming.get(header)
     {
+        let back = |(i, _)| dom.dominates(header, f.inst_block(i));
+        let arg = |(i, e): (Inst, usize)| f.inst_data(i).branch_dests()[e].args[index as usize];
+        let (start, latch) = if back(a) { (b, a) } else { (a, b) };
+        if !back(start)
+            && back(latch)
+            && matches!(f.inst_data(start.0), D::Jump { .. } | D::Brif { .. })
+            && int_const(f, arg(start)).is_none()
+            && int_const(f, arg(latch)).is_some()
+        {
+            return Some(Peel {
+                entry: start.0,
+                edge: start.1,
+                guard,
+                known_flag: None,
+            });
+        }
+    }
+    if hot == header || cfg.preds(hot) != [test] || !dom.dominates(header, hot) {
         return None;
     }
     let mut entry = None;
@@ -103,7 +125,7 @@ fn candidate(
         entry,
         edge,
         guard,
-        tag,
+        known_flag: Some(tag),
     })
 }
 
@@ -142,7 +164,7 @@ pub(crate) fn peel_loop_tag(f: &mut Function) -> bool {
         entry,
         edge,
         guard,
-        tag,
+        known_flag,
     }) = loops.loops().find_map(|lp| {
         let h = lp.header;
         if Some(h) == f.entry_block() || !copyable(h) {
@@ -161,15 +183,15 @@ pub(crate) fn peel_loop_tag(f: &mut Function) -> bool {
     if f.layout_insts().any(|(block, inst)| {
         let data = f.inst_data(inst);
         f.inst_loc(inst).is_some()
-            || matches!(data, D::Invoke { .. } | D::InlineAsm { .. })
-            || crate::gcm::observes_x86_flags(data)
+            || matches!(data, D::Invoke { .. })
+            || super::blocks_threading(data)
             || matches!(data, D::Intrinsic { args, .. } if data.is_lifetime_marker()
                 && def(f, args[0]).is_none_or(|addr| f.inst_block(addr) != block))
     }) {
         return false;
     }
     // Copy any range guard with both exits intact, then the test with
-    // only its false arm. Threading repairs live values at both joins.
+    // only its false arm when the initial tag is known to be zero.
     let mut trial = crate::analysis::TrialGuard::clone_of(f);
     let (source, edge) = if let Some(next) = guard {
         let Some(copy) = thread::peel(&mut trial, entry, edge, None) else {
@@ -179,17 +201,33 @@ pub(crate) fn peel_loop_tag(f: &mut Function) -> bool {
     } else {
         (entry, edge)
     };
-    if thread::peel(&mut trial, source, edge, Some(1)).is_none() {
+    if thread::peel(&mut trial, source, edge, known_flag.map(|_| 1)).is_none() {
         return false;
     }
-    let one = trial.ins(InsertPoint::Before(entry)).iconst(Type::I8, 1);
-    trial.replace_all_uses(tag, one);
+    if let Some(tag) = known_flag {
+        let one = trial.ins(InsertPoint::Before(entry)).iconst(Type::I8, 1);
+        trial.replace_all_uses(tag, one);
+    }
     crate::phi_simplify::run(&mut trial);
     crate::const_fold::run(&mut trial);
     crate::simplify_cfg::run(&mut trial);
     crate::dce::run(&mut trial);
     // Peeling separates the entry and backedge bounds at a rotated header.
     crate::range_checks::fold_guarded_casts(&mut trial);
+    // The copied guard and tag test can now be decided by earlier
+    // empty/nonempty checks. Thread the newly exposed entries and exits.
+    if known_flag.is_none() {
+        super::run_threading(&mut trial);
+        if crate::const_fold::run(&mut trial) {
+            crate::simplify_cfg::run(&mut trial);
+        }
+        // Two surviving entries into different parts of the loop can
+        // leave it without a dominating header. Keep the original then.
+        let after = crate::analysis::get(&trial);
+        if after.loops(&trial).loops().count() < loops.loops().count() {
+            return false;
+        }
+    }
     trial.commit(f);
     true
 }

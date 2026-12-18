@@ -1297,3 +1297,125 @@ block6:
         }
     }
 }
+
+#[test]
+fn guarded_loop_tests_a_runtime_tag_only_on_entry() {
+    let source = "func @f(i64, i8) -> i64 {
+block0(v0: i64, v1: i8):
+ v2 = iconst.i64 0
+ v3 = iconst.i64 1
+ jump block1(v2, v2, v1)
+block1(v4: i64, v5: i64, v6: i8):
+ v7 = icmp.ugt v0, v4
+ brif v7, block2, block5
+block2:
+ v8 = iconst.i8 1
+ v9 = icmp.eq v6, v8
+ brif v9, block4(v5), block3
+block3:
+ v10 = iadd v5, v3
+ jump block4(v10)
+block4(v11: i64):
+ v12 = iadd v4, v3
+ v13 = iconst.i8 2
+ jump block1(v12, v11, v13)
+block5:
+ v14 = uext.i64 v6
+ v15 = iadd v5, v14
+ return v15
+}";
+    let guarded = source.replace(
+        " jump block1(v2, v2, v1)",
+        " v16 = icmp.eq v0, v2
+ brif v16, block7, block6(v3)
+block7:
+ v19 = uext.i64 v1
+ jump block6(v19)
+block6(v17: i64):
+ v18 = trunc.i8 v17
+ jump block1(v2, v2, v18)",
+    );
+    for (src, peel) in [(source, false), (guarded.as_str(), true)] {
+        let before = keel_ir::parse(src).unwrap();
+        let mut after = before.clone();
+        keel_opt::run_passes_for_target(
+            &mut after,
+            &["thread-boolean-edges"],
+            keel_opt::VectorTarget::Aarch64Neon,
+        )
+        .unwrap();
+        keel_ir::verify_module(&after).unwrap();
+        let f = &after.functions[0];
+        let cfg = keel_ir::dominators::ControlFlowGraph::compute(f);
+        let dom = keel_ir::dominators::DominatorTree::compute(f, &cfg);
+        let loops = keel_ir::loops::LoopInfo::compute(f, &cfg, &dom);
+        assert!(loops.loops().next().is_some(), "{after}");
+        let in_loop = f.layout_insts().any(|(block, i)| {
+            loops.depth(block) != 0
+                && matches!(
+                    f.inst_data(i),
+                    keel_ir::InstData::Icmp {
+                        cond: keel_ir::IntCC::Eq,
+                        ..
+                    }
+                )
+        });
+        assert_eq!(in_loop, !peel, "{after}");
+        for len in [0, 1, 4] {
+            for tag in [0, 1, 2, 255] {
+                let args = [len, tag];
+                let initial = if peel && len != 0 { 1 } else { tag };
+                let expected = if len == 0 {
+                    initial
+                } else {
+                    len + 2 - u64::from(initial == 1)
+                };
+                for m in [&before, &after] {
+                    assert_eq!(execute(&m.functions[0], &args), expected, "{m}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn recursive_result_can_skip_masking_only_when_zero_tag_implies_null() {
+    use keel_ir_interp::{Interpreter, Outcome, Val};
+    let source = "func @f(i64, ptr) -> (i64, ptr) cc(fast) local {
+block0(v0: i64, v1: ptr):
+ v2 = iconst.i64 0
+ v3 = inttoptr.ptr v2
+ v4 = iconst.i64 1
+ brif v0, block1, block2(v2, v3)
+block1:
+ v5 = isub v0, v4
+ v6, v7 = call @f(v5, v1)
+ v8 = select v6, v7, v3
+ jump block2(v4, v8)
+block2(v9: i64, v10: ptr):
+ return v9, v10
+}";
+    for (ir, keep) in [
+        (source.to_owned(), false),
+        (source.replace("block2(v2, v3)", "block2(v2, v1)"), true),
+        (source.replace("select v6, v7", "select v6, v1"), true),
+    ] {
+        let before = keel_ir::parse(&ir).unwrap();
+        let mut after = before.clone();
+        keel_opt::run_passes_for_target(
+            &mut after,
+            &["thread-boolean-edges"],
+            keel_opt::VectorTarget::Aarch64Neon,
+        )
+        .unwrap();
+        keel_ir::verify_module(&after).unwrap();
+        assert_eq!(after.to_string().contains("select "), keep, "{after}");
+        for n in [0, 1, 3] {
+            let run =
+                |m: &keel_ir::Module| Interpreter::new(m).call("f", &[Val::I64(n), Val::Ptr(42)]);
+            let result = run(&after);
+            assert!(matches!(result, Outcome::Return(_)), "{result:?}");
+            assert_eq!(result, run(&before));
+        }
+    }
+}

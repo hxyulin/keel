@@ -206,7 +206,7 @@ exit. Direct calls to `Pass::run` bypass it, and a caller-built context leaves
 | `specialize-single-count-exit` | Give a guarded single-element exit a short continuation on AArch64 |
 | `thread-entry-status` | Route a constant entry status directly to its destination in large local x86-64 functions |
 | `thread-constant-edges` | Bypass a shared integer check on edges that already determine the result in x86-64 Size |
-| `thread-boolean-edges` | Bypass a branch-only join when every incoming edge carries a constant or a local comparison in native Balanced and Full. The join may compare the Boolean with 0 or 1 first. Peel the initial test of a loop flag that stays set on every back edge |
+| `thread-boolean-edges` | Bypass a branch-only join when every incoming edge carries a constant or a local comparison in native Balanced and Full. The join may compare the Boolean with 0 or 1 first. Peel a loop tag test when the backedges fix its value |
 | `constant-args`, `constant-returns`, `empty-calls`, `unused-functions`, `compact-unused-functions` | [Module cleanup](#module-cleanup) of constant arguments, constant results, empty calls and unreachable functions |
 | `inline-guards` | Inline bounded scalar no-op guards while retaining the original slow call |
 | `private-aggregate-cleanup` | Pass private two-word by-value aggregates as word pairs |
@@ -1708,6 +1708,18 @@ on it. A known result then points that edge at the selected successor with
 the arguments the successor takes. An invoke is not rewritten into a
 comparison branch, so with `thread-boolean-edges` its edge keeps the join
 unless it passes a constant.
+
+A guarded loop can start with a runtime byte tag and write a constant
+on its only backedge. `thread-boolean-edges` copies the guard and tag
+test for the first iteration, preserving both outcomes. Later iterations
+see the constant. If the loop loses its single entry, the pass discards
+the change. A zero-trip loop still returns the initial tag if used.
+
+For a private Fast function returning an i64 tag and a pointer, this pass
+also checks whether a zero tag always carries null. Every edge into the
+single return block must pass a known nonzero tag or a null pointer.
+Then a direct recursive caller can use the pointer without selecting null
+again for a zero tag. A nonzero tag can still carry null.
 
 Cold outlining accepts a private Fast function with at most 256 laid-out
 instructions and 4096 instruction/value arena entries. It moves a terminal trap

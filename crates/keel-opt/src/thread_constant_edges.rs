@@ -16,7 +16,101 @@ pub(crate) fn run(f: &mut Function) -> bool {
 
 pub(crate) fn run_boolean_branches(f: &mut Function) -> bool {
     let changed = run_with_policy(f, Policy::BooleanBranch);
-    crate::branch_facts::peel_loop_tag(f) || changed
+    let unmasked = unmask_recursive_pointer(f);
+    crate::branch_facts::peel_loop_tag(f) || unmasked || changed
+}
+
+/// A caller often tests a tagged result by selecting the pointer on
+/// failure and null on success. For a direct self-call we can check the
+/// return edges themselves. The tag need not be a boolean, and a nonzero
+/// tag may still carry null. We only prove that a zero tag implies null.
+fn unmask_recursive_pointer(f: &mut Function) -> bool {
+    use crate::ir_match::{def, int_const};
+    use keel_ir::{CallConv, Type};
+
+    if !f.local
+        || f.weak_odr
+        || f.attrs.weak
+        || f.attrs.optnone
+        || f.attrs.naked
+        || f.attrs.interrupt
+        || f.debug_loc.is_some()
+        || !f.debug_vars.is_empty()
+        || f.sig.cc != CallConv::Fast
+        || !matches!(f.sig.returns.as_slice(), [tag, ptr] if tag.ty == Type::I64 && ptr.ty == Type::Ptr)
+        || !f.callees().any(|(_, decl)| decl.name == f.name)
+    {
+        return false;
+    }
+    let null = |v| {
+        matches!(
+            def(f, v).map(|i| f.inst_data(i)),
+            Some(InstData::Convert { op: ConvertOp::IntToPtr, arg, .. })
+                if int_const(f, *arg) == Some(0)
+        )
+    };
+    let mut exit = None;
+    let mut masks = Vec::new();
+    for (block, inst) in f.layout_insts() {
+        match f.inst_data(inst) {
+            InstData::ReturnCall { .. } | InstData::ReturnCallIndirect { .. } => return false,
+            InstData::Return { args } => {
+                // Require one common exit returning its parameters verbatim.
+                if exit.is_some()
+                    || f.entry_block() == Some(block)
+                    || args.as_slice() != f.block_params(block)
+                    || args.iter().any(|&v| f.resolve(v) != v)
+                {
+                    return false;
+                }
+                exit = Some(block);
+            }
+            InstData::Select {
+                args: [tag, ptr, no],
+            } if null(*no) => {
+                let ValueDef::Result(call, 0) = f.value_def(f.resolve(*tag)) else {
+                    continue;
+                };
+                let InstData::Call { func, args } = f.inst_data(call) else {
+                    continue;
+                };
+                let decl = f.callee(*func);
+                let result = f.first_result(inst);
+                if !args.has_explicit_abi()
+                    && !decl.attrs.weak
+                    && decl.name == f.name
+                    && decl.sig == f.sig
+                    && f.inst_results(call) == [f.resolve(*tag), f.resolve(*ptr)]
+                    && f.resolve(result) == result
+                {
+                    masks.push((inst, *ptr));
+                }
+            }
+            _ => {}
+        }
+    }
+    let Some(exit) = exit else { return false };
+    if masks.is_empty() {
+        return false;
+    }
+    for (_, inst) in f.layout_insts() {
+        for dest in f.inst_data(inst).branch_dests() {
+            if dest.block != exit {
+                continue;
+            }
+            let [tag, ptr] = &dest.args[..] else {
+                return false;
+            };
+            if int_const(f, *tag).is_none_or(|v| v == 0) && !null(*ptr) {
+                return false;
+            }
+        }
+    }
+    for (inst, ptr) in masks {
+        f.replace_all_uses(f.first_result(inst), ptr);
+    }
+    crate::dce::run(f);
+    true
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
