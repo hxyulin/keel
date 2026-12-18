@@ -620,6 +620,49 @@ block0(v0: i64, v1: i64):
 }
 
 #[test]
+fn high_product_includes_carry_before_shifting_or_truncating() {
+    for (addend, shift, ty, expected) in [
+        ("uext.i128 v2", 64, "i32", true),
+        ("iconst.i128 9223372036854775807", 65, "i8", true),
+        ("uext.i128 v2", 127, "i64", true),
+        ("sext.i128 v2", 64, "i32", false),
+        ("iconst.i128 -1", 64, "i64", false),
+        ("uext.i128 v2", 63, "i16", false),
+    ] {
+        let source = format!(
+            "func @f(i64, i64, i64) -> {ty} {{
+block0(v0: i64, v1: i64, v2: i64):
+    v3 = uext.i128 v0
+    v4 = uext.i128 v1
+    v5 = imul v3, v4
+    v6 = {addend}
+    v7 = iadd v6, v5
+    v8 = iconst.i64 {shift}
+    v9 = ushr v7, v8
+    v10 = trunc.{ty} v9
+    return v10
+}}"
+        );
+        let (before, after) = optimize(&source);
+        keel_ir::verify_module(&after).unwrap();
+        assert_eq!(after.to_string().contains("umulhi"), expected, "{after}");
+        for args in [
+            [u64::MAX, 1, 0],
+            [u64::MAX, 1, 1],
+            [u64::MAX, 2, 2],
+            [u64::MAX, u64::MAX, u64::MAX],
+            [1 << 63, 10, 1 << 63],
+        ] {
+            assert_eq!(
+                execute(&before.functions[0], &args),
+                execute(&after.functions[0], &args),
+                "{args:?} {after}"
+            );
+        }
+    }
+}
+
+#[test]
 fn newly_inserted_non_comparison_instructions_update_user_counts() {
     // `NarrowAnd` inserts a new `and.i32` over `v0` and `v1` while `v0` also
     // feeds an `icmp.eq v0, 0`. User counts must include the inserted `and.i32`

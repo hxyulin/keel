@@ -304,6 +304,9 @@ becomes constant. Rules include:
   results of checked add, subtract and multiply through i64;
 - power-of-two unsigned division, remainder and multiplication as shifts and
   masks;
+- the high half of an unsigned 64-bit product as `umulhi`. When rounding
+  adds an unsigned word to the 128-bit product, the carry from the low
+  word increments the high word before any further shift or truncation;
 - Boolean absorption (`x & (x | y) = x`), XOR cancellation and complement
   pairs (`x & ~x = 0`), for all widths;
 - integer cast chains: successive truncations or equal extensions, sign

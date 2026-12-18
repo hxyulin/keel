@@ -1298,54 +1298,88 @@ impl FlagChoice {
     }
 }
 
-/// The high word of a 64 by 64-bit product, if `value` is an otherwise unused
-/// `i128` right shift of one by at least 64.
-fn high_product(func: &mut Function, inst: Inst, value: Value, uses: Uses) -> Option<InstData> {
+/// Narrow the high half of a single-use unsigned product, optionally
+/// rounded by adding a word before shifting. Only the carry of the low
+/// addition contributes to the high word.
+fn high_product(func: &mut Function, inst: Inst, value: Value, uses: Uses) -> Option<Value> {
     if func.value_type(value) != Type::I128 || !uses.single(func, value) {
         return None;
     }
-    let (BinaryOp::Ushr, [product, shift]) = binary(func, value)? else {
+    let (BinaryOp::Ushr, [input, shift]) = binary(func, value)? else {
         return None;
     };
     let shift = count(func, shift, 128)?.checked_sub(64)?;
+    if !uses.single(func, input) {
+        return None;
+    }
+    let (product, addend) = match binary(func, input)? {
+        (BinaryOp::Iadd, [a, b]) if matches!(binary(func, b), Some((BinaryOp::Imul, _))) => {
+            (b, Some(a))
+        }
+        (BinaryOp::Iadd, [a, b]) => (a, Some(b)),
+        (BinaryOp::Imul, _) => (input, None),
+        _ => return None,
+    };
     let (BinaryOp::Imul, factors) = binary(func, product)? else {
         return None;
     };
-    if !uses.single(func, product) {
+    if addend.is_some() && !uses.single(func, product) {
         return None;
     }
-    let word = |factor: Value| match func.value_def(factor) {
-        ValueDef::Result(i, 0) => match *func.inst_data(i) {
+    // Check every operand before inserting any instructions.
+    enum Word {
+        Reg(Value),
+        Imm(i64),
+    }
+    let word = |v: Value| {
+        let data = func.inst_data(crate::ir_match::def(func, v)?);
+        match *data {
             InstData::Convert {
                 op: ConvertOp::Uext,
                 arg,
                 ..
-            } if func.value_type(func.resolve(arg)) == Type::I64 => Some(func.resolve(arg)),
+            } if func.value_type(func.resolve(arg)) == Type::I64 => {
+                Some(Word::Reg(func.resolve(arg)))
+            }
+            InstData::Iconst { imm, .. } if imm >= 0 => Some(Word::Imm(imm)),
             _ => None,
-        },
-        _ => None,
-    };
-    let args = match factors.map(word) {
-        [Some(a), Some(b)] => [a, b],
-        [Some(a), None] => {
-            let b = int_bits(func, factors[1]).filter(|&b| b <= mask(Type::I64))?;
-            [a, literal(func, inst, Type::I64, b)?]
         }
-        _ => return None,
     };
-    let high = InstData::Binary {
-        op: BinaryOp::Umulhi,
-        args,
+    let [Some(a), Some(b)] = factors.map(word) else {
+        return None;
     };
-    if shift == 0 {
-        return Some(high);
+    let addend = match addend {
+        Some(v) => Some(word(v)?),
+        None => None,
+    };
+    let at = InsertPoint::Before(inst);
+    let loc = func.inst_loc(inst);
+    let emit = |func: &mut Function, operand| match operand {
+        Word::Reg(v) => v,
+        Word::Imm(n) => func.ins(at).loc(loc).iconst(Type::I64, n),
+    };
+    let a = emit(func, a);
+    let b = emit(func, b);
+    let mut high = func.ins(at).loc(loc).umulhi(a, b);
+    if let Some(addend) = addend {
+        let c = emit(func, addend);
+        let low = func.ins(at).loc(loc).imul(a, b);
+        let (_, carry) = func
+            .ins(at)
+            .loc(loc)
+            .overflow(keel_ir::OverflowOp::Uadd, low, c);
+        let carry = func.ins(at).loc(loc).uext(Type::I64, carry);
+        high = func.ins(at).loc(loc).iadd(high, carry);
     }
-    let high = func.insert_inst(InsertPoint::Before(inst), high);
-    func.set_inst_loc(high, func.inst_loc(inst));
-    let shift = literal(func, inst, Type::I64, u128::from(shift))?;
-    Some(InstData::Binary {
-        op: BinaryOp::Ushr,
-        args: [func.first_result(high), shift],
+    if shift != 0 {
+        let amount = func.ins(at).loc(loc).iconst(Type::I64, i64::from(shift));
+        high = func.ins(at).loc(loc).ushr(high, amount);
+    }
+    let ty = func.value_type(func.first_result(inst));
+    Some(if ty == Type::I64 {
+        high
+    } else {
+        func.ins(at).loc(loc).trunc(ty, high)
     })
 }
 
@@ -1704,11 +1738,11 @@ fn simplify(func: &mut Function, inst: Inst, uses: Uses, canonical: bool) -> Opt
                 ));
             }
             if op == ConvertOp::Trunc
-                && ty == Type::I64
+                && matches!(ty, Type::I8 | Type::I16 | Type::I32 | Type::I64)
                 && full
                 && let Some(data) = high_product(func, inst, arg, uses)
             {
-                return Some((Rule::HighMultiply, Fold::Data(data)));
+                return Some((Rule::HighMultiply, Fold::Value(data)));
             }
             if op == ConvertOp::PtrToInt
                 && let Some((BinaryOp::Ptradd, [base, offset])) = binary(func, arg)
