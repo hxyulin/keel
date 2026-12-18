@@ -137,6 +137,114 @@ A compile-time `perf` commit has no trailer. Its body states the codegen-diff
 result (identical assembly) and the change in retired instructions and peak
 RSS.
 
+## Profile a Rust function
+
+[The function profiler](../../tools/function_profile/run.py) builds an isolated
+release binary in `target/function-profile/`. For example, run the
+[mixed JSON fixture](../../tools/function_profile/mixed.rs) from the Keel root
+with the dependency already in Cargo's local cache.
+
+```sh
+python3 tools/function_profile/run.py serde_json::to_string \
+  tools/function_profile/mixed.rs --dep 'serde_json="=1.0.154"' --trace
+```
+
+Add `--flux /path/to/flux` to build the same harness with Flux. Both builds
+work offline and use aborting panics. Flux uses Cargo to generate the lockfile.
+With no tracing options the tool runs native timing alone. Use `--json` to keep all nine samples,
+instruction addresses and the five sites with the most misses per event.
+
+Give the runner a Rust path callable as `fn(&Input) -> Output`. The fixture
+defines those two types, `fn fixture() -> Input` and `fn check(value: &Output)`.
+It can define the function itself or wrap a different signature. Supply each
+dependency as a separate `--dep` line. Use trusted fixtures and keep stdout
+free for timing samples. The harness builds one input, checks two calls, then
+times nine batches of `--iterations` calls each. Timing includes the wrapper,
+black boxes and dropping each result. The printed binary takes the batch
+size as its sole argument.
+
+### Interpret the trace
+
+On Apple Silicon macOS, `--trace` runs the same binary again under PyQBDI via
+`uv`. It observes the two checked calls, including callees in the executable.
+Fixture setup, checks, result drops, dynamic libraries and other threads are
+outside the model. Use small single-threaded fixtures first.
+
+`--focus` implies tracing and selects a symbol within the benchmark. Pass a
+mangled name from `nm` or install `rustfilt` for demangled names and unique
+suffixes such as `--focus serialize`. The profiler attributes instructions
+from that symbol through the instruction before the next text symbol.
+Inlined code belongs to its caller. Other instructions still update the model.
+Native timing always covers the entire call.
+
+The cold call starts with empty caches and weakly not-taken branch counters.
+The repeat call keeps that state and resets the counts. The model uses
+virtual addresses and counts each touched line or page separately.
+
+* L1 data uses set-associative LRU with write allocation. Set
+  `--cache-bytes`, `--line` and `--ways` to change the geometry.
+  `--fill-window N` keeps a requested line pending for the next N recorded
+  memory accesses (0 to 512). Zero keeps the original immediate-fill model.
+  The clock advances once per memory record, including accesses outside
+  `--focus`. A split access checks all its lines at the same step.
+* The fully associative LRU data TLB takes `--page` bytes per page and
+  `--tlb-entries` translations.
+* Conditional branches index `--counters` two-bit saturating counters by
+  instruction address. The next PC determines whether control fell through.
+  Set `--history-bits` from 0 (default) to 64 to XOR folded global branch
+  history into the index.
+
+The model reserves a way when the request starts. Accesses to the same
+pending line count as misses and update recency without extending the wait.
+The report separates new line requests (`fills`) from those additional
+misses (`merged`). Eviction discards the reservation. The check between
+calls drains outstanding requests and retains the cached lines.
+
+The trace records access order. It has no cycle timestamps, wrong-path
+accesses or hardware prefetches. A fitted window describes one workload
+and code layout. It cannot establish the processor's cache latency.
+The performance gates above still decide whether to accept a change.
+
+### Calibrate and replay
+
+```sh
+python3 tools/function_profile/run.py serde_json::to_string \
+  tools/function_profile/mixed.rs --dep 'serde_json="=1.0.154"' \
+  --calibrate --save-trace target/mixed.zip
+python3 tools/function_profile/run.py --replay target/mixed.zip \
+  --counters 65536 --history-bits 32 --cache-bytes 65536 --fill-window 64
+```
+
+`--save-trace` also works without calibration. Choose a new file each time.
+The archive contains both calls' virtual addresses, access sizes, branch
+outcomes, symbols, disassembly, settings and measurements. Keep it local.
+The Python driver runs the [Rust replay engine](../../tools/function_profile/src/main.rs)
+through Cargo. The first run builds it using its own lockfile and may fetch
+dependencies. Replay needs neither the original executable nor Xcode.
+It keeps recorded settings unless overridden. Use `--focus` to inspect a
+different symbol or `--full-call` to clear a saved filter.
+
+`--calibrate` needs full Xcode with the Instruments CPU Counters template.
+It runs three additional native processes, sizing each for about half a
+second from the pilot median. It sums main-thread user-mode counters across
+cores and divides by the number of calls, including both checked calls.
+Each event must cover at least 90% of the timed batches' elapsed time.
+`--json` includes the underlying counts, core durations and CPU name.
+
+The error is the repeat prediction minus the hardware count per call.
+Hardware includes startup, the harness, result drops and library calls.
+It counts speculative L1D load and store misses, speculative data TLB fills
+and retired conditional branch mispredictions. Whole-process errors are available only
+for the full call. Replaying a calibrated trace reuses the original counters.
+
+The L1D fit uses distances from each line's first request to test zero and
+powers of two from 2 through 512 in one pass. The sweep includes the
+requested window. With no repeat line requests, there is no L1D fit.
+The branch fit tries 4,096 and 65,536 counters with 0, 8, 16, 24 and 32
+history bits plus the requested configuration. The report identifies the
+smallest absolute error on this input and leaves the selected model unchanged.
+Check the suggested settings on a different fixture before relying on them.
+
 ## Build the compiler with PGO
 
 Use `llvm-profdata` from the LLVM release reported by `rustc -vV`. Use the same
