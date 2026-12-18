@@ -140,6 +140,13 @@ fn binary(func: &Function, value: Value) -> Option<(BinaryOp, [Value; 2])> {
     Some((op, args.map(|v| func.resolve(v))))
 }
 
+fn converted_arg(f: &Function, v: Value, expected: ConvertOp) -> Option<Value> {
+    let InstData::Convert { op, arg, .. } = *f.inst_data(crate::ir_match::def(f, v)?) else {
+        return None;
+    };
+    (op == expected).then(|| f.resolve(arg))
+}
+
 /// Use information for profitability gates only. User lists can overcount
 /// (stale or removed users) but never undercount, so a shared value is never
 /// mistaken for an unshared one. Only the worklist (`Users`) enables the
@@ -1397,6 +1404,7 @@ fn has_rules(data: &InstData) -> bool {
             | InstData::Select { .. }
             | InstData::Overflow { .. }
             | InstData::Brif { .. }
+            | InstData::VectorSplat { .. }
             | InstData::VectorExtract { .. }
             | InstData::VectorInsert { .. }
             | InstData::VectorShuffle { .. }
@@ -1768,6 +1776,18 @@ fn simplify(func: &mut Function, inst: Inst, uses: Uses, canonical: bool) -> Opt
             };
             // Native IR uses 64-bit addresses. The Wasm32 optimizer has a
             // separate pass allowlist and does not run native instcombine.
+            // Selecting p when its address is nonzero and null otherwise
+            // preserves the address. Keep any pointer users of the select.
+            if op == ConvertOp::PtrToInt
+                && let InstData::Select {
+                    args: [address, ptr, fallback],
+                } = *func.inst_data(inner)
+                && converted_arg(func, address, ConvertOp::PtrToInt) == Some(func.resolve(ptr))
+                && let Some(bits) = converted_arg(func, fallback, ConvertOp::IntToPtr)
+                && int_bits(func, bits) == Some(0)
+            {
+                return Some((Rule::PointerRoundTrip, Fold::Value(address)));
+            }
             if let InstData::Convert {
                 op: inner_op,
                 arg: original,

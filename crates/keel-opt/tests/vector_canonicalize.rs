@@ -117,6 +117,56 @@ fn inserts_splats_and_vector_copies() {
 }
 
 #[test]
+fn broadcast_uses_the_source_lane_without_a_scalar_round_trip() {
+    let m = clean(&body(
+        "i32x4",
+        "i32x4",
+        "v0: i32x4",
+        "v1 = vextract v0, 2\nv2 = vsplat.i32x4 v1\nreturn v2",
+    ));
+    assert!(
+        m.to_string().contains("vshuffle v0, v0, [2, 2, 2, 2]"),
+        "{m}"
+    );
+    assert_eq!(m.functions[0].layout_insts().count(), 2);
+
+    let m = clean(&body(
+        "i32x2",
+        "i32x4",
+        "v0: i32x2",
+        "v1 = vextract v0, 1\nv2 = vsplat.i32x4 v1\nreturn v2",
+    ));
+    assert!(m.to_string().contains("vsplat.i32x4"), "{m}");
+}
+
+#[test]
+fn broadcast_of_a_repeated_half_keeps_the_saturating_operation() {
+    for (rhs, shuffle) in [("v3", false), ("v1", true)] {
+        let m = clean(&body(
+            "f64,i32x4",
+            "f64x2",
+            "v0: f64,v1: i32x4",
+            &format!(
+                "v2 = vsplat.f64x2 v0
+             v3 = bitcast.i32x4 v2
+             v4 = neon_sqdmulh.i32x4(v3, {rhs})
+             v5 = iconst.i32 9
+             v6 = vsplat.i32x4 v5
+             v7 = vushr v4, v6
+             v8 = bitcast.f64x2 v7
+             v9 = vextract v8, 1
+             v10 = vsplat.f64x2 v9
+             return v10"
+            ),
+        ));
+        let text = m.to_string();
+        assert_eq!(text.matches("neon_sqdmulh").count(), 1, "{text}");
+        assert_eq!(text.contains("vshuffle"), shuffle, "{text}");
+        assert!(!text.contains("vextract"), "{text}");
+    }
+}
+
+#[test]
 fn masks_use_nonzero_lanes_and_integer_width() {
     for ty in VectorType::ALL
         .into_iter()
@@ -129,6 +179,9 @@ fn masks_use_nonzero_lanes_and_integer_width() {
             (-1, "vand v0,v3", "return v0"),
             (0, "vor v3,v0", "return v0"),
             (0, "vxor v0,v3", "return v0"),
+            (0, "vshl v0,v3", "return v0"),
+            (0, "vushr v0,v3", "return v0"),
+            (0, "vsshr v0,v3", "return v0"),
         ] {
             let m = clean(&body(
                 &format!("{ty},{ty}"),

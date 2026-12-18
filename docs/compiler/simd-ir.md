@@ -89,6 +89,14 @@ as described below; general vector arithmetic constant folding is separate.
 `instcombine` removes extracts of splats and inserted lanes, redirects extracts
 through shuffles and unaffected inserted lanes, removes insertion of the same
 extracted lane or splatted scalar, and bypasses immediately overwritten inserts.
+Broadcasting a single-use extract back to the same 128-bit vector shape uses a
+shuffle for 32-bit and 64-bit lanes. When both halves already match, either
+64-bit lane broadcasts to the original vector. The proof looks through up to
+six levels of bitcasts, lane-wise integer operations, and NEON `sqdmulh` to
+splats or shuffles that repeat the same lanes. The saturating multiply stays
+in place to preserve its effect on FPSR.QC. Integer shifts by a zero splat
+return the original vector.
+
 A narrow C-intent pilot recognizes complete four-lane `i32x4` wrapping sums:
 exact `i32` extract/add trees become the existing `vreduce_add` only when every
 lane appears once and every intermediate extract/add is unshared. Inspection

@@ -1,5 +1,5 @@
-//! Bounded, bit-preserving lane rewrites. No memory or architectural operations
-//! are inspected or created; floating lanes are transported without arithmetic.
+//! Bounded, bit-preserving lane rewrites. Floating lanes are transported
+//! without arithmetic. Architectural operations stay pinned.
 use super::{Fold, Uses};
 use crate::ir_match::int_bits;
 use keel_ir::{
@@ -25,12 +25,67 @@ fn splat_bits(f: &Function, v: Value) -> Option<u128> {
     int_bits(f, splat(f, v)?)
 }
 
+/// A 64-bit vector operation may be implemented on two identical copies
+/// in a 128-bit register. Repeating either half then changes no bits.
+fn repeated_halves(f: &Function, v: Value, depth: u8) -> bool {
+    if depth == 0 {
+        return false;
+    }
+    let repeated = |&arg| repeated_halves(f, arg, depth - 1);
+    match producer(f, v) {
+        Some(D::VectorSplat { .. }) => true,
+        Some(D::VectorShuffle { lanes, .. }) => {
+            let (lo, hi) = lanes.split_at(lanes.len() / 2);
+            lo == hi
+        }
+        Some(D::Convert {
+            op: ConvertOp::Bitcast,
+            arg,
+            ..
+        }) => repeated(arg),
+        Some(D::VectorBinary { op, args }) if op.to_scalar().is_some() && !op.is_float() => {
+            args.iter().all(repeated)
+        }
+        // Both halves saturate identically. Keep the instruction itself
+        // and its observable update of the cumulative saturation flag.
+        Some(D::Neon {
+            op: keel_ir::NeonIntrinsic::Sqdmulh,
+            args,
+            ..
+        }) => args.iter().all(repeated),
+        _ => false,
+    }
+}
+
 pub(super) fn simplify(f: &Function, data: &D, uses: Uses<'_>) -> Option<Fold> {
     match data {
         D::Binary {
             op: BinaryOp::Iadd,
             args,
         } if matches!(uses, Uses::Users(_)) => wrapping_sum(f, *args, uses),
+        D::VectorSplat {
+            ty: Type::Vector(ty),
+            arg,
+        } if ty.bytes() == 16 => {
+            let D::VectorExtract { arg: source, lane } = *producer(f, *arg)? else {
+                return None;
+            };
+            let source = f.resolve(source);
+            if f.value_type(source) != Type::Vector(*ty) {
+                return None;
+            }
+            if ty.lanes() == 2 && repeated_halves(f, source, 6) {
+                return Some(Fold::Value(source));
+            }
+            // Both NEON and SSE2 have a direct shuffle for these widths.
+            // Keep a shared scalar extract or a narrower broadcast intact.
+            (ty.lanes() <= 4 && uses.single(f, *arg)).then(|| {
+                Fold::Data(D::VectorShuffle {
+                    args: [source; 2],
+                    lanes: vec![lane; usize::from(ty.lanes())],
+                })
+            })
+        }
         D::VectorExtract { arg, lane } => match producer(f, *arg)? {
             D::VectorSplat { arg, .. } => Some(Fold::Value(*arg)),
             D::VectorInsert {
@@ -93,6 +148,9 @@ pub(super) fn simplify(f: &Function, data: &D, uses: Uses<'_>) -> Option<Fold> {
             splat_bits(f, *mask).map(|bits| Fold::Value(if bits != 0 { *a } else { *b }))
         }
         D::VectorBinary { op, args: [a, b] } => {
+            if matches!(op, B::Shl | B::Ushr | B::Sshr) && splat_bits(f, *b) == Some(0) {
+                return Some(Fold::Value(*a));
+            }
             if a == b && matches!(op, B::And | B::Or) {
                 return Some(Fold::Value(*a));
             }

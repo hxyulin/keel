@@ -580,6 +580,33 @@ block0:
 }
 
 #[test]
+fn a_pointer_selected_over_null_retains_its_address_only_for_its_own_test() {
+    for (tested, fallback, folded) in [("v0", 0, true), ("v1", 0, false), ("v0", 7, false)] {
+        let source = format!(
+            "func @f(ptr,ptr) -> i64 {{
+block0(v0: ptr,v1: ptr):
+ v2 = iconst.i64 {fallback}
+ v3 = inttoptr.ptr v2
+ v4 = ptrtoint.i64 {tested}
+ v5 = select v4, v0, v3
+ v6 = ptrtoint.i64 v5
+ return v6
+}}"
+        );
+        let (before, after) = optimize(&source);
+        keel_ir::verify_module(&after).unwrap();
+        assert_eq!(!after.to_string().contains("select"), folded, "{after}");
+        for args in [[0, 0], [1, 0], [0, 7], [u64::MAX, 1]] {
+            assert_eq!(
+                execute(&before.functions[0], &args),
+                execute(&after.functions[0], &args),
+                "{args:?} {after}"
+            );
+        }
+    }
+}
+
+#[test]
 fn the_high_word_of_a_wide_product_is_one_operation() {
     for (factor, shift, expected) in [
         ("uext.i128 v1", 64, true),

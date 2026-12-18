@@ -359,6 +359,63 @@ fn a_known_tag_selects_the_pointer_before_the_null_test() {
 }
 
 #[test]
+fn a_later_branch_decides_only_the_selected_values_it_dominates() {
+    let body = " v2 = iconst.i64 0
+ v3 = inttoptr.ptr v1
+ v4 = inttoptr.ptr v2
+ v5 = select v0, v3, v4
+ v6 = ptrtoint.i64 v5
+ v7 = select v6, v5, v3
+ v8 = icmp.ne v6, v2
+ brif v8, block1, block2
+block1:
+ jump block3(v7)
+block2:
+ jump block3(v4)
+block3(v9: ptr):
+ v10 = ptrtoint.i64 v9
+ return v10";
+    let (_, m) = branches(body);
+    // CFG cleanup can turn the final diamond into a different select.
+    assert!(!m.to_string().contains("select v6,"), "{m}");
+
+    let (_, m) = branches(&body.replace("brif v8", "brif v1"));
+    assert!(m.to_string().contains("select v6,"), "{m}");
+}
+
+#[test]
+fn conditional_arguments_use_separate_facts_even_for_one_destination() {
+    let (_, m) = branches(
+        " v2 = iconst.i64 0
+ v3 = iconst.i64 1
+ v4 = select v0, v1, v3
+ v5 = icmp.eq v0, v2
+ brif v5, block1(v4, v2), block1(v4, v3)
+block1(v6: i64, v7: i64):
+ v8 = isub v6, v7
+ return v8",
+    );
+    // Both copies of v4 must disappear. The branch may itself fold
+    // into new selects during CFG cleanup.
+    assert!(!m.to_string().contains("v4 = select"), "{m}");
+}
+
+#[test]
+fn return_forwards_each_arm_after_a_test_of_the_same_value() {
+    let (_, m) = branches(
+        " v2 = iconst.i64 0
+ v3 = select v0, v1, v2
+ v4 = icmp.eq v0, v2
+ brif v4, block1, block2
+block1:
+ return v3
+block2:
+ return v3",
+    );
+    assert!(!m.to_string().contains("select"), "{m}");
+}
+
+#[test]
 fn an_edge_can_decide_a_select_without_knowing_the_other_arm() {
     let test = " v10 = select v9, v2, v8\n brif v10, block4, block5";
     let (left, after) = branches(&diamond("v3", "v3", test));

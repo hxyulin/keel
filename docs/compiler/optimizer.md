@@ -1617,6 +1617,12 @@ restored on leaving each dominator subtree. This is neither a loop fixed point
 nor a general relational range solver. A fold runs CFG cleanup and DCE so
 unreachable panic records stop consuming storage.
 
+When a branch decides an earlier select, its outgoing arguments and any
+jump or return dominated by the decision can forward the chosen arm.
+Other uses still read the select. If a select chooses a pointer when its
+address is nonzero and null otherwise, `instcombine` can reuse the address
+for a later integer test without changing the pointer itself.
+
 ### Edge threading
 
 `thread-edges` looks at each edge into a join that ends in a branch or a
