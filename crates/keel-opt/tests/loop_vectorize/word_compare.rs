@@ -32,9 +32,13 @@ end(v20:ptr):
 }";
 
 fn optimized(source: &str) -> keel_ir::Module {
+    optimized_for(source, keel_opt::VectorTarget::Portable)
+}
+
+fn optimized_for(source: &str, target: keel_opt::VectorTarget) -> keel_ir::Module {
     let mut module = keel_ir::parse(source).unwrap();
     keel_ir::verify_module(&module).unwrap();
-    keel_opt::run_passes(&mut module, &["loop-unroll-words"]).unwrap();
+    keel_opt::run_passes_for_target(&mut module, &["loop-unroll-words"], target).unwrap();
     keel_ir::verify_module(&module).unwrap();
     module
 }
@@ -51,26 +55,44 @@ fn word_unrolling_preserves_early_exits_and_scalar_tail() {
     );
     for size in [0usize, 8, 24, 32, 40, 64, 72] {
         for mismatch in 0..=size {
-            let mut interp = Interpreter::new(&module);
-            let a = interp.memory_mut().alloc_bytes(&vec![0; size], 8);
-            // The second buffer ends after the mismatching word. Reading later
-            // words on the widened path would fault.
-            let b_size = ((mismatch / 8) * 8 + 8).min(size);
-            let mut b_bytes = vec![0; b_size];
-            if mismatch < size {
-                b_bytes[mismatch] = 1;
-            }
-            let b = interp.memory_mut().alloc_bytes(&b_bytes, 8);
-            assert_eq!(
-                interp.call(
-                    "compare",
-                    &[Val::Ptr(a), Val::Ptr(b), Val::Ptr(a + size as u64)]
-                ),
-                Outcome::Return(vec![Val::I64(mismatch as u64)]),
-                "{size} bytes, first mismatch at {mismatch}"
-            );
+            check_mismatch(&module, size, mismatch);
         }
     }
+}
+
+#[test]
+fn x86_word_groups_stop_at_the_first_mismatch_across_128_byte_boundaries() {
+    let module = optimized_for(SOURCE, keel_opt::VectorTarget::X86Sse2);
+    assert_eq!(module.to_string().matches("load.i64").count(), 34);
+    for size in [120, 128, 136, 256] {
+        for mismatch in [0, 8, 119, 120, 127, 128, 135, 255] {
+            if mismatch < size {
+                check_mismatch(&module, size, mismatch);
+            }
+        }
+        check_mismatch(&module, size, size);
+    }
+}
+
+fn check_mismatch(module: &keel_ir::Module, size: usize, mismatch: usize) {
+    let mut interp = Interpreter::new(module);
+    let a = interp.memory_mut().alloc_bytes(&vec![0; size], 8);
+    // The second buffer ends after the mismatching word. Reading later
+    // words on the widened path would fault.
+    let b_size = ((mismatch / 8) * 8 + 8).min(size);
+    let mut b_bytes = vec![0; b_size];
+    if mismatch < size {
+        b_bytes[mismatch] = 1;
+    }
+    let b = interp.memory_mut().alloc_bytes(&b_bytes, 8);
+    assert_eq!(
+        interp.call(
+            "compare",
+            &[Val::Ptr(a), Val::Ptr(b), Val::Ptr(a + size as u64)]
+        ),
+        Outcome::Return(vec![Val::I64(mismatch as u64)]),
+        "{size} bytes, first mismatch at {mismatch}"
+    );
 }
 
 #[test]

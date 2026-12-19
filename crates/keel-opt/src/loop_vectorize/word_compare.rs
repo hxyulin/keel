@@ -3,12 +3,10 @@ use super::*;
 use crate::loop_ir::{has_debug, ptr_bits, redirect};
 use keel_ir::{MemoryFlags, ValueDef};
 
-const GROUP_WORDS: i64 = 4;
-
 pub(crate) static LOOP_UNROLL_WORDS: crate::BuiltinPass = crate::BuiltinPass::serial(
     "loop-unroll-words",
     "unroll guarded word comparisons without reading past a mismatch",
-    |f, _| {
+    |f, context| {
         if has_debug(f) {
             return false;
         }
@@ -16,7 +14,14 @@ pub(crate) static LOOP_UNROLL_WORDS: crate::BuiltinPass = crate::BuiltinPass::se
         let mut changed = false;
         for block in blocks {
             if let Some(words) = analyze(f, block) {
-                unroll(f, words);
+                // A larger group amortizes the range check and backedge
+                // across 128 bytes on x86. Each load still has its own guard.
+                let group_words = if context.target == VectorTarget::X86Sse2 {
+                    16
+                } else {
+                    4
+                };
+                unroll(f, words, group_words);
                 changed = true;
             }
         }
@@ -181,7 +186,7 @@ fn analyze(f: &Function, header: Block) -> Option<WordLoop> {
     })
 }
 
-fn unroll(f: &mut Function, words: WordLoop) {
+fn unroll(f: &mut Function, words: WordLoop, group_words: i64) {
     let mismatch_values = words.live_out.iter().map(|&(_, v)| v).collect::<Vec<_>>();
     let replacement = mismatch_values
         .iter()
@@ -206,7 +211,7 @@ fn unroll(f: &mut Function, words: WordLoop) {
     let base: [Value; 2] = std::array::from_fn(|_| f.append_block_param(group, Type::Ptr));
 
     let end = ptr_bits(f, guard, words.end);
-    let span = iconst(f, guard, Type::I64, (GROUP_WORDS - 1) * WORD_BYTES);
+    let span = iconst(f, guard, Type::I64, (group_words - 1) * WORD_BYTES);
     let limit = bin(f, guard, B::Isub, end, span);
     let representable = cmp(f, guard, IntCC::Uge, end, span);
     let start = ptr_bits(f, guard, initial[0]);
@@ -226,7 +231,7 @@ fn unroll(f: &mut Function, words: WordLoop) {
     // the original exit before any subsequent load can execute.
     let needs_pointer = words.live_out.iter().any(|&(index, _)| index < 2);
     let mut block = group;
-    for i in 0..GROUP_WORDS {
+    for i in 0..group_words {
         let ptrs = if i == 0 {
             base
         } else {
@@ -272,7 +277,7 @@ fn unroll(f: &mut Function, words: WordLoop) {
         }
         block = next;
     }
-    let width = iconst(f, block, Type::I64, GROUP_WORDS * WORD_BYTES);
+    let width = iconst(f, block, Type::I64, group_words * WORD_BYTES);
     let advanced = base.map(|p| bin(f, block, B::Ptradd, p, width));
     let start = ptr_bits(f, block, advanced[0]);
     let more = cmp(f, block, IntCC::Ult, start, limit);
