@@ -367,6 +367,14 @@ a named [cover](../../compiler/design.md) that `--isel all,-<name>` turns off:
 `offset-address`, `x86-packed-wide-load`, `x86-mask-test`,
 `x86-signed-load` and `x86-packed-low-load`, in the order listed below.
 
+The `x86-memory-increment` cover combines a load, an immediate arithmetic
+or logic operation and a store to the same address into one unlocked memory
+instruction. Both accesses must permit combining. Bounded speed code can
+also cross independent integer additions or subtractions, such as a loop
+counter update. In both Speed and Size, a following branch can test the
+updated value with the zero flag or test the original value with the
+borrow flag after subtracting one.
+
 - **Integer compare RHS.** An adjacent single-use i8, i16, i32 or i64 load that
   is the right operand of an integer comparison becomes
   `cmp register, [address]`. Operand order, and so every signed and unsigned
@@ -469,6 +477,7 @@ is used only by that branch.
 | `x86-lea-mul3` | selection | `x * 3 + c` as one LEA (see below) |
 | `x86-scaled-shift-count` | selection | Double a masked shift or rotate count with one LEA |
 | `x86-binary-memory`, `x86-compare-memory` | selection | Adjacent load as the memory RHS (see [memory operand folding](#memory-operand-folding)) |
+| `x86-memory-increment` | backend | In-place immediate update, optionally followed by a branch on its flags |
 | `x86-mask-test` | backend | single-use literal `and` in a zero comparison, branch or select |
 | `x86-select-compare` | backend | Single-use scalar compare re-emitted at its select (see [scalar compare and select](#scalar-compare-and-select)) |
 | `x86-packed-positive`, `x86-packed-sign` | backend | i64x2 positive filters, clamps and sign selects |
@@ -691,10 +700,7 @@ addition to the Size IR pipeline:
   the function has no inline assembly or explicit FLAGS observers.
 - Encode eligible 32-bit arithmetic and comparisons with a signed byte
   immediate when sign extension gives the original 32-bit operand.
-- Fold an ordinary load, immediate arithmetic or logic operation, and store
-  to the same address into one unlocked memory instruction when both accesses
-  permit combining. A following branch can use the zero flag to test the
-  updated value, or the borrow flag to test the value before subtracting one.
+- Fold [memory updates](#memory-operand-folding) and branch on their flags.
 - Use `inc` and `dec` for in-place unit adjustments of 32- or 64-bit
   registers in functions without inline assembly or an explicit FLAGS region.
 - On targets without BMI1, use a single `bsf` for a 32- or 64-bit trailing

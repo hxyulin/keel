@@ -9,7 +9,10 @@ impl FunctionCompiler<'_> {
         update: crate::select::MemoryUpdate,
     ) {
         use crate::select::MemoryUpdate;
-        let at = self.mem(addr, self.scratch1(), ty);
+        // No data register is needed for an immediate. An indexed update
+        // at a branch can use both address scratches without claiming RDX.
+        let scratch = if self.audited_scratch { R10 } else { S1 };
+        let at = self.mem(addr, scratch, ty);
         match update {
             MemoryUpdate::Increment => self.emit(Opcode::Inc, [asm_arg(at)]),
             MemoryUpdate::Decrement => self.emit(Opcode::Dec, [asm_arg(at)]),

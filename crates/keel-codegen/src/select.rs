@@ -2140,7 +2140,8 @@ impl Selection {
     pub(crate) fn fold_memory_updates(
         &mut self,
         facts: &crate::kinds::FunctionFacts<'_>,
-        compact_flags: bool,
+        fold_immediates: bool,
+        allow_interleaved_adds: bool,
     ) {
         let (func, uses) = (facts.func, &facts.machine_uses);
         for block in func.blocks() {
@@ -2189,12 +2190,23 @@ impl Selection {
                 }
                 let start = func.inst_index(load);
                 let operation = func.inst_index(binary);
+                // A scheduler can place a loop counter update between the
+                // load and store. Plain integer adds and subtracts cannot
+                // fault or touch memory. The use counts below rule out
+                // any dependence on the loaded or updated value.
+                let independent = |i| match func.inst_data(i) {
+                    InstData::Iconst { .. } => true,
+                    InstData::Binary {
+                        op: BinaryOp::Iadd | BinaryOp::Isub,
+                        ..
+                    } => allow_interleaved_adds && self.is_free(i),
+                    _ => false,
+                };
                 if end < start
                     || end - start > 5
                     || insts[start..=end].iter().any(|&i| {
                         func.inst_loc(i).is_some()
-                            || ((i != load && i != binary && i != store)
-                                && !matches!(func.inst_data(i), InstData::Iconst { .. }))
+                            || (i != load && i != binary && i != store && !independent(i))
                     })
                 {
                     continue;
@@ -2210,7 +2222,7 @@ impl Selection {
                     // Preserve the original increment lowering where flags
                     // can be observed and only the old pattern is enabled.
                     (BinaryOp::Iadd, 1)
-                        if compact_flags
+                        if fold_immediates
                             || (end - start == 3
                                 && operation == start + 2
                                 && func.inst_results(insts[start + 1])
@@ -2219,7 +2231,7 @@ impl Selection {
                     {
                         MemoryUpdate::Increment
                     }
-                    _ if !compact_flags => continue,
+                    _ if !fold_immediates => continue,
                     (BinaryOp::Isub, 1) => MemoryUpdate::Decrement,
                     (BinaryOp::Iadd | BinaryOp::Ptradd, _) => {
                         MemoryUpdate::Immediate(Opcode::Add, immediate)
@@ -2238,7 +2250,7 @@ impl Selection {
                     self.cover(binary);
                     self.claim(Cover::X86MemoryIncrement, store);
                     self.memory_update_stores.insert(store, update);
-                } else if compact_flags
+                } else if fold_immediates
                     && self.enabled(Cover::CompareBranch)
                     && let [between @ .., compare, branch] = &insts[end + 1..]
                     && between.iter().all(|&inst| {

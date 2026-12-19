@@ -658,7 +658,7 @@ impl Covers {
         ]
         .map(on);
         let signed_load = on(Cover::X86SignedLoad);
-        let compact_flags = size_preset
+        let flags_free = (size_preset || bounded_speed)
             && !present.inline_asm
             && (!present.intrinsic
                 || !func.layout_insts().any(|(_, i)| {
@@ -667,15 +667,17 @@ impl Covers {
                         if matches!(id, Intrinsic::X86RflagsRead | Intrinsic::X86RflagsSwap)
                             || id.x86_string_port_io().is_some_and(|(_, _, _, owned)| owned))
                 }));
+        let compact_flags = size_preset && flags_free;
         let compact_zero_compare = compact_flags && (present.compare || present.brif);
-        if size_preset && !func.attrs.optnone && selection.enabled(Cover::X86MemoryIncrement) {
-            selection.fold_memory_updates(
-                facts,
-                compact_flags
-                    && !func.attrs.preserve_memory_faults
-                    && func.debug_loc.is_none()
-                    && func.debug_vars.is_empty(),
-            );
+        let fold_updates = flags_free
+            && !func.attrs.preserve_memory_faults
+            && func.debug_loc.is_none()
+            && func.debug_vars.is_empty();
+        if (size_preset || fold_updates)
+            && !func.attrs.optnone
+            && selection.enabled(Cover::X86MemoryIncrement)
+        {
+            selection.fold_memory_updates(facts, fold_updates, bounded_speed);
         }
         if compact_zero_compare && selection.enabled(Cover::X86CompareMemory) {
             fold_memory_compare_immediates(func, uses, &mut selection);

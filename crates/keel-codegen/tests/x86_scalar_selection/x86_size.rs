@@ -1332,6 +1332,15 @@ block0(v0: ptr, v1: ptr):
 
 #[test]
 fn size_folds_memory_updates_and_branches_with_the_exact_width_flags() {
+    check_memory_updates(CodegenGoal::Size, AllocationTier::Compact);
+}
+
+#[test]
+fn speed_folds_memory_updates_across_independent_counter_arithmetic() {
+    check_memory_updates(CodegenGoal::Speed, AllocationTier::Bounded);
+}
+
+fn check_memory_updates(goal: CodegenGoal, allocator: AllocationTier) {
     let old_nonzero = r#"
 func @old_nonzero(ptr) -> i32 cc(c) {
 block0(v0: ptr):
@@ -1372,19 +1381,40 @@ block0(v0: ptr):
     return
 }
 "#;
+    // The counter shares the literal, but neither the load nor the sum.
+    let counter = r#"
+func @counter(ptr, i32) -> i32 cc(c) {
+block0(v0: ptr, v1: i32):
+    v2 = load.i32 trap_ub v0
+    v3 = iconst.i32 1
+    v4 = iadd v2, v3
+    v5 = iadd v1, v3
+    store trap_ub v4, v0
+    return v5
+}
+"#;
+    let intervening = counter
+        .replace("@counter", "@intervening")
+        .replace("v5 = iadd", "store trap_ub v1, v0\n    v5 = iadd");
     let module = crate::codegen::parse(&format!(
-        "{old_nonzero}\n{new_zero}\n{old_live}\n{volatile}\n{trapping}\n{pointer}"
+        "{old_nonzero}\n{new_zero}\n{old_live}\n{volatile}\n{trapping}\n{pointer}\n{counter}\n{intervening}"
     ));
     let target = Target::X86_64LinuxGnu;
     let request = keel_codegen::Request::new(
         target,
         CodegenPipeline {
             selector: &SelectionTier::Full,
-            allocator: &AllocationTier::Compact,
+            allocator: &allocator,
         },
     )
-    .emission(options(CodegenGoal::Size));
+    .emission(options(goal));
     let text = request.text(&module).unwrap();
+    if goal == CodegenGoal::Speed {
+        let counter = function(&text, "counter");
+        assert!(counter.contains("\tinc\tdword ptr "), "{counter}");
+    }
+    let intervening = function(&text, "intervening");
+    assert!(!intervening.contains("\tinc\tdword ptr "), "{intervening}");
     let old = function(&text, "old_nonzero");
     assert!(old.contains("\tsub\tword ptr "), "{old}");
     assert!(old.contains("\tjb\t") || old.contains("\tjae\t"), "{old}");
@@ -1405,7 +1435,7 @@ block0(v0: ptr):
     let bytes = keel_asm::assemble_program_for(target, &request.program(&module).unwrap()).unwrap();
     assert_eq!(bytes, keel_asm::assemble_source_for(target, &text).unwrap());
     if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-        keel_test_support::native_program!("x86-size-memory-updates")
+        keel_test_support::native_program!(format!("x86-{goal:?}-memory-updates"))
             .file("updates.o", bytes)
             .file(
                 "oracle.c",
@@ -1414,6 +1444,7 @@ block0(v0: ptr):
 int old_nonzero(uint16_t *), new_zero(uint16_t *), old_live(uint16_t *);
 int old_volatile(uint16_t *), old_trapping(uint16_t *);
 void advance(char **);
+uint32_t counter(uint32_t *, uint32_t), intervening(uint32_t *, uint32_t);
 int main(void) {
     uint16_t cases[] = {0, 1, 2, 0x8000, 0xffff};
     for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
@@ -1430,6 +1461,9 @@ int main(void) {
         mem = before;
         if (old_trapping(&mem) != expected || mem != after) return 5;
     }
+    uint32_t n = UINT32_MAX;
+    if (counter(&n, 42) != 43 || n != 0) return 6;
+    if (intervening(&n, 99) != 100 || n != 1) return 7;
     char bytes[32];
     char *p = bytes;
     advance(&p);
