@@ -62,13 +62,28 @@ pub fn module(module: &keel_ir::Module, options: &CompileOptions) -> Result<Obje
     #[cfg(target_os = "linux")]
     let mut assembler = keel_asm::ObjectAssembler::for_target(target).map_err(|e| e.to_string())?;
     #[cfg(target_os = "macos")]
-    // Every Apple arm64 CPU has FEAT_SHA256.
-    let mut assembler = keel_asm::ObjectAssembler::with_features(
-        target,
-        keel_asm::TargetFeatures::default().with_sha256(),
-        Default::default(),
-    )
-    .map_err(|e| e.to_string())?;
+    let mut assembler = {
+        // Every Apple arm64 CPU has FEAT_SHA256; enable optional NEON/ML
+        // extensions present on this host for in-process JIT execution.
+        let mut features = keel_asm::TargetFeatures::default().with_sha256();
+        #[cfg(target_arch = "aarch64")]
+        {
+            if std::arch::is_aarch64_feature_detected!("fp16") {
+                features = features.with_fp16();
+            }
+            if std::arch::is_aarch64_feature_detected!("bf16") {
+                features = features.with_bf16();
+            }
+            if std::arch::is_aarch64_feature_detected!("dotprod") {
+                features = features.with_dotprod();
+            }
+            if std::arch::is_aarch64_feature_detected!("i8mm") {
+                features = features.with_i8mm();
+            }
+        }
+        keel_asm::ObjectAssembler::with_features(target, features, Default::default())
+            .map_err(|e| e.to_string())?
+    };
     assembler.push(program);
     #[cfg(target_os = "linux")]
     return assembler.finish().map_err(|e| e.to_string());

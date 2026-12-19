@@ -966,3 +966,48 @@ fn elf_first_weak_definition_survives_later_strong_definition() {
     let choice: extern "C" fn() -> i32 = function(&jit, "choice");
     assert_eq!(choice(), 1);
 }
+
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+#[test]
+fn jit_executes_ml_f16_bf16_neon_ir() {
+    if !(std::arch::is_aarch64_feature_detected!("fp16")
+        && std::arch::is_aarch64_feature_detected!("bf16"))
+    {
+        return;
+    }
+    let ir = r#"
+func @ml_reduce_and_dot(ptr, ptr, ptr, ptr) -> f32 {
+entry(v0: ptr, v1: ptr, v2: ptr, v3: ptr):
+    v4 = load.f16x8 align 2 v0
+    v5 = neon_faddv.f16(v4)
+    v6 = fpext.f32 v5
+    v7 = load.f32x4 align 4 v1
+    v8 = load.bf16x8 align 2 v2
+    v9 = load.bf16x8 align 2 v3
+    v10 = neon_bfdot.f32x4(v7, v8, v9)
+    v11 = neon_faddv.f32(v10)
+    v12 = fadd v6, v11
+    return v12
+}
+"#;
+    let module = keel_ir::parse(ir).expect("IR parses");
+    keel_ir::verify_module(&module).expect("IR verifies");
+    let object = keel_jit::compile::module(&module, &Default::default()).expect("JIT codegen");
+    let jit = small_jit();
+    jit.load(vec![Unit::Object {
+        name: "ml_neon.o".into(),
+        object,
+    }])
+    .expect("JIT loads");
+    let ml_reduce_and_dot: extern "C" fn(*const u16, *const f32, *const u16, *const u16) -> f32 =
+        function(&jit, "_ml_reduce_and_dot");
+    // f16: 8 lanes of 1.5 (0x3e00) -> faddv.f16 = 12.0.
+    let f16_in = [0x3e00u16; 8];
+    // bf16 dot: acc=[1, 2, 3, 4], a=[2.0; 8] (0x4000), b=[0.5; 8] (0x3f00)
+    // adds 2.0 per lane -> [3, 4, 5, 6], faddv.f32 = 18.0.
+    let acc = [1.0f32, 2.0, 3.0, 4.0];
+    let bf_a = [0x4000u16; 8];
+    let bf_b = [0x3f00u16; 8];
+    let result = ml_reduce_and_dot(f16_in.as_ptr(), acc.as_ptr(), bf_a.as_ptr(), bf_b.as_ptr());
+    assert_eq!(result, 30.0);
+}
