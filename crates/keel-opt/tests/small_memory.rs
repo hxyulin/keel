@@ -936,20 +936,21 @@ int main(void) {{
         "-o",
         "x86.s",
     ]));
-    let asm = fs::read_to_string(dir.join("impl.s")).unwrap();
-    // Keep 129-byte fallbacks elsewhere, but require the mandatory 16B route
-    // to contain no libc call. Labels delimit the next generated function.
-    let body = asm
-        .split("_kcpy16:")
-        .nth(1)
-        .expect("16B wrapper label")
-        .split("_kmov16:")
-        .next()
-        .unwrap();
-    assert!(
-        !body.contains("bl\t_memcpy") && !body.contains("bl _memcpy"),
-        "{body}"
-    );
+    // ELF can quote symbols and Mach-O prefixes C names with an underscore.
+    // The 129-byte fallbacks elsewhere in the file may still call memcpy.
+    for file in ["impl.s", "x86.s"] {
+        let asm = fs::read_to_string(dir.join(file)).unwrap().replace('"', "");
+        let (_, rest) = asm.split_once("kcpy16:").expect("16B copy wrapper label");
+        let (body, _) = rest.split_once("kmov16:").expect("16B move wrapper label");
+        for line in body.lines() {
+            if matches!(
+                line.split_whitespace().next(),
+                Some("bl" | "b" | "call" | "jmp")
+            ) {
+                assert!(!line.contains("memcpy"), "{file}: {body}");
+            }
+        }
+    }
     eprintln!("native evidence retained at {}", dir.display());
 }
 
