@@ -414,6 +414,11 @@ a named [cover](../../compiler/design.md) that `--isel all,-<name>` turns off:
   update to the search register. It moves the word into XMM13 before
   the aligned header and uses XMM0 for the loaded bytes. The shorter
   encodings save two REX prefixes in the common case.
+  When the pointer advances by eight bytes and an unsigned 64-bit count
+  drops by eight, Keel can check the length once per 64-byte group.
+  It loads each word at a fixed offset and branches on a match before
+  loading the next word. A match restores the pointer and count for that
+  word. Short inputs and remaining words use the original loop.
 - **Signed loads.** An ordinary i8, i16 or i32 load followed by a sign extension
   to i32 or i64, with one use of the loaded value and identical source locations,
   becomes one `movsx` or `movsxd` with a memory operand. The address is read

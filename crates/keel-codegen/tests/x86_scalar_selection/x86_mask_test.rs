@@ -186,7 +186,7 @@ int main(void) {
 }
 
 #[test]
-fn a_word_scan_reuses_the_needle_across_iterations() {
+fn a_word_scan_reuses_the_needle_and_preserves_the_first_matching_word() {
     let source = "func @scan(ptr, i64, i64) -> i64 cc(c) {
 block0(v0: ptr, v1: i64, v2: i64):
  v3 = iconst.i64 72340172838076673
@@ -207,7 +207,9 @@ block2:
  v16 = icmp.uge v15, v13
  brif v16, block1(v14, v15), block4
 block3:
- return v6
+ v19 = ptrtoint.i64 v5
+ v20 = isub v19, v6
+ return v20
 block4:
  v18 = iconst.i64 0
  return v18
@@ -227,6 +229,8 @@ block4:
         entry.contains("\tmovq\txmm13,") && body.contains("\tpcmpeqb\txmm0, xmm13"),
         "{text}"
     );
+    // Eight fixed offsets, followed by the original single-word loop.
+    assert_eq!(body.matches("\tpcmpeqb\t").count(), 9, "{text}");
     let mixed = source
         .replace("ptr, i64, i64)", "ptr, i64, i64, f64)")
         .replace("v2: i64):", "v2: i64, v17: f64):");
@@ -250,16 +254,28 @@ block4:
 extern uint64_t scan(const unsigned char *, uint64_t, uint64_t);
 int main(void) {
     long n = sysconf(_SC_PAGESIZE);
-    if (n < 32) return 1;
+    if (n < 144) return 1;
     unsigned char *m = mmap(0, 2*n, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0);
     if (m == MAP_FAILED || mprotect(m+n, n, PROT_NONE)) return 2;
-    unsigned char *p = m+n-32;
     uint64_t word = UINT64_C(0x80ff7f000201fe03);
-    for (int pos = -1; pos < 32; ++pos) {
-        for (int i = 0; i < 32; ++i)
-            p[i] = (word >> (8*(i%8))) ^ (i == pos ? 0 : 1);
-        if (scan(p, word, 32) != (pos < 0 ? 0 : 32 - 8*(pos/8))) return 3;
+    // Include a partial final word, exact groups, and a second group plus a tail.
+    int lengths[] = {8, 32, 63, 64, 72, 128, 143};
+    for (unsigned t = 0; t < sizeof lengths / sizeof lengths[0]; ++t) {
+        int len = lengths[t];
+        unsigned char *p = m+n-len;
+        for (int i = 0; i < len; ++i)
+            p[i] = (word >> (8*(i%8))) ^ 1;
+        if (scan(p, word, len) != 0) return 3;
+        // Vary the matching lane and leave later matches in place to check order.
+        for (int off = (len/8-1)*8; off >= 0; off -= 8) {
+            p[off + (off/8)%8] ^= 1;
+            if (scan(p, word, len) != (uintptr_t)(p+off) - (len-off)) return 4;
+        }
     }
+    // A match in the first word must prevent even the second load.
+    unsigned char *last = m+n-8;
+    last[0] = (unsigned char)word;
+    if (scan(last, word, 64) != (uintptr_t)last - 64) return 5;
     return 0;
 }
 "#,

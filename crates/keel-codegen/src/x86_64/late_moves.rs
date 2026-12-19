@@ -703,7 +703,8 @@ pub(super) fn hoist_scan_words(program: &mut Program, func: &keel_ir::Function) 
         return;
     }
     let items = &mut program.items;
-    for start in 0..items.len() {
+    // Work backwards so expanding a loop leaves earlier indices valid.
+    for start in (0..items.len()).rev() {
         let [
             Item::Directive(Directive::Align(5)),
             Item::Label(header),
@@ -801,7 +802,123 @@ pub(super) fn hoist_scan_words(program: &mut Program, func: &keel_ir::Function) 
             inst.operands[operand] = Reg(reg);
         }
         items[start..=setup].rotate_right(1);
+        // Rotation moved the alignment one slot forward.
+        unroll_counted_scan(items, start + 1, load, back);
     }
+}
+
+/// Use one countdown and pointer update per 64 bytes. Each load stays
+/// behind the preceding word's match branch, even for a full group.
+fn unroll_counted_scan(items: &mut Vec<Item>, align: usize, load: usize, back: usize) {
+    use super::{asm_arg, condition, memory, r8, r64, sized, symbol_address};
+    use Operand::Register as Reg;
+
+    const GROUP: i128 = 64;
+    let (Item::Label(header), Some(Item::Label(exit))) = (&items[align + 1], items.get(back + 1))
+    else {
+        return;
+    };
+    // The caller checked the scan prefix and ruled out other entries.
+    // Require the exact unsigned countdown before skipping any bounds checks.
+    let body: Vec<_> = items[load..=back]
+        .iter()
+        .filter_map(|item| match item {
+            Item::X86Instruction(inst) => Some(inst),
+            _ => None,
+        })
+        .collect();
+    let [read, compare, extract, test, hit, step, dec, cmp, branch] = body.as_slice() else {
+        return;
+    };
+    let ([Reg(ptr), stride], [Reg(count), amount], [Reg(bits), _]) = (
+        step.operands.as_slice(),
+        dec.operands.as_slice(),
+        extract.operands.as_slice(),
+    ) else {
+        return;
+    };
+    let low = Reg(r8(bits.number));
+    let at = |offset| asm_arg(sized(memory(*ptr, offset), 64));
+    if *ptr != r64(ptr.number)
+        || *count != r64(count.number)
+        || ptr == count
+        || ptr.number == bits.number
+        || count.number == bits.number
+        || read.operands[1] != at(0)
+        || test.opcode != Opcode::Test
+        || test.operands != [low.clone(), low]
+        || hit.opcode != Opcode::Jcc(condition("ne"))
+        || step.opcode != Opcode::Add
+        || stride != &asm_arg(8)
+        || dec.opcode != Opcode::Sub
+        || amount != stride
+        || cmp.opcode != Opcode::Cmp
+        || cmp.operands != dec.operands
+        || branch.opcode != Opcode::Jcc(condition("ae"))
+    {
+        return;
+    }
+
+    let inst = |opcode, operands| {
+        Item::X86Instruction(Instruction {
+            opcode,
+            operands,
+            lock: false,
+        })
+    };
+    let jump = |cc, label: &str| {
+        inst(
+            Opcode::Jcc(condition(cc)),
+            vec![asm_arg(symbol_address(label, Modifier::None))],
+        )
+    };
+    let group = format!("{header}_group");
+    let fixup = |offset| format!("{group}_hit{offset}");
+    let guard = inst(Opcode::Cmp, vec![Reg(*count), asm_arg(GROUP)]);
+    // Keep the original loop for short inputs and the last one to seven words.
+    let mut fast = vec![
+        guard.clone(),
+        jump("b", header),
+        Item::Directive(Directive::Align(5)),
+        Item::Label(group.clone()),
+    ];
+    for offset in (0..GROUP).step_by(8) {
+        fast.push(inst(
+            Opcode::Movq,
+            vec![read.operands[0].clone(), at(offset)],
+        ));
+        for op in [*compare, *extract, *test] {
+            fast.push(Item::X86Instruction(op.clone()));
+        }
+        fast.push(if offset == 0 {
+            Item::X86Instruction((*hit).clone())
+        } else {
+            jump("ne", &fixup(offset))
+        });
+    }
+    fast.extend([
+        inst(Opcode::Add, vec![Reg(*ptr), asm_arg(GROUP)]),
+        inst(Opcode::Sub, vec![Reg(*count), asm_arg(GROUP)]),
+        guard,
+        jump("ae", &group),
+        Item::X86Instruction((*cmp).clone()),
+        jump("ae", header),
+        inst(Opcode::Jmp, vec![asm_arg(exit)]),
+    ]);
+
+    // Share the cold exits. A hit at offset k falls through k/8 steps
+    // to restore the original pointer and remaining count without changing flags.
+    for offset in (1..GROUP / 8).rev() {
+        fast.push(Item::Label(fixup(offset * 8)));
+        for (reg, delta) in [(*ptr, 8), (*count, -8)] {
+            fast.push(inst(
+                Opcode::Lea,
+                vec![Reg(reg), asm_arg(memory(reg, delta))],
+            ));
+        }
+    }
+    fast.push(inst(Opcode::Jmp, hit.operands.clone()));
+    items.splice(align..=align, fast);
 }
 
 fn live_after(items: &[Item], return_gprs: u32, call_inputs: &[Option<u64>]) -> Vec<u64> {
@@ -1597,13 +1714,22 @@ mod tests {
             jae .Lscan
         .Lexit:
             ret";
-        for (source, cached) in [
-            (body.to_owned(), true),
-            (body.replace("add rdi", "add rsi"), false),
-            (body.replace("eax", "esi"), false),
-            (format!("je .Lscan\n{body}"), false),
-            (format!("je .Lstep\n{body}"), false),
-            (body.replace("add rdi", "mov rsi, r8\nadd rdi"), false),
+        for (source, cached, grouped) in [
+            (body.to_owned(), true, true),
+            (body.replace("jae", "jge"), true, false),
+            (body.replace("cmp rdx, 8", "cmp rdx, 16"), true, false),
+            (body.replace("add rdi, 8", "add rdi, 4"), true, false),
+            (body.replace("[rdi]", "[rdi + 8]"), true, false),
+            (body.replace("rdx", "rdi"), true, false),
+            (body.replace("add rdi", "add rsi"), false, false),
+            (body.replace("eax", "esi"), false, false),
+            (format!("je .Lscan\n{body}"), false, false),
+            (format!("je .Lstep\n{body}"), false, false),
+            (
+                body.replace("add rdi", "mov rsi, r8\nadd rdi"),
+                false,
+                false,
+            ),
         ] {
             let mut program = parse_program(&source).unwrap();
             let label = program
@@ -1617,6 +1743,16 @@ mod tests {
             let before = program.clone();
             hoist_scan_words(&mut program, &module.functions[0]);
             assert_eq!(program != before, cached, "{source}");
+            let comparisons = program
+                .items
+                .iter()
+                .filter(|item| {
+                    matches!(item,
+                        Item::X86Instruction(inst) if inst.opcode == Opcode::Pcmpeqb
+                    )
+                })
+                .count();
+            assert_eq!(comparisons, if grouped { 9 } else { 1 }, "{source}");
         }
     }
 
