@@ -3633,7 +3633,11 @@ impl<'a> FunctionCompiler<'a> {
         }
         if to.is_float() {
             let d = self.def_freg(result);
-            let fd = freg(d, to);
+            let fd = if to.bytes() == Some(2) {
+                Reg::s(d)
+            } else {
+                freg(d, to)
+            };
             if from.is_float() {
                 // fpext, fptrunc
                 let a = self.use_freg(arg, FS0);
@@ -3660,7 +3664,12 @@ impl<'a> FunctionCompiler<'a> {
                 ConvertOp::Fptoui => "fcvtzu",
                 _ => "fmov",
             };
-            self.mach(mnemonic, [(reg(d, to)).into(), (freg(a, from)).into()]);
+            let src = if from.bytes() == Some(2) {
+                Reg::s(a)
+            } else {
+                freg(a, from)
+            };
+            self.mach(mnemonic, [(reg(d, to)).into(), src.into()]);
             self.def_done(result, d);
         }
     }

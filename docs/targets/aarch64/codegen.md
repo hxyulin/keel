@@ -259,6 +259,10 @@ accumulator and two bf16x8 vectors. `neon_bfcvtn`
 rounds four f32 lanes into bf16x4. `neon_bfcvtn2` preserves a supplied low half and
 rounds four more lanes into the high half.
 
+The Linux AArch64 target rejects these DotProd, I8MM and BF16 operations,
+BF16 narrowing and FP16 arithmetic because it assumes baseline Armv8-A.
+Both reduced types support baseline loads, stores, bitcasts and selects.
+
 `neon_cls` and `neon_rbit` expose the baseline sign-count and per-byte bit
 reversal operations. `neon_mla`, `neon_mls`, `neon_saba`, and `neon_uaba` take
 the accumulator first; `neon_sadalp` and `neon_uadalp` consume a same-size

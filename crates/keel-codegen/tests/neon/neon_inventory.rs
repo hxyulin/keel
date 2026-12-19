@@ -186,6 +186,23 @@ fn ml_matches_interpreter() {
         );
         ir += &body;
     };
+    // Keep the original accumulator live across a destructive operation
+    // and use it as a multiplicand as well.
+    check(
+        "aliased_fmla",
+        "func @aliased_fmla(ptr,ptr,ptr,ptr) {
+entry(v0:ptr,v1:ptr,v2:ptr,v3:ptr):
+ v4 = load.f16x8 align 1 v0
+ v5 = load.f16x8 align 1 v1
+ v6 = neon_fmla.f16x8(v4,v4,v5)
+ v7 = neon_fmla.f16x8(v6,v5,v4)
+ store align 1 v7,v3
+ return
+}
+"
+        .into(),
+        [[0x3c; 16], [0x40; 16], [0; 16]],
+    );
     for narrow in ["f16", "bf16", "f16x4", "bf16x4"] {
         let wide = if narrow.ends_with("x4") {
             "f32x4"
@@ -261,7 +278,15 @@ fn ml_matches_interpreter() {
                         };
                         for (j, chunk) in data[i].chunks_mut(width).enumerate() {
                             let x = (j as f32 - 2.5) * (i + 1) as f32;
-                            chunk.copy_from_slice(&x.to_le_bytes()[4 - width..]);
+                            if input.vector().unwrap().lane_type() == Type::F16 {
+                                let bits = [
+                                    0xc100u16, 0xbe00, 0xb800, 0x3800, 0x3e00, 0x4100, 0x4300,
+                                    0x4480,
+                                ];
+                                chunk.copy_from_slice(&bits[(j + i) % 8].to_le_bytes());
+                            } else {
+                                chunk.copy_from_slice(&x.to_le_bytes()[4 - width..]);
+                            }
                         }
                     }
                 }
@@ -293,37 +318,128 @@ fn ml_matches_interpreter() {
         selector: &SelectionTier::Full,
         allocator: &AllocationTier::Full,
     };
-    let program = keel_codegen::aarch64::compile_program_with_pipeline(
-        &module,
-        &keel_codegen::aarch64::REGISTERS,
-        &pipeline,
-    )
-    .unwrap();
-    let object = keel_asm::assemble_program_object(
-        &program,
-        keel_asm::TargetFeatures::default()
-            .with_dotprod()
-            .with_i8mm()
-            .with_bf16()
-            .with_fp16(),
-    )
-    .unwrap();
-    assert!(!object.is_empty());
+    let spill = keel_codegen::regalloc::Pools {
+        caller_saved: &[9, 10],
+        callee_saved: &[19],
+        float_caller_saved: &[],
+        float_callee_saved: &[],
+    };
+    for pools in [&keel_codegen::aarch64::REGISTERS, &spill] {
+        let program =
+            keel_codegen::aarch64::compile_program_with_pipeline(&module, pools, &pipeline)
+                .unwrap();
+        let object = keel_asm::assemble_program_object(
+            &program,
+            keel_asm::TargetFeatures::default()
+                .with_dotprod()
+                .with_i8mm()
+                .with_bf16()
+                .with_fp16(),
+        )
+        .unwrap();
+        assert!(!object.is_empty());
+        #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+        if std::arch::is_aarch64_feature_detected!("dotprod")
+            && std::arch::is_aarch64_feature_detected!("i8mm")
+            && std::arch::is_aarch64_feature_detected!("bf16")
+            && std::arch::is_aarch64_feature_detected!("fp16")
+        {
+            let dir = crate::common::temp("ml");
+            fs::write(dir.join("ml.o"), object).unwrap();
+            fs::write(dir.join("ml.c"), format!("{c}return 0;}}")).unwrap();
+            crate::common::command(
+                Command::new("clang")
+                    .current_dir(&dir)
+                    .args(["ml.c", "ml.o", "-o", "ml"]),
+            );
+            crate::common::command(&mut Command::new(dir.join("ml")));
+            fs::remove_dir_all(dir).unwrap();
+        }
+    }
+}
+
+#[test]
+fn baseline_reduced_transport() {
+    use keel_codegen::aarch64;
+    let mut ir = String::new();
+    let mut c = String::from(
+        "#include <stdint.h>\n#include <assert.h>\nint main(void){uint16_t in[]={1,2,3,4,5,6,7,8}, mask[]={1,0,1,0,1,0,1,0},out[8];\n",
+    );
+    for lane in ["f16", "bf16"] {
+        for n in [4, 8] {
+            let ty = format!("{lane}x{n}");
+            let shuffle = (0..n)
+                .rev()
+                .map(|i| i.to_string())
+                .collect::<Vec<_>>()
+                .join(",");
+            ir += &format!(
+                "func @transport_{ty}(i16 uext,i16 uext,i32,ptr,ptr,ptr)->i16 uext {{
+entry(v0:i16,v1:i16,v2:i32,v3:ptr,v4:ptr,v5:ptr):
+ v6 = bitcast.{lane} v0
+ v7 = bitcast.{lane} v1
+ v8 = select v2,v6,v7
+ v9 = vsplat.{ty} v8
+ v10 = load.{ty} v3
+ v11 = vshuffle v10,v9,[{shuffle}]
+ v12 = load.i16x{n} v4
+ v13 = vselect v12,v9,v11
+ store v13,v5
+ v14 = bitcast.i16 v8
+ return v14
+}}
+"
+            );
+            c += &format!(
+                "extern uint16_t transport_{ty}(uint16_t,uint16_t,int,void*,void*,void*); for(int k=0;k<2;k++){{uint16_t bits=k?0xfe01:0x8000;assert(transport_{ty}(0xfe01,0x8000,k,in,mask,out)==bits);for(int i=0;i<{n};i++)assert(out[i]==(i%2?{n}-i:bits));}}\n"
+            );
+        }
+    }
+    let module = keel_ir::parse(&ir).unwrap();
+    keel_ir::verify_module(&module).unwrap();
+    let pipeline = CodegenPipeline {
+        selector: &SelectionTier::Full,
+        allocator: &AllocationTier::Full,
+    };
+    let asm = aarch64::compile_with_pipeline(&module, &aarch64::REGISTERS, &pipeline).unwrap();
+    let program =
+        aarch64::compile_program_with_pipeline(&module, &aarch64::REGISTERS, &pipeline).unwrap();
+    let bytes = keel_asm::assemble_program_object(&program, Default::default()).unwrap();
+    assert_eq!(bytes, keel_asm::assemble_object(&asm).unwrap(), "{asm}");
+    keel_codegen::compile(&module, keel_codegen::Target::Aarch64LinuxGnu).unwrap();
     #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
-    if std::arch::is_aarch64_feature_detected!("dotprod")
-        && std::arch::is_aarch64_feature_detected!("i8mm")
-        && std::arch::is_aarch64_feature_detected!("bf16")
-        && std::arch::is_aarch64_feature_detected!("fp16")
     {
-        let dir = crate::common::temp("ml");
-        fs::write(dir.join("ml.o"), object).unwrap();
-        fs::write(dir.join("ml.c"), c + "return 0;}").unwrap();
-        crate::common::command(
-            Command::new("clang")
-                .current_dir(&dir)
-                .args(["ml.c", "ml.o", "-o", "ml"]),
-        );
-        crate::common::command(&mut Command::new(dir.join("ml")));
+        use std::process::Command;
+        let dir = crate::common::temp("reduced-transport");
+        fs::write(dir.join("kernels.o"), bytes).unwrap();
+        fs::write(dir.join("driver.c"), c + "return 0;}").unwrap();
+        crate::common::command(Command::new("clang").current_dir(&dir).args([
+            "driver.c",
+            "kernels.o",
+            "-o",
+            "test",
+        ]));
+        crate::common::command(&mut Command::new(dir.join("test")));
         fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn linux_baseline_rejects_optional_ml() {
+    for (op, ty, feature) in [
+        ("sdot", "i32x4", "DotProd"),
+        ("smmla", "i32x4", "I8MM"),
+        ("bfdot", "f32x4", "BF16"),
+        ("fmla", "f16x8", "FP16"),
+    ] {
+        let input = match op {
+            "bfdot" => "bf16x8",
+            "fmla" => "f16x8",
+            _ => "i8x16",
+        };
+        let m=keel_ir::parse(&format!("func @f({ty},{input})->{ty} {{\nentry(v0:{ty},v1:{input}):\n v2 = neon_{op}.{ty}(v0,v1,v1)\n return v2\n}}")).unwrap();
+        keel_ir::verify_module(&m).unwrap();
+        let err = keel_codegen::compile(&m, keel_codegen::Target::Aarch64LinuxGnu).unwrap_err();
+        assert!(err.to_string().contains(feature), "{err}");
     }
 }

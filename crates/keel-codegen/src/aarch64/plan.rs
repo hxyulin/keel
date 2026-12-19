@@ -15,6 +15,32 @@ pub(super) fn preflight(
     if linux && func.personality.is_some() {
         return Err("exception handling on AArch64 Linux is not supported yet".into());
     }
+    if linux {
+        for (_, inst) in func.layout_insts() {
+            let feature = match func.inst_data(inst) {
+                InstData::Neon { op, ty, .. } => {
+                    use keel_ir::NeonIntrinsic::*;
+                    match op {
+                        Sdot | Udot | SdotLane | UdotLane => "FEAT_DotProd",
+                        Smmla | Ummla | Usmmla => "FEAT_I8MM",
+                        Bfdot | Bfmmla | Bfcvtn | Bfcvtn2 => "FEAT_BF16",
+                        _ if ty.vector().map_or(*ty, |v| v.lane_type()) == Type::F16 => "FEAT_FP16",
+                        _ => continue,
+                    }
+                }
+                InstData::Convert {
+                    op: ConvertOp::Fptrunc,
+                    ty,
+                    ..
+                } if ty.vector().map_or(*ty, |v| v.lane_type()) == Type::BF16 => "FEAT_BF16",
+                _ => continue,
+            };
+            return Err(format!(
+                "{} requires {feature}, which AArch64 Linux targets do not assume",
+                func.display_inst(inst)
+            ));
+        }
+    }
     // Every Apple arm64 CPU has FEAT_SHA256. Linux AArch64 does not assume it.
     if linux
         && let Some(id) = func

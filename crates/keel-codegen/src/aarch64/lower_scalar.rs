@@ -176,6 +176,8 @@ impl FunctionCompiler<'_> {
                 let cc = self.select_test(inst, args[0]);
                 let a = self.use_freg(args[1], FS1);
                 let b = self.use_freg(args[2], FS2);
+                // FCSEL S transports the low halfword without FP16 arithmetic.
+                let ty = if ty.bytes() == Some(2) { Type::F32 } else { ty };
                 let (a, b, fd) = (freg(a, ty), freg(b, ty), freg(d, ty));
                 self.mach(
                     "fcsel",

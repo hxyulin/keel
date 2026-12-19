@@ -14,8 +14,8 @@ fn arrangement(shape: VectorType) -> &'static str {
     match shape {
         I8x8 => "8b",
         I8x16 => "16b",
-        I16x4 => "4h",
-        I16x8 => "8h",
+        I16x4 | F16x4 | BF16x4 => "4h",
+        I16x8 | F16x8 | BF16x8 => "8h",
         I32x2 | F32x2 => "2s",
         I32x4 | F32x4 => "4s",
         I64x1 | F64x1 => "1d",
@@ -156,7 +156,14 @@ pub(super) fn lower(func: &Function) -> Cow<'_, Function> {
                 )
             };
             return match data {
-                InstData::VectorSplat { ty, .. } => packed_integer(*ty),
+                InstData::VectorSplat { ty, .. } => {
+                    packed_integer(*ty)
+                        || matches!(ty, Type::Vector(VectorType::F16x4 | VectorType::BF16x4))
+                }
+                InstData::VectorSelect { args } => matches!(
+                    f.value_type(args[1]),
+                    Type::Vector(VectorType::F16x4 | VectorType::BF16x4)
+                ),
                 InstData::VectorIcmp { args, .. } => packed_integer(f.value_type(args[0])),
                 InstData::Convert {
                     op: ConvertOp::Bitcast,
@@ -951,7 +958,11 @@ impl FunctionCompiler<'_> {
                     write!(
                         out,
                         "v{source}.{}[0]",
-                        if lane == Type::F32 { "s" } else { "d" }
+                        match lane {
+                            Type::F16 | Type::BF16 => "h",
+                            Type::F32 => "s",
+                            _ => "d",
+                        }
                     )
                 } else {
                     write!(out, "{}{source}", if lane == Type::I64 { "x" } else { "w" })
@@ -1348,7 +1359,7 @@ impl FunctionCompiler<'_> {
             self.native(
                 Opcode::CMEQ_asimdsame_only,
                 [
-                    (FieldId::Q, 1),
+                    (FieldId::Q, u32::from(shape.bytes() == 16)),
                     (
                         FieldId::size,
                         shape.lane_type().bytes().unwrap().trailing_zeros(),
