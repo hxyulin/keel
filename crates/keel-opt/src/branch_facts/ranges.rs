@@ -474,6 +474,7 @@ pub(super) fn unsigned_at(f: &Function, at: keel_ir::Block, value: Value) -> Opt
         path.push(b);
         block = analysis.dom.idom(b);
     }
+    let mut offsets = Bounds::full(width(f.value_type(value))?).unsigned;
     let mut ranges = Ranges::default();
     for b in path.into_iter().rev() {
         if Some(b) != f.entry_block()
@@ -482,10 +483,20 @@ pub(super) fn unsigned_at(f: &Function, at: keel_ir::Block, value: Value) -> Opt
             && let InstData::Brif { cond, dests } = f.inst_data(i)
             && dests[0].block != dests[1].block
         {
-            ranges.on_edge(f, *cond, dests[0].block == b);
+            let taken = dests[0].block == b;
+            ranges.on_edge(f, *cond, taken);
+            if let Some((lo, hi)) = crate::range_checks::offset_bounds(f, *cond, taken, value) {
+                offsets = offsets.intersect(Interval {
+                    lo: lo.into(),
+                    hi: hi.into(),
+                })?;
+            }
         }
     }
-    let bounds = ranges.bounds(f, value, &mut 16)?.unsigned;
+    let bounds = ranges
+        .bounds(f, value, &mut 16)?
+        .unsigned
+        .intersect(offsets)?;
     Some((
         u64::try_from(bounds.lo).ok()?,
         u64::try_from(bounds.hi).ok()?,

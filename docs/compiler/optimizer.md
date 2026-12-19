@@ -1043,6 +1043,15 @@ its signed length immediately after the pointer. Two 32-bit loads and
 stores cover lengths of four to eight bytes. The original copy handles
 all other lengths.
 
+On AArch64 the pass checks unsigned length bounds for up to eight
+dynamic copies per function. It uses the length expression and dominating
+branches, including a merged test such as `length - 4 <= 4` with unsigned
+comparison. If the whole range fits between one and two chunks of the
+same width (2, 4, 8 or 16 bytes), `memcpy` and `memmove` use two loads
+and two stores with no extra branch. When the length can range from
+zero to eight bytes, the pass tests the width and skips all memory
+accesses for zero. Neither case needs a library call.
+
 On AArch64, a dynamic `memmove` can shift a buffer in either direction
 when the pointers differ by a constant offset of one to seven bytes.
 The fast path covers one to eight bytes. It loads both ends before
@@ -1054,9 +1063,10 @@ AArch64 also specializes dynamic `memcpy` and `memmove` to or from the
 base of a 16- to 32-byte stack slot. It copies the first and last 16
 bytes for lengths from 16 through 32, or the first and last eight bytes
 for lengths from eight through 15. A short shift takes precedence when
-both patterns match. Each pattern has a limit of two sites per pass.
-Other lengths use the original intrinsic. Functions that preserve memory
-faults keep both operations unchanged.
+both patterns match. The pass adds guards at up to two sites per pattern.
+It skips the short shift when the length must exceed eight bytes. Other
+lengths use the original intrinsic. Functions that preserve memory
+faults skip these buffer optimizations.
 
 ### memory-expand
 

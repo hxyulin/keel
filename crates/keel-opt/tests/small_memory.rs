@@ -312,6 +312,102 @@ block0(v0: ptr, v1: i64):
 }
 
 #[test]
+fn bounded_moves_use_the_callers_guard() {
+    use keel_ir_interp::{Interpreter, Outcome, Val};
+    use keel_opt::VectorTarget::Aarch64Neon;
+
+    let source = "func @slide(ptr, i64) {
+entry(v0: ptr, v1: i64):
+    v2 = iconst.i64 1
+    v3 = ptradd v0, v2
+    v4 = iconst.i64 -4
+    v5 = iadd v1, v4
+    v6 = iconst.i64 4
+    v7 = icmp.ugt v5, v6
+    brif v7, exit, copy
+copy:
+    intrinsic memmove(v3, v0, v1)
+    jump exit
+exit:
+    return
+}";
+    let run = |text: &str| {
+        let mut module = keel_ir::parse(text).unwrap();
+        keel_opt::run_passes_for_target(&mut module, &["short-record-copies"], Aarch64Neon)
+            .unwrap();
+        keel_ir::verify_module(&module).unwrap();
+        module
+    };
+    for (low, high, widths) in [
+        (4, 8, &[4, 4][..]),
+        (0, 8, &[4, 4, 2, 2, 1]),
+        (0, 3, &[2, 2, 1]),
+    ] {
+        let text = source
+            .replace("iconst.i64 -4", &format!("iconst.i64 {}", -low))
+            .replace(
+                "v6 = iconst.i64 4",
+                &format!("v6 = iconst.i64 {}", high - low),
+            );
+        let after = run(&text);
+        let f = &after.functions[0];
+        if low == 4 {
+            assert_eq!(f.blocks().count(), 3);
+        }
+        assert_eq!(load_widths(f), widths);
+        assert!(!after.to_string().contains("memmove"));
+        for len in [0, 1, 2, 3, 4, 5, 7, 8, 9, u64::MAX] {
+            let mut vm = Interpreter::for_function(f);
+            let mut expected: Vec<_> = (0..9u8).collect();
+            let base = vm.memory_mut().alloc_bytes(&expected, 1);
+            let result = vm.call("slide", &[Val::Ptr(base), Val::I64(len)]);
+            assert!(matches!(result, Outcome::Return(_)), "{result:?}");
+            if (low as u64..=high as u64).contains(&len) {
+                expected.copy_within(..len as usize, 1);
+            }
+            assert_eq!(vm.memory().read(base, 9).unwrap(), expected);
+        }
+    }
+    for other in [
+        source.replace("iconst.i64 -4", "iconst.i64 1"),
+        source.replace("brif v7, exit, copy", "brif v7, copy, copy"),
+        source.replace("iconst.i64 4", "iconst.i64 5"),
+    ] {
+        assert!(run(&other).to_string().contains("memmove"), "{other}");
+    }
+}
+
+#[test]
+fn long_moves_skip_short_guards_and_bounded_copies_need_no_branch() {
+    use keel_opt::VectorTarget::Aarch64Neon;
+    let source = "func @copy(ptr, ptr, i64) {
+entry(v0: ptr, v1: ptr, v2: i64):
+    v3 = iconst.i64 7
+    v4 = and v2, v3
+    v5 = iconst.i64 8
+    v6 = iadd v4, v5
+    intrinsic memcpy(v0, v1, v6)
+    v7 = icmp.ugt v2, v5
+    brif v7, shift, exit
+shift:
+    v8 = iconst.i64 1
+    v9 = ptradd v0, v8
+    intrinsic memmove(v9, v0, v2)
+    jump exit
+exit:
+    return
+}";
+    let mut module = keel_ir::parse(source).unwrap();
+    keel_opt::run_passes_for_target(&mut module, &["short-record-copies"], Aarch64Neon).unwrap();
+    keel_ir::verify_module(&module).unwrap();
+    let f = &module.functions[0];
+    assert_eq!(f.blocks().count(), 3);
+    assert_eq!(load_widths(f), [8, 8]);
+    assert!(!module.to_string().contains("memcpy"));
+    assert!(module.to_string().contains("memmove"));
+}
+
+#[test]
 fn scaled_shifts_only_test_possible_lengths() {
     use keel_opt::VectorTarget::Aarch64Neon;
 

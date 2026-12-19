@@ -512,6 +512,28 @@ fn test(f: &Function, cond: Value) -> Option<Test> {
     Some(Test { value, set, sum })
 }
 
+/// Recover the bounds of the original value after merging two tests
+/// into an offset comparison. A wrapping set has no single unsigned range.
+pub(crate) fn offset_bounds(
+    f: &Function,
+    cond: Value,
+    taken: bool,
+    value: Value,
+) -> Option<(u64, u64)> {
+    let test = test(f, cond)?;
+    if test.sum.is_none() || test.value != f.resolve(value) {
+        return None;
+    }
+    let circle = size(f.value_type(test.value))?;
+    let set = if taken {
+        test.set
+    } else {
+        inverse(test.set, circle)
+    };
+    let end = set.start + set.len - 1;
+    (end < circle).then_some((set.start as u64, end as u64))
+}
+
 /// The values `x` for which `x cc k` holds.
 fn interval(cc: IntCC, k: u128, circle: u128) -> Option<Interval> {
     let sign = circle / 2;
