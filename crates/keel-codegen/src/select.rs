@@ -657,8 +657,8 @@ impl Selection {
     ) -> HashSet<Value> {
         let is_chain = |inst| self.compare_chains.contains_key(&inst);
         let pairs = crate::fold::fused_compare_pairs(func, uses, span, is_chain, |compare| {
-            // A selected memory compare or wrapped condition can read from a
-            // slot whose lifetime ends before the branch.
+            // Delay only plain register comparisons. Selected memory operands
+            // and wrapped conditions must keep their original read point.
             !self.compare_memory.contains_key(&compare)
                 && !self.compare_memory_immediate.contains_key(&compare)
                 && !self.conditions.contains_key(&compare)

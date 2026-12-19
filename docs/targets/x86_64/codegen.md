@@ -329,9 +329,11 @@ and `a > b ? a : b` are MINSD and MAXSD, with their results for NaNs and signed
 zeros. Other comparisons build a mask with CMPSD and blend the arms. Without
 such a comparison a float select branches around a move.
 
-At `-O2` and `-O3`, an i32 or i64 comparison used only by
-its branch can also cross one stack-address definition in code without debug
-locations. The backend keeps the operands live until it emits the branch.
+At `-O2` and `-O3`, an i32 or i64 comparison used only by its branch can
+cross one stack-address definition. A register comparison can also cross
+one scalar integer constant on the same source line. The backend keeps the
+operands live and emits the comparison after the constant, so zeroing an
+edge argument with XOR cannot overwrite the flags used by the branch.
 In size mode, a register-only i64 comparison can feed a branch across up to
 four stack lifetime markers without crossing a source line. The same applies
 to i32 comparisons when the function requires a frame pointer. Selected memory

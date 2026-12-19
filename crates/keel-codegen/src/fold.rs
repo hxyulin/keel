@@ -449,9 +449,10 @@ fn delayable(func: &Function, inst: Inst) -> bool {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CompareSpan {
     Adjacent,
-    StackAddr,
+    /// One stack address or scalar integer constant before the branch.
+    X86Setup,
     LifetimeMarkers,
-    /// Delay exact-width compares over at most four tiny pure definitions.
+    /// Delay exact-width compares over at most eight tiny pure definitions.
     Aarch64,
 }
 
@@ -461,11 +462,11 @@ pub(crate) fn fused_compare_pairs(
     uses: &[u8],
     span: CompareSpan,
     is_chain: impl Fn(keel_ir::Inst) -> bool,
-    can_cross_lifetimes: impl Fn(keel_ir::Inst) -> bool,
+    can_delay: impl Fn(keel_ir::Inst) -> bool,
 ) -> Vec<(Value, keel_ir::Inst, keel_ir::Inst)> {
     let limit = match span {
         CompareSpan::Adjacent => 1,
-        CompareSpan::StackAddr => 2,
+        CompareSpan::X86Setup => 2,
         CompareSpan::LifetimeMarkers => 5,
         CompareSpan::Aarch64 => 9,
     };
@@ -522,12 +523,20 @@ pub(crate) fn fused_compare_pairs(
         // and any independently located source lines.
         let allowed_gap = match span {
             CompareSpan::Adjacent => false,
-            CompareSpan::StackAddr => {
-                matches!(func.inst_data(between[0]), InstData::StackAddr { .. })
+            CompareSpan::X86Setup => {
+                let setup = between[0];
+                match func.inst_data(setup) {
+                    InstData::StackAddr { .. } => true,
+                    InstData::Iconst {
+                        ty: Type::I8 | Type::I16 | Type::I32 | Type::I64,
+                        ..
+                    } => same_line && loc(setup) == loc(compare) && can_delay(compare),
+                    _ => false,
+                }
             }
             CompareSpan::LifetimeMarkers => {
                 same_line
-                    && can_cross_lifetimes(compare)
+                    && can_delay(compare)
                     && between.iter().all(|&inst| {
                         func.inst_data(inst).is_lifetime_marker()
                             && (loc(inst).is_none() || loc(inst) == loc(compare))
@@ -916,43 +925,25 @@ block2:
     }
 
     #[test]
-    fn x86_compare_can_cross_one_stack_address_only_when_enabled() {
-        let source = span_source("i64", "v3 = stack_addr ss0", "icmp.eq", "v0")
+    fn x86_compare_crosses_only_one_stack_address_or_constant() {
+        let pairs = |source: &str, span, can_delay| {
+            let func = function(source);
+            fused_compare_pairs(&func, &use_counts(&func), span, |_| false, |_| can_delay).len()
+        };
+        let stack = span_source("i64", "v3 = stack_addr ss0", "icmp.eq", "v0")
             .replace("{\nblock0", "{\n ss0 = stack_slot 8, align 8\nblock0");
-        let func = function(&source);
-        assert!(
-            fused_compare_pairs(
-                &func,
-                &use_counts(&func),
-                CompareSpan::Adjacent,
-                |_| false,
-                |_| false
-            )
-            .is_empty()
-        );
-        assert_eq!(
-            fused_compare_pairs(
-                &func,
-                &use_counts(&func),
-                CompareSpan::StackAddr,
-                |_| false,
-                |_| false
-            )
-            .len(),
-            1
-        );
+        let setup = CompareSpan::X86Setup;
+        assert_eq!(pairs(&stack, CompareSpan::Adjacent, false), 0);
+        assert_eq!(pairs(&stack, setup, false), 1);
+        let two = stack.replace(" brif", " v4 = stack_addr ss0\n brif");
+        assert_eq!(pairs(&two, setup, true), 0);
 
-        let func = function(&source.replace(" brif", " v4 = stack_addr ss0\n brif"));
-        assert!(
-            fused_compare_pairs(
-                &func,
-                &use_counts(&func),
-                CompareSpan::StackAddr,
-                |_| false,
-                |_| false
-            )
-            .is_empty()
-        );
+        let constant = span_source("i32", "v3 = iconst.i32 0", "icmp.eq", "v3");
+        assert_eq!(pairs(&constant, CompareSpan::Adjacent, true), 0);
+        assert_eq!(pairs(&constant, setup, true), 1);
+        assert_eq!(pairs(&constant, setup, false), 0);
+        let arithmetic = constant.replace("iconst.i32 0", "iadd v0, v1");
+        assert_eq!(pairs(&arithmetic, setup, true), 0);
     }
 
     #[test]
@@ -984,7 +975,7 @@ block2:
     }
 
     #[test]
-    fn arm_spans_preserve_explicit_source_lines() {
+    fn compare_spans_preserve_explicit_source_lines() {
         use keel_ir::{SourceFile, SourceLoc};
         let mut func = function(&span_source("i64", "v3 = iconst.i64 7", "icmp.eq", "v0"));
         let insts = func.block_insts(func.entry_block().unwrap()).to_vec();
@@ -997,13 +988,18 @@ block2:
         for &inst in &insts {
             func.set_inst_loc(inst, Some(loc));
         }
-        assert_eq!(aarch64_compare_pairs_of(&func).len(), 1);
-        for index in [1, 2] {
-            func.set_inst_loc(insts[index], Some(SourceLoc { line: 11, ..loc }));
-            assert!(aarch64_compare_pairs_of(&func).is_empty());
-            func.set_inst_loc(insts[index], Some(loc));
+        for span in [CompareSpan::X86Setup, CompareSpan::Aarch64] {
+            let pairs =
+                |f: &Function| fused_compare_pairs(f, &use_counts(f), span, |_| false, |_| true);
+            assert_eq!(pairs(&func).len(), 1);
+            for index in [1, 2] {
+                func.set_inst_loc(insts[index], Some(SourceLoc { line: 11, ..loc }));
+                assert!(pairs(&func).is_empty());
+                func.set_inst_loc(insts[index], Some(loc));
+            }
+            func.set_inst_loc(insts[1], None);
+            assert!(pairs(&func).is_empty());
+            func.set_inst_loc(insts[1], Some(loc));
         }
-        func.set_inst_loc(insts[1], None);
-        assert!(aarch64_compare_pairs_of(&func).is_empty());
     }
 }

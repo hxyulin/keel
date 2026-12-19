@@ -577,7 +577,7 @@ impl Covers {
         func: &Function,
         pipeline: &crate::CodegenPipeline<'_>,
         facts: &crate::kinds::FunctionFacts<'_>,
-        across_stack_addr: bool,
+        bounded_speed: bool,
         goal: crate::CodegenGoal,
         size_preset: bool,
         compact_asm_inputs: bool,
@@ -698,8 +698,8 @@ impl Covers {
         // selects nothing and leaves the selection untouched.
         let mut fused_compares = if present.compare && present.brif && compare_branch {
             backend_scope!(CompareFusion);
-            let span = if across_stack_addr {
-                crate::fold::CompareSpan::StackAddr
+            let span = if bounded_speed && !func.attrs.optnone {
+                crate::fold::CompareSpan::X86Setup
             } else if size_preset {
                 crate::fold::CompareSpan::LifetimeMarkers
             } else {

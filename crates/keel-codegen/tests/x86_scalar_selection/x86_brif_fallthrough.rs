@@ -175,6 +175,63 @@ block2:
 }
 
 #[test]
+fn delayed_compare_reads_live_inputs_after_zeroing_an_edge_argument() {
+    let source = "func @delayed(i64, i64) -> i64 cc(c) {
+block0(v0: i64, v1: i64):
+ v2 = icmp.ult v0, v1
+ v3 = iconst.i64 0
+ brif v2, block1(v3), block1(v0)
+block1(v4: i64):
+ return v4
+}";
+    let emit = |src, pools| compile(src, SelectionTier::Full, &AllocationTier::Bounded, pools);
+    let (text, object) = emit(source, &keel_codegen::x86_64::REGISTERS);
+    let (spilled, _) = emit(source, &SPILLED);
+    for asm in [&text, &spilled] {
+        assert!(!asm.contains("\tset"), "{asm}");
+        let after_xor = asm.split_once("\txor\t").unwrap().1;
+        assert!(after_xor.contains("\tcmp\t"), "{asm}");
+    }
+
+    // A folded load must still read memory at the original comparison.
+    let memory = source
+        .replace("i64, i64)", "i64, i64, ptr)")
+        .replace("v1: i64)", "v1: i64, v6: ptr)")
+        .replace(
+            "v2 = icmp.ult v0, v1",
+            "v7 = load.i64 v6\n v2 = icmp.ult v0, v7",
+        );
+    let (text, _) = emit(&memory, &keel_codegen::x86_64::REGISTERS);
+    assert!(
+        text.lines()
+            .any(|line| line.contains("\tcmp\t") && line.contains("qword ptr")),
+        "{text}"
+    );
+    assert!(text.contains("\tsetb\t"), "{text}");
+
+    keel_test_support::native_program!("x86-delayed-branch")
+        .file("branch.o", object)
+        .file(
+            "oracle.c",
+            r#"
+#include <stdint.h>
+uint64_t delayed(uint64_t, uint64_t);
+int main(void) {
+    const uint64_t values[] = {0, 1, UINT64_C(1) << 63, UINT64_MAX};
+    for (unsigned i = 0; i < 4; ++i)
+        for (unsigned j = 0; j < 4; ++j) {
+            uint64_t x = values[i], y = values[j];
+            if (delayed(x, y) != (x < y ? 0 : x)) return 1;
+        }
+    return 0;
+}
+"#,
+        )
+        .link(["oracle.c", "branch.o"])
+        .check();
+}
+
+#[test]
 fn floating_compare_flags_keep_ordered_and_unordered_polarity() {
     for cc in ["eq", "ne", "lt", "le", "gt", "ge", "ord", "uno"] {
         let src = format!(
