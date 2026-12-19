@@ -1095,6 +1095,8 @@ fn neon(op: keel_ir::NeonIntrinsic, ty: Type, args: &[Val]) -> Result<Val, Stop>
                     N::Fmla => b.mul_add(lanes[2][i], a),
                     N::Fmls => (-b).mul_add(lanes[2][i], a),
                     N::Fmin | N::Fmax if a.is_nan() || b.is_nan() => a + b,
+                    N::Fmin if a == 0.0 && b == 0.0 => f64::from_bits(a.to_bits() | b.to_bits()),
+                    N::Fmax if a == 0.0 && b == 0.0 => f64::from_bits(a.to_bits() & b.to_bits()),
                     N::Fmin => a.min(b),
                     N::Fmax => a.max(b),
                     _ => unreachable!(),
@@ -1204,7 +1206,8 @@ fn x86_ml(id: Intrinsic, args: &[Val]) -> Result<Val, Stop> {
                 let spec = op.as_bytes();
                 let bits = if spec[4] == b'b' { 8 } else { 16 };
                 let count = 32 / bits;
-                let mut sum = x as i32 as i64;
+                let unsigned = matches!(op, "vpdpbuuds" | "vpdpwuuds");
+                let mut sum = if unsigned { x as i64 } else { x as i32 as i64 };
                 for j in i * count..(i + 1) * count {
                     let lane = |k: usize| {
                         if spec[4 + k] == b's' {
@@ -1215,7 +1218,9 @@ fn x86_ml(id: Intrinsic, args: &[Val]) -> Result<Val, Stop> {
                     };
                     sum += lane(1) * lane(2);
                 }
-                if op.ends_with("ds") {
+                if unsigned {
+                    sum = sum.min(u32::MAX.into());
+                } else if op.ends_with("ds") {
                     sum = sum.clamp(i32::MIN.into(), i32::MAX.into());
                 }
                 u64::from(sum as u32)

@@ -3335,6 +3335,7 @@ impl<'a> FunctionCompiler<'a> {
                         let bytes = (size - offset).min(8);
                         if let Loc::FReg(r) = r
                             && keeps_address
+                            && matches!(bytes, 4 | 8)
                         {
                             last_float_loads.push((arg, offset, bytes, r));
                             continue;
@@ -3617,6 +3618,11 @@ impl<'a> FunctionCompiler<'a> {
                     let n = (layout.size() - offset).min(8);
                     match r {
                         Loc::Reg(r) => self.store_chunk(r, S3, offset, n),
+                        Loc::FReg(x) if !matches!(n, 4 | 8) => {
+                            // RCX cannot hold another SysV result piece.
+                            self.emit(Opcode::Movq, [asm_arg(r64(S1)), asm_arg(xmm(x))]);
+                            self.store_chunk(S1, S3, offset, n);
+                        }
                         _ => {
                             let mov = if n == 4 { Opcode::Movss } else { Opcode::Movsd };
                             let size = if n == 4 { 32 } else { 64 };
@@ -3780,6 +3786,9 @@ impl<'a> FunctionCompiler<'a> {
                 Opcode::Mov,
                 [asm_arg(r64(r)), asm_arg(sized((src).clone(), 64))],
             ),
+            Loc::FReg(r) if matches!(ty, Type::F16 | Type::BF16) => {
+                self.load_half(r, sized(src.clone(), 16))
+            }
             Loc::FReg(r) => self.emit(
                 movs(ty),
                 [asm_arg(simd(r, ty)), asm_arg(sized((src).clone(), ptr(ty)))],

@@ -334,3 +334,91 @@ block0(v0: i8, v1: f64x2, v2: f64x2):
     );
     assert_eq!(eval(src, "f", &[Val::I8(0), a, b.clone()]), b);
 }
+
+#[test]
+fn reduced_precision_boundaries() {
+    for (ty, values) in [
+        (
+            "f16",
+            [0x7e00, 0xfe00, 0x7c00, 0xfc00, 0, 0x3c00, 0x3c02, 1],
+        ),
+        (
+            "bf16",
+            [0x7fc0, 0xffc0, 0x7f80, 0xff80, 1, 0x3f80, 0x3f82, 0x3380],
+        ),
+    ] {
+        let tie = if ty == "f16" { 0x1000 } else { 0x8000 };
+        for (input, expected) in [
+            0x7fc00000,
+            0xffc00000,
+            0x7f800000,
+            0xff800000,
+            0x10000,
+            0x3f800000 + tie,
+            0x3f800000 + 3 * tie,
+            0x33800000,
+        ]
+        .into_iter()
+        .zip(values)
+        {
+            let val = eval(
+                &unary_fn(&format!("fptrunc.{ty}"), "f32", ty),
+                "f",
+                &[Val::F32(input)],
+            );
+            assert_eq!(
+                val,
+                if ty == "f16" {
+                    Val::F16(expected)
+                } else {
+                    Val::BF16(expected)
+                }
+            );
+            let back = eval(&unary_fn("fpext.f32", ty, "f32"), "f", &[val]);
+            if input == 0x10000 && ty == "f16" {
+                assert_eq!(back, Val::F32(0));
+            } else if input == 0x3f800000 + tie {
+                assert_eq!(back, Val::F32(0x3f800000));
+            } else if input == 0x3f800000 + 3 * tie {
+                assert_eq!(back, Val::F32(0x3f800000 + 4 * tie));
+            } else {
+                assert_eq!(back, Val::F32(input));
+            }
+        }
+    }
+}
+
+#[test]
+fn fp16_signed_zero_and_unsigned_dot_saturation() {
+    let h = VectorType::F16x4;
+    for (op, zero) in [("fmin", 0x8000), ("fmax", 0)] {
+        let ir = format!(
+            "func @f(f16x4,f16x4)->f16x4 {{\nblock0(v0:f16x4,v1:f16x4):\n v2 = neon_{op}.f16x4(v0,v1)\n return v2\n}}"
+        );
+        assert_eq!(
+            eval(
+                &ir,
+                "f",
+                &[v(h, &[0, 0x8000, 0, 0x8000]), v(h, &[0x8000, 0, 0, 0x8000])]
+            ),
+            v(h, &[zero, zero, 0, 0x8000])
+        );
+    }
+    for (op, ty, n) in [("vpdpbuuds", I8x16, 4), ("vpdpwuuds", I16x8, 2)] {
+        let ir = format!(
+            "func @f(i32x4,{ty})->i32x4 {{\nblock0(v0:i32x4,v1:{ty}):\n v2 = intrinsic x86_avx_{op}_128(v0,v1,v1)\n return v2\n}}"
+        );
+        let max = u32::MAX as u64;
+        assert_eq!(
+            eval(
+                &ir,
+                "f",
+                &[
+                    v(I32x4, &[0x80000000, max - 1, max, 0x7fffffff]),
+                    v(ty, &vec![1; ty.lanes().into()])
+                ]
+            ),
+            v(I32x4, &[0x80000000 + n, max, max, 0x7fffffff + n])
+        );
+    }
+}

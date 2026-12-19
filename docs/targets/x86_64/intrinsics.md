@@ -6,6 +6,8 @@ Use `x86_avx_vpdpbusd_256` with an i32x8 accumulator, unsigned i8x32
 bytes and signed i8x32 bytes. Each four-byte group contributes one dot
 product. The final `s` in `vpdpbusds` selects signed saturation after
 accumulation. Word forms use two products per destination lane.
+`vpdpbuuds` and `vpdpwuuds` treat the accumulator as unsigned and
+saturate at 0xffffffff.
 
 The VEX names use `x86_avx_<mnemonic>_<bits>` for 128 and 256 bits.
 Enable `avx_vnni` for VPDPBUSD and VPDPWSSD and their saturating

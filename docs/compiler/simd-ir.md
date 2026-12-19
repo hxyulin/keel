@@ -24,7 +24,10 @@ F16C with AVX or AVX-512F with VL. Sixteen lanes require AVX-512F.
 The SSE2 BF16 path converts scalars and four lanes with ties to even.
 AVX2 handles eight lanes. AVX-512 BF16 enables native narrowing through
 sixteen lanes, with VL required below 512 bits. Native x86 BF16 narrowing
-flushes subnormal inputs to signed zero.
+flushes subnormal inputs to signed zero. The interpreter's generic
+`fptrunc` and the SSE2 and AVX2 paths round subnormals to the nearest
+BF16 value. These paths retain the NaN sign and high payload bits and
+set the quiet bit.
 
 Target support is explicit: Apple AArch64 supports D/Q and rejects wider
 values; x86-64 supports Q, AVX-enabled 256-bit values and AVX512F-enabled

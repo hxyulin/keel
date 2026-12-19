@@ -630,7 +630,20 @@ impl FunctionCompiler<'_> {
             let a = self.use_freg(arg, FS1);
             // Duplicate the low scalar's bits without FP arithmetic (NaNs and
             // signed zero included). pshufd also permits d to alias its source.
-            let shuffle = if shape == VectorType::F32x4 { 0 } else { 0x44 };
+            let a = if shape.lane_type().bytes() == Some(2) {
+                self.emit(
+                    Opcode::Pshuflw,
+                    [asm_arg(xmm(d)), asm_arg(xmm(a)), asm_arg(0i64)],
+                );
+                d
+            } else {
+                a
+            };
+            let shuffle = if shape.lane_type() != Type::F64 {
+                0
+            } else {
+                0x44
+            };
             self.emit(
                 Opcode::Pshufd,
                 [asm_arg(xmm(d)), asm_arg(xmm(a)), asm_arg(shuffle)],

@@ -406,7 +406,7 @@ fn ml_intrinsics_lower_and_interpret() {
             "vpdpwsud" | "vpdpwsuds" => u64::from((-131068i32) as u32),
             "vpdpwusd" | "vpdpwusds" => u64::from((-262140i32) as u32),
             "vpdpwuud" => 4_294_574_084,
-            "vpdpwuuds" => i32::MAX as u64,
+            "vpdpwuuds" => u32::MAX as u64,
             _ => panic!("{id}"),
         };
         let width = ty.vector().unwrap().lane_type().bytes().unwrap() as usize;
@@ -419,4 +419,128 @@ fn ml_intrinsics_lower_and_interpret() {
         count += 1;
     }
     assert_eq!(count, 68);
+}
+
+#[test]
+fn reduced_sysv_and_conversions() {
+    for (label, features, lanes) in [
+        ("sse2", Features::NONE, 4),
+        ("avx2", Features::for_level(CpuLevel::V3), 8),
+    ] {
+        let mut ir = String::new();
+        let mut c = String::from(
+            r#"#include <stdint.h>
+#include <string.h>
+#include <assert.h>
+#include <sys/mman.h>
+#include <unistd.h>
+__asm__(".text\n.globl echo_half\necho_half: ret");
+int main(void){
+    long page=sysconf(_SC_PAGESIZE);
+    unsigned char *end=mmap(0,page*2,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0)+page;
+    assert(!mprotect(end,page,PROT_NONE));
+    uint16_t out[8];
+    uint32_t wide[8];
+    uint32_t input[]={0xffc10000,0x00010000,0x3f808000,0x3f818000,0x7f800000,0xff800000,0x80000000,0x3f800000};
+"#,
+        );
+        for ty in ["f16", "bf16"] {
+            let params = [ty; 9].join(",");
+            let bindings = (0..9)
+                .map(|n| format!("v{n}:{ty}"))
+                .collect::<Vec<_>>()
+                .join(",");
+            ir += &format!(
+                "func @stack_{ty}({params},ptr) {{\nentry({bindings},v9:ptr):\n v10 = vsplat.{ty}x8 v8\n store align 1 v10,v9\n return\n}}\n"
+            );
+            // Eight XMM arguments exhaust the SSE bank. The ninth double carries raw low bits.
+            c += &format!(
+                r#"
+    extern void stack_{ty}(double,double,double,double,double,double,double,double,double,void*);
+    {{
+        union {{double d; uint64_t u;}} bits={{.u=0xa5a5a5a5a5a58234ULL}};
+        stack_{ty}(0,0,0,0,0,0,0,0,bits.d,out);
+        for(int i=0;i<8;i++) assert(out[i]==0x8234);
+    }}
+"#
+            );
+            for n in [1, 3] {
+                let layout = vec![ty; n].join(",");
+                ir += &format!(
+                    "decl @echo_{ty}{n}(ptr sret {{{layout}}},ptr byval {{{layout}}})\nfunc @copy_{ty}{n}(ptr,ptr) {{\nentry(v0:ptr,v1:ptr):\n call @echo_{ty}{n}(v0,v1)\n return\n}}\n"
+                );
+                let size = 2 * n;
+                c += &format!(
+                    r#"
+    asm(".globl echo_{ty}{n}\n.set echo_{ty}{n},echo_half");
+    extern void copy_{ty}{n}(void*,void*);
+    {{
+        unsigned char *p=end-{size};
+        memset(out,0,sizeof out);
+        for(int i=0;i<{size};i++) p[i]=i+1;
+        copy_{ty}{n}(out,p);
+        assert(!memcmp(out,p,{size}));
+        assert(out[{n}]==0);
+        memset(p,0,{size});
+        copy_{ty}{n}(p,out);
+        assert(!memcmp(out,p,{size}));
+    }}
+"#
+                );
+            }
+            if ty == "f16" && lanes == 4 {
+                continue;
+            }
+            ir += &format!(
+                "func @convert_{ty}(ptr,ptr,ptr) {{
+entry(v0:ptr,v1:ptr,v2:ptr):
+ v3 = load.f32x{lanes} align 1 v0
+ v4 = fptrunc.{ty}x{lanes} v3
+ store align 1 v4,v1
+ v5 = fpext.f32x{lanes} v4
+ store align 1 v5,v2
+ return
+}}\n"
+            );
+            let expected = if ty == "bf16" {
+                "0xffc1,1,0x3f80,0x3f82,0x7f80,0xff80,0x8000,0x3f80"
+            } else {
+                "0xfe08,0,0x3c04,0x3c0c,0x7c00,0xfc00,0x8000,0x3c00"
+            };
+            let widened = if ty == "bf16" {
+                "(uint32_t)out[i]<<16"
+            } else {
+                "i==1 ? 0 : input[i]"
+            };
+            c += &format!(
+                r#"
+    extern void convert_{ty}(void*,void*,void*);
+    convert_{ty}(input,out,wide);
+    assert(!memcmp(out,(uint16_t[]){{{expected}}},2*{lanes}));
+    for(int i=0;i<{lanes};i++) assert(wide[i]==({widened}));
+"#
+            );
+        }
+        let (b, text) = object(
+            &ir,
+            SelectionTier::Baseline,
+            AllocationTier::Full,
+            false,
+            features,
+        )
+        .unwrap();
+        assert!(
+            text.contains("pinsrw") && text.contains("pshuflw"),
+            "{text}"
+        );
+        if native::active() {
+            let required: &[&str] = if lanes == 4 { &[] } else { &["avx2", "f16c"] };
+            native_program!(format!("reduced-{label}"))
+                .requires(required)
+                .file("driver.c", c + "return 0;}")
+                .file("ml.o", b)
+                .link(["-O0", "-mno-red-zone", "driver.c", "ml.o"])
+                .check();
+        }
+    }
 }

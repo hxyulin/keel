@@ -489,13 +489,14 @@ impl FunctionCompiler<'_> {
             if a != FS0 {
                 self.emit(Opcode::Movaps, [asm_arg(x), asm_arg(xmm(a))]);
             }
-            // Canonicalize NaNs before adding the rounding bias.
+            // Quiet NaNs and clear their discarded bits so rounding preserves sign and payload.
             self.emit(Opcode::Movaps, [asm_arg(y), asm_arg(x)]);
             self.emit(Opcode::Cmpps, [asm_arg(y), asm_arg(y), asm_arg(3i64)]);
             self.emit(Opcode::Movaps, [asm_arg(z), asm_arg(y)]);
+            self.emit(Opcode::Psrld, [asm_arg(y), asm_arg(16i64)]);
             self.emit(Opcode::Andnps, [asm_arg(y), asm_arg(x)]);
-            self.emit(Opcode::Pslld, [asm_arg(z), asm_arg(23i64)]);
-            self.emit(Opcode::Psrld, [asm_arg(z), asm_arg(1i64)]);
+            self.emit(Opcode::Psrld, [asm_arg(z), asm_arg(31i64)]);
+            self.emit(Opcode::Pslld, [asm_arg(z), asm_arg(22i64)]);
             self.emit(Opcode::Orps, [asm_arg(y), asm_arg(z)]);
             // Add 0x7fff + bit 16 for round-to-nearest, ties-to-even.
             self.emit(Opcode::Movaps, [asm_arg(x), asm_arg(y)]);
@@ -521,9 +522,10 @@ impl FunctionCompiler<'_> {
             op::VCMPPS,
             [asm_arg(y), asm_arg(src), asm_arg(src), asm_arg(3i64)],
         );
-        self.emit(op::VPANDN, [asm_arg(x), asm_arg(y), asm_arg(src)]);
-        self.emit(op::VPSLLD, [asm_arg(y), asm_arg(y), asm_arg(23i64)]);
-        self.emit(op::VPSRLD, [asm_arg(y), asm_arg(y), asm_arg(1i64)]);
+        self.emit(op::VPSRLD, [asm_arg(z), asm_arg(y), asm_arg(16i64)]);
+        self.emit(op::VPANDN, [asm_arg(x), asm_arg(z), asm_arg(src)]);
+        self.emit(op::VPSRLD, [asm_arg(y), asm_arg(y), asm_arg(31i64)]);
+        self.emit(op::VPSLLD, [asm_arg(y), asm_arg(y), asm_arg(22i64)]);
         self.emit(op::VPOR, [asm_arg(x), asm_arg(x), asm_arg(y)]);
         self.emit(op::VPSLLD, [asm_arg(y), asm_arg(x), asm_arg(15i64)]);
         self.emit(op::VPSRLD, [asm_arg(y), asm_arg(y), asm_arg(31i64)]);

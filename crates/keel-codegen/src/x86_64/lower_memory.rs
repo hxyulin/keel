@@ -20,6 +20,12 @@ impl FunctionCompiler<'_> {
         }
     }
 
+    /// Read exactly two bytes and clear the unused XMM lanes.
+    pub(super) fn load_half(&mut self, d: u8, a: Memory) {
+        self.emit(Opcode::Xorps, [asm_arg(xmm(d)), asm_arg(xmm(d))]);
+        self.emit(Opcode::Pinsrw, [asm_arg(xmm(d)), asm_arg(a), asm_arg(0i64)]);
+    }
+
     /// Loads, stores, atomic operations and fences.
     pub(super) fn memory_inst(&mut self, inst: Inst, result: Option<Value>) {
         let func = self.func;
@@ -28,8 +34,7 @@ impl FunctionCompiler<'_> {
                 let d = self.def_freg(result);
                 let a = self.load_memory(inst, addr, ty);
                 if matches!(ty, Type::F16 | Type::BF16) {
-                    self.emit(Opcode::Xorps, [asm_arg(xmm(d)), asm_arg(xmm(d))]);
-                    self.emit(Opcode::Pinsrw, [asm_arg(xmm(d)), asm_arg(a), asm_arg(0i64)]);
+                    self.load_half(d, a);
                 } else {
                     self.emit(movs(ty), [asm_arg(simd(d, ty)), asm_arg(a)]);
                 }
