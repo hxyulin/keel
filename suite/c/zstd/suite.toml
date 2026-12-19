@@ -13,6 +13,8 @@ includes = ["."]
 # Zstd's optional external assembly. Old-format decoders are outside this scope.
 defines = ["ZSTD_DISABLE_ASM=1", "ZSTD_LEGACY_SUPPORT=0"]
 binary = "zstd-workload"
+# The runtime-dispatched functions use both TZCNT and BMI2 shifts.
+x86_metrics_features = "bmi1,bmi2"
 
 [test]
 run = ["{bin} test"]
