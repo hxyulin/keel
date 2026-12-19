@@ -16,9 +16,9 @@ macro_rules! vector_shapes {
 
         impl VectorType {
             $(const $lane: [Self; Self::WIDTHS] = [$(Self::$shape),+];)+
-            const SHAPES: [[Self; Self::WIDTHS]; 6] = [$(Self::$lane),+];
-            const MASKS: [[Self; Self::WIDTHS]; 6] = [$(Self::$mask),+];
-            const LANE_TYPES: [Type; 6] = [$(Type::$lane),+];
+            const SHAPES: [[Self; Self::WIDTHS]; 8] = [$(Self::$lane),+];
+            const MASKS: [[Self; Self::WIDTHS]; 8] = [$(Self::$mask),+];
+            const LANE_TYPES: [Type; 8] = [$(Type::$lane),+];
 
             /// Returns the shape for a scalar lane type and total vector size in bytes.
             pub const fn for_lane(lane: Type, bytes: u32) -> Option<Self> {
@@ -76,10 +76,33 @@ vector_shapes! {
         F64x4 => "f64x4",
         F64x8 => "f64x8",
     }
+    F16 => I16 {
+        F16x4 => "f16x4",
+        F16x8 => "f16x8",
+        F16x16 => "f16x16",
+        F16x32 => "f16x32",
+    }
+    BF16 => I16 {
+        BF16x4 => "bf16x4",
+        BF16x8 => "bf16x8",
+        BF16x16 => "bf16x16",
+        BF16x32 => "bf16x32",
+    }
 }
 
 impl VectorType {
     const WIDTHS: usize = 4;
+    pub const REDUCED: [Self; 8] = [
+        Self::F16x4,
+        Self::F16x8,
+        Self::F16x16,
+        Self::F16x32,
+        Self::BF16x4,
+        Self::BF16x8,
+        Self::BF16x16,
+        Self::BF16x32,
+    ];
+    // Baseline shapes supported by generic vector arithmetic.
     pub const ALL_64: [Self; 6] = Self::shapes_at_width(0);
     pub const ALL_128: [Self; 6] = Self::shapes_at_width(1);
     pub const ALL_256: [Self; 6] = Self::shapes_at_width(2);
@@ -88,7 +111,7 @@ impl VectorType {
         let mut shapes = [Self::I8x8; 24];
         let mut i = 0;
         while i < shapes.len() {
-            shapes[i] = Self::SHAPES[i % Self::SHAPES.len()][i / Self::SHAPES.len()];
+            shapes[i] = Self::SHAPES[i % 6][i / 6];
             i += 1;
         }
         shapes

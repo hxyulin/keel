@@ -1453,6 +1453,10 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
                 let zero = self.zero(shape.lane_type());
                 self.b.ins().vsplat(Type::Vector(shape), zero)
             }
+            Type::F16 | Type::BF16 => {
+                let z = self.b.ins().iconst(Type::I16, 0);
+                self.b.ins().convert(ConvertOp::Bitcast, ty, z)
+            }
             Type::F32 => self.b.ins().f32const(0.0),
             Type::F64 => self.b.ins().f64const(0.0),
             Type::F80 => self.b.ins().f80const(0, 0),

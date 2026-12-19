@@ -25,12 +25,14 @@ fn enumerate_every_declared_neon_signature_and_immediate() {
         Type::I64,
         Type::F32,
         Type::F64,
+        Type::F16,
     ]
     .into_iter()
     .chain(
         VectorType::ALL_64
             .into_iter()
             .chain(VectorType::ALL_128)
+            .chain(VectorType::REDUCED)
             .map(Type::Vector),
     )
     .collect();
@@ -156,14 +158,76 @@ fn ml_matches_interpreter() {
     use std::process::Command;
     let mut ir = String::new();
     let mut c = String::from("#include <string.h>\nint main(void){\n");
-    for &op in N::ALL.iter().filter(|op| op.is_ml() || **op == N::Faddv) {
+    let mut check = |name: &str, body: String, data: [[u8; 16]; 3]| {
+        let module = keel_ir::parse(&body).unwrap();
+        keel_ir::verify_module(&module).unwrap();
+        let mut interp = Interpreter::new(&module);
+        let mut params = data
+            .map(|bytes| Val::Ptr(interp.memory_mut().alloc_bytes(&bytes, 16)))
+            .to_vec();
+        let out = interp.memory_mut().alloc_bytes(&[0; 16], 16);
+        params.push(Val::Ptr(out));
+        assert_eq!(interp.call(&name, &params), Outcome::Return(vec![]));
+        let expected = interp.memory().read(out, 16).unwrap();
+        let list = |bytes: &[u8]| {
+            bytes
+                .iter()
+                .map(u8::to_string)
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        c += &format!(
+            "{{extern void {name}(void*,void*,void*,void*); unsigned char a[]={{ {} }}, b[]={{ {} }}, d[]={{ {} }}, out[16]={{0}}, ref[]={{ {} }}; {name}(a,b,d,out); if(memcmp(out,ref,sizeof ref))return __LINE__;}}\n",
+            list(&data[0]),
+            list(&data[1]),
+            list(&data[2]),
+            list(expected)
+        );
+        ir += &body;
+    };
+    for narrow in ["f16", "bf16", "f16x4", "bf16x4"] {
+        let wide = if narrow.ends_with("x4") {
+            "f32x4"
+        } else {
+            "f32"
+        };
+        let name = format!("convert_{narrow}");
+        let mut data = [[0; 16]; 3];
+        for (chunk, x) in
+            data[0]
+                .chunks_mut(4)
+                .zip([0x3f809000u32, 0xc0808000, 0x00000001, 0x80000000])
+        {
+            chunk.copy_from_slice(&x.to_le_bytes());
+        }
+        check(
+            &name,
+            format!(
+                "func @{name}(ptr,ptr,ptr,ptr) {{\nblock0(v0:ptr,v1:ptr,v2:ptr,v3:ptr):\n v4 = load.{wide} align 1 v0\n v5 = fptrunc.{narrow} v4\n v6 = fpext.{wide} v5\n store align 1 v6,v3\n return\n}}\n"
+            ),
+            data,
+        );
+    }
+    for &op in N::ALL
+        .iter()
+        .filter(|op| op.is_ml() || **op == N::Faddv || op.accepts(Type::Vector(VectorType::F16x8)))
+    {
         for ty in [
             Type::F32,
             Type::Vector(VectorType::I32x4),
             Type::Vector(VectorType::F32x4),
-            Type::Vector(VectorType::I16x4),
-            Type::Vector(VectorType::I16x8),
+            Type::Vector(VectorType::BF16x4),
+            Type::Vector(VectorType::BF16x8),
+            Type::F16,
+            Type::Vector(VectorType::F16x4),
+            Type::Vector(VectorType::F16x8),
         ] {
+            if !op.is_ml()
+                && op != N::Faddv
+                && !ty.vector().is_some_and(|v| v.lane_type() == Type::F16)
+            {
+                continue;
+            }
             let Some(inputs) = op.operand_types(ty) else {
                 continue;
             };
@@ -186,7 +250,8 @@ fn ml_matches_interpreter() {
                         *byte = (j * 47 + i * 31 + 95) as u8;
                     }
                     if input == Type::Vector(VectorType::F32x4)
-                        || input == Type::Vector(VectorType::I16x8)
+                        || input == Type::Vector(VectorType::BF16x8)
+                        || input.vector().is_some_and(|s| s.lane_type() == Type::F16)
                     {
                         let width = if input == Type::Vector(VectorType::F32x4) {
                             4
@@ -203,34 +268,7 @@ fn ml_matches_interpreter() {
                     " v9 = {op}.{ty}({})\n store align 1 v9,v3\n return\n}}\n",
                     args.join(",")
                 );
-                let module = keel_ir::parse(&body).unwrap();
-                keel_ir::verify_module(&module).unwrap();
-                let mut interp = Interpreter::new(&module);
-                let mut params = data
-                    .map(|bytes| Val::Ptr(interp.memory_mut().alloc_bytes(&bytes, 16)))
-                    .to_vec();
-                let out = interp.memory_mut().alloc(16, 16);
-                params.push(Val::Ptr(out));
-                assert_eq!(interp.call(&name, &params), Outcome::Return(vec![]));
-                let expected = interp
-                    .memory()
-                    .read(out, ty.bytes().unwrap().into())
-                    .unwrap();
-                let list = |bytes: &[u8]| {
-                    bytes
-                        .iter()
-                        .map(u8::to_string)
-                        .collect::<Vec<_>>()
-                        .join(",")
-                };
-                c += &format!(
-                    "{{extern void {name}(void*,void*,void*,void*); unsigned char a[]={{ {} }}, b[]={{ {} }}, d[]={{ {} }}, out[16], ref[]={{ {} }}; {name}(a,b,d,out); if(memcmp(out,ref,sizeof ref))return __LINE__;}}\n",
-                    list(&data[0]),
-                    list(&data[1]),
-                    list(&data[2]),
-                    list(expected)
-                );
-                ir += &body;
+                check(&name, body, data);
             }
         }
     }

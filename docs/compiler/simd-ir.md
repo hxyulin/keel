@@ -1,6 +1,6 @@
 # SIMD values in Keel IR
 
-The IR has six lane families at each fixed width: integer lanes of 8, 16, 32,
+Generic vector arithmetic has six lane families at each fixed width: integer lanes of 8, 16, 32,
 and 64 bits, and floating lanes of 32 and 64 bits. The 64-bit D shapes are
 `i8x8/i16x4/i32x2/i64x1/f32x2/f64x1`; the 128-bit Q shapes are
 `i8x16/i16x8/i32x4/i64x2/f32x4/f64x2`; the 256-bit shapes double Q's lane counts. The 512-bit shapes double them again.
@@ -9,6 +9,19 @@ Lane zero occupies the lowest-addressed bytes. `Type::Vector(VectorType::...)`
 represents these values; scalar `is_int()`/`is_float()` remain scalar predicates.
 Use `VectorType::ALL_64`, `ALL_128`, `ALL_256`, or `ALL_512` for a particular width;
 `ALL` includes all widths. Signedness belongs to operations.
+
+Reduced-precision scalars `f16` and `bf16` occupy two bytes each.
+`VectorType::REDUCED` lists their 4, 8, 16 and 32 lane shapes separately
+from the generic arithmetic lists. Use `fptrunc` from f32 and `fpext` to
+f32 with matching lane counts. For example, `fptrunc.f16x4` takes f32x4.
+Use f32 for generic arithmetic. AArch64 also accepts `neon_fadd`,
+`neon_fsub`, `neon_fmul`, `neon_fmla`, `neon_fmls`, `neon_fmin` and
+`neon_fmax` on f16x4 and f16x8. `neon_faddv.f16` sums f16x8 in a
+pairwise tree. BF16 dot and matrix inputs use bf16x8.
+
+AArch64 converts scalars and four lanes. On x86, f16 conversions require
+F16C with AVX or AVX-512F with VL. Sixteen lanes require AVX-512F.
+The SSE2 BF16 path converts scalars and four lanes with ties to even.
 
 Target support is explicit: Apple AArch64 supports D/Q and rejects wider
 values; x86-64 supports Q, AVX-enabled 256-bit values and AVX512F-enabled

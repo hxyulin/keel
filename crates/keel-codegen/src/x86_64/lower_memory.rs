@@ -27,7 +27,11 @@ impl FunctionCompiler<'_> {
             InstData::Load { ty, addr, .. } if ty.is_float() || ty.is_vector() => {
                 let d = self.def_freg(result);
                 let a = self.load_memory(inst, addr, ty);
-                self.emit(movs(ty), [asm_arg(simd(d, ty)), asm_arg(a)]);
+                if matches!(ty, Type::F16 | Type::BF16) {
+                    self.emit(Opcode::Pinsrw, [asm_arg(xmm(d)), asm_arg(a), asm_arg(0i64)]);
+                } else {
+                    self.emit(movs(ty), [asm_arg(simd(d, ty)), asm_arg(a)]);
+                }
                 self.def_done(result, d);
             }
             // A narrow load zero-extends to 32 bits, which avoids writing
@@ -47,7 +51,13 @@ impl FunctionCompiler<'_> {
                 let ty = self.ty(value);
                 let v = self.use_freg(value, FS0);
                 let a = self.mem(addr, self.scratch1(), ty);
-                self.emit(movs(ty), [asm_arg(a), asm_arg(simd(v, ty))]);
+                if matches!(ty, Type::F16 | Type::BF16) {
+                    let tmp = self.scratch0();
+                    self.emit(Opcode::Movd, [asm_arg(r32(tmp)), asm_arg(xmm(v))]);
+                    self.emit(Opcode::Mov, [asm_arg(a), asm_arg(r16(tmp))]);
+                } else {
+                    self.emit(movs(ty), [asm_arg(a), asm_arg(simd(v, ty))]);
+                }
             }
             InstData::Store { value, addr, .. } => {
                 let ty = self.ty(value);

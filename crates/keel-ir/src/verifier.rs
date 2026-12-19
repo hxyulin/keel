@@ -1169,6 +1169,43 @@ impl Verifier<'_> {
         let ty = |v: Value| func.value_type(func.resolve(v));
         let mut expected = 0;
         let results = func.inst_results(inst);
+        // Reduced precision currently supports storage, explicit conversions and
+        // architectural operations. Generic floating operations assume f32/f64.
+        let data = func.inst_data(inst);
+        if matches!(
+            data,
+            InstData::Binary { .. }
+                | InstData::Unary { .. }
+                | InstData::Fma { .. }
+                | InstData::Fcmp { .. }
+                | InstData::VectorBinary { .. }
+                | InstData::VectorUnary { .. }
+                | InstData::VectorFcmp { .. }
+                | InstData::VectorReduce { .. }
+                | InstData::Convert {
+                    op: ConvertOp::Sitofp
+                        | ConvertOp::Uitofp
+                        | ConvertOp::Fptosi
+                        | ConvertOp::Fptoui,
+                    ..
+                }
+        ) {
+            let reduced = |v: Value| {
+                matches!(
+                    ty(v).vector().map_or(ty(v), |s| s.lane_type()),
+                    Type::F16 | Type::BF16
+                )
+            };
+            let mut found = results.iter().copied().any(reduced);
+            data.for_each_operand(|v| found |= reduced(v));
+            if found {
+                self.inst_error(
+                    inst,
+                    "use fpext to f32 or a supported reduced-precision intrinsic".into(),
+                );
+                return;
+            }
+        }
         func.for_each_result_type(func.inst_data(inst), |expected_ty| {
             if let Some(&value) = results.get(expected)
                 && func.value_type(value) != expected_ty
@@ -2057,6 +2094,20 @@ fn literal_integer(func: &Function, value: Value, expected: Type) -> Option<i64>
 /// Checks a conversion other than `ptrtoint`/`inttoptr`; the error is the
 /// rule it breaks.
 fn check_convert(op: ConvertOp, from: Type, to: Type) -> Result<(), &'static str> {
+    if matches!(op, ConvertOp::Fpext | ConvertOp::Fptrunc) {
+        let (lo, hi) = if op == ConvertOp::Fpext {
+            (from, to)
+        } else {
+            (to, from)
+        };
+        let lane = |t: Type| t.vector().map_or(t, |s| s.lane_type());
+        if matches!(lane(lo), Type::F16 | Type::BF16) {
+            return (lane(hi) == Type::F32
+                && lo.vector().map(|s| s.lanes()) == hi.vector().map(|s| s.lanes()))
+            .then_some(())
+            .ok_or("needs matching f16/bf16 and f32 lane counts");
+        }
+    }
     // Integers that float conversions take: no i128, which no target
     // converts in one instruction.
     let small_int = |t: Type| t.is_int() && t != Type::I128;

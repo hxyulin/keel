@@ -477,3 +477,39 @@ impl FunctionCompiler<'_> {
         self.def_done(result, d);
     }
 }
+
+impl FunctionCompiler<'_> {
+    // SSE2 handles one or four lanes. Widen by interleaving zero low words.
+    pub(super) fn bfloat_convert(&mut self, a: u8, d: u8, widen: bool) {
+        let (x, y, z) = (xmm(FS0), xmm(FS1), xmm(FS2));
+        if widen {
+            self.emit(Opcode::Xorps, [asm_arg(y), asm_arg(y)]);
+            self.emit(Opcode::Punpcklwd, [asm_arg(y), asm_arg(xmm(a))]);
+        } else {
+            if a != FS0 {
+                self.emit(Opcode::Movaps, [asm_arg(x), asm_arg(xmm(a))]);
+            }
+            // Canonicalize NaNs before adding the rounding bias.
+            self.emit(Opcode::Movaps, [asm_arg(y), asm_arg(x)]);
+            self.emit(Opcode::Cmpps, [asm_arg(y), asm_arg(y), asm_arg(3i64)]);
+            self.emit(Opcode::Movaps, [asm_arg(z), asm_arg(y)]);
+            self.emit(Opcode::Andnps, [asm_arg(y), asm_arg(x)]);
+            self.emit(Opcode::Pslld, [asm_arg(z), asm_arg(23i64)]);
+            self.emit(Opcode::Psrld, [asm_arg(z), asm_arg(1i64)]);
+            self.emit(Opcode::Orps, [asm_arg(y), asm_arg(z)]);
+            // Add 0x7fff + bit 16 for round-to-nearest, ties-to-even.
+            self.emit(Opcode::Movaps, [asm_arg(x), asm_arg(y)]);
+            self.emit(Opcode::Pslld, [asm_arg(x), asm_arg(15i64)]);
+            self.emit(Opcode::Psrld, [asm_arg(x), asm_arg(31i64)]);
+            self.emit(Opcode::Pcmpeqd, [asm_arg(z), asm_arg(z)]);
+            self.emit(Opcode::Psrld, [asm_arg(z), asm_arg(17i64)]);
+            self.emit(Opcode::Paddd, [asm_arg(y), asm_arg(z)]);
+            self.emit(Opcode::Paddd, [asm_arg(y), asm_arg(x)]);
+            self.emit(Opcode::Psrad, [asm_arg(y), asm_arg(16i64)]);
+            self.emit(Opcode::Packssdw, [asm_arg(y), asm_arg(y)]);
+        }
+        if d != FS1 {
+            self.emit(Opcode::Movaps, [asm_arg(xmm(d)), asm_arg(y)]);
+        }
+    }
+}

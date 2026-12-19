@@ -141,7 +141,7 @@ keel_status keel_link_elf(const keel_link_input *inputs, size_t input_count,
     keel_buffer **warnings, keel_buffer **error);
 
 typedef uint32_t keel_type;
-enum { KEEL_I8 = 1, KEEL_I16 = 2, KEEL_I32 = 3, KEEL_I64 = 4, KEEL_PTR = 5, KEEL_I128 = 6, KEEL_F32 = 7, KEEL_F64 = 8, KEEL_F80 = 9 };
+enum { KEEL_I8 = 1, KEEL_I16 = 2, KEEL_I32 = 3, KEEL_I64 = 4, KEEL_PTR = 5, KEEL_I128 = 6, KEEL_F32 = 7, KEEL_F64 = 8, KEEL_F80 = 9, KEEL_F16 = 10, KEEL_BF16 = 11 };
 typedef uint32_t keel_binary_op;
 enum {
     KEEL_IADD = 1, KEEL_ISUB = 2, KEEL_IMUL = 3,

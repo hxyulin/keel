@@ -2701,6 +2701,8 @@ fn parse_type(s: &str) -> Option<Type> {
         "i32" => Type::I32,
         "i64" => Type::I64,
         "i128" => Type::I128,
+        "f16" => Type::F16,
+        "bf16" => Type::BF16,
         "f32" => Type::F32,
         "f64" => Type::F64,
         "f80" => Type::F80,

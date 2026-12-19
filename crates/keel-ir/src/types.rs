@@ -13,6 +13,8 @@ pub enum Type {
     I32,
     I64,
     I128,
+    F16,
+    BF16,
     F32,
     F64,
     /// x87 extended: 64-bit significand and 15-bit exponent plus sign.
@@ -49,7 +51,10 @@ impl Type {
 
     #[inline]
     pub fn is_float(self) -> bool {
-        matches!(self, Type::F32 | Type::F64 | Type::F80)
+        matches!(
+            self,
+            Type::F16 | Type::BF16 | Type::F32 | Type::F64 | Type::F80
+        )
     }
 
     #[inline]
@@ -70,7 +75,7 @@ impl Type {
     pub fn bytes(self) -> Option<u32> {
         match self {
             Type::I8 => Some(1),
-            Type::I16 => Some(2),
+            Type::F16 | Type::BF16 | Type::I16 => Some(2),
             Type::I32 | Type::F32 => Some(4),
             Type::I64 | Type::F64 => Some(8),
             Type::F80 => Some(10),
@@ -92,6 +97,8 @@ impl fmt::Display for Type {
             Type::I32 => "i32",
             Type::I64 => "i64",
             Type::I128 => "i128",
+            Type::F16 => "f16",
+            Type::BF16 => "bf16",
             Type::F32 => "f32",
             Type::F64 => "f64",
             Type::F80 => "f80",

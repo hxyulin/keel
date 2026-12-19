@@ -216,6 +216,8 @@ fn ty(raw: u32) -> Result<Type> {
         7 => Ok(Type::F32),
         8 => Ok(Type::F64),
         9 => Ok(Type::F80),
+        10 => Ok(Type::F16),
+        11 => Ok(Type::BF16),
         raw if raw & 0xffff_0000 == 0x1_0000 => {
             let lane = ty(raw & 0xff)?;
             let lanes = (raw >> 8) & 0xff;

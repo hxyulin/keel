@@ -83,7 +83,21 @@ impl FunctionCompiler<'_> {
                 shape.lane_type().bytes().unwrap().trailing_zeros(),
             )
         };
-        let opcode = vector_opcode(op);
+        let half = shape.lane_type() == Type::F16;
+        let opcode = if half {
+            match op {
+                N::Fadd => Opcode::FADD_asimdsamefp16_only,
+                N::Fsub => Opcode::FSUB_asimdsamefp16_only,
+                N::Fmul => Opcode::FMUL_asimdsamefp16_only,
+                N::Fmla => Opcode::FMLA_asimdsamefp16_only,
+                N::Fmls => Opcode::FMLS_asimdsamefp16_only,
+                N::Fmax => Opcode::FMAX_asimdsamefp16_only,
+                N::Fmin => Opcode::FMIN_asimdsamefp16_only,
+                _ => unreachable!(),
+            }
+        } else {
+            vector_opcode(op)
+        };
         let name = mnemonic(op);
         // Explicit accumulator forms always compute in reserved FS0. Capture
         // every input first; none of these instructions may overwrite a live
@@ -113,7 +127,11 @@ impl FunctionCompiler<'_> {
         } else {
             (a, b)
         };
-        if let Some(right) = right {
+        if half {
+            let right = right.unwrap();
+            self.native(opcode,[(FieldId::Q,u32::from(shape.bytes()==16)),(FieldId::Rd,work.into()),(FieldId::Rn,left.into()),(FieldId::Rm,right.into())],
+                |out|write!(out,"{name}\tv{work}.{arrangement}, v{left}.{arrangement}, v{right}.{arrangement}"));
+        } else if let Some(right) = right {
             self.native(
                 opcode,
                 [
@@ -173,11 +191,11 @@ pub(super) fn shift_immediate(
 fn full_arrangement(ty: Type) -> &'static str {
     match ty.vector().unwrap() {
         keel_ir::VectorType::I8x8 => "8b",
-        keel_ir::VectorType::I16x4 => "4h",
+        keel_ir::VectorType::F16x4 | keel_ir::VectorType::I16x4 => "4h",
         keel_ir::VectorType::I32x2 | keel_ir::VectorType::F32x2 => "2s",
         keel_ir::VectorType::I64x1 | keel_ir::VectorType::F64x1 => "1d",
         keel_ir::VectorType::I8x16 => "16b",
-        keel_ir::VectorType::I16x8 => "8h",
+        keel_ir::VectorType::F16x8 | keel_ir::VectorType::I16x8 => "8h",
         keel_ir::VectorType::I32x4 | keel_ir::VectorType::F32x4 => "4s",
         keel_ir::VectorType::I64x2 | keel_ir::VectorType::F64x2 => "2d",
         _ => unreachable!("SIMD width validated before AArch64 lowering"),
@@ -334,7 +352,7 @@ impl FunctionCompiler<'_> {
 }
 
 impl FunctionCompiler<'_> {
-    fn neon_convert(&mut self, op: N, ty: Type, args: &[Value], result: Option<Value>) {
+    pub(super) fn neon_convert(&mut self, op: N, ty: Type, args: &[Value], result: Option<Value>) {
         if args.len() == 2 {
             self.neon_immediate(op, ty, args, result);
             return;
@@ -388,7 +406,7 @@ impl FunctionCompiler<'_> {
         }
         self.def_done(result, d);
     }
-    fn neon_ml(&mut self, op: N, args: &[Value], result: Option<Value>) {
+    pub(super) fn neon_ml(&mut self, op: N, args: &[Value], result: Option<Value>) {
         use FieldId::{H, L, M, Q, Rd, Rm, Rn, size};
         let a = self.use_freg(args[0], FS0);
         let d = self.def_freg(result);
@@ -469,7 +487,23 @@ impl FunctionCompiler<'_> {
     fn neon_reduce(&mut self, op: N, ty: Type, args: &[Value], result: Option<Value>) {
         let source = self.use_freg(args[0], FS0);
         let source_arr = full_arrangement(self.ty(args[0]));
-        if op == N::Faddv {
+        if ty == Type::F16 {
+            use FieldId::{Q, Rd, Rm, Rn};
+            let d = self.def_freg(result);
+            for n in [source, FS0] {
+                self.native(
+                    Opcode::FADDP_asimdsamefp16_only,
+                    [(Q, 1), (Rd, FS0.into()), (Rn, n.into()), (Rm, n.into())],
+                    |out| write!(out, "faddp\tv{FS0}.8h, v{n}.8h, v{n}.8h"),
+                );
+            }
+            self.native(
+                Opcode::FADDP_asisdpair_only_H,
+                [(Rd, d.into()), (Rn, FS0.into())],
+                |out| write!(out, "faddp\th{d}, v{FS0}.2h"),
+            );
+            self.def_done(result, d);
+        } else if op == N::Faddv {
             use FieldId::{Q, Rd, Rm, Rn, sz};
             let d = self.def_freg(result);
             self.native(

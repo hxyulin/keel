@@ -3300,6 +3300,8 @@ impl Name {
                     Type::F64 => 6,
                     Type::Ptr => 7,
                     Type::F80 => 63,
+                    Type::F16 => 62,
+                    Type::BF16 => 61,
                     Type::Vector(v) => 8 + v as usize,
                 },
             ),

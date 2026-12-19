@@ -473,6 +473,39 @@ pub(crate) fn compile_output<'module>(
             &original.attrs,
             pipeline.selector.x86_features(),
         )?;
+        for (_, inst) in original.layout_insts() {
+            if let InstData::Convert {
+                op: ConvertOp::Fpext | ConvertOp::Fptrunc,
+                ty,
+                arg,
+            } = original.inst_data(inst)
+            {
+                let from = original.value_type(*arg);
+                let narrow = if from.bytes() < ty.bytes() { from } else { *ty };
+                let lane = narrow.vector().map_or(narrow, |s| s.lane_type());
+                let wide = from.bytes().max(ty.bytes());
+                let error = match lane {
+                    Type::F16
+                        if !(features.avx512f && (wide == Some(64) || features.avx512vl)
+                            || features.avx && features.f16c && wide != Some(64)) =>
+                    {
+                        Some(
+                            "f16 conversion requires AVX and F16C or AVX512F with VL for narrow forms",
+                        )
+                    }
+                    Type::BF16 if wide > Some(16) => {
+                        Some("BF16 conversion supports at most four lanes")
+                    }
+                    _ => None,
+                };
+                if let Some(message) = error {
+                    return Err(CodegenError {
+                        func: original.name.clone(),
+                        message: message.into(),
+                    });
+                }
+            }
+        }
         if emission.backend_mode == crate::BackendMode::CompileSpeed
             && !debug
             && let Some(static_bytes) = direct::emit(original, &function_symbols, out, emission)
@@ -4772,6 +4805,36 @@ impl<'a> FunctionCompiler<'a> {
             ConvertOp::Fpext | ConvertOp::Fptrunc => {
                 let d = self.def_freg(result);
                 let a = self.use_freg(arg, FS0);
+                let narrow = if op == ConvertOp::Fpext { from } else { to };
+                let lane = narrow.vector().map_or(narrow, |s| s.lane_type());
+                if lane == Type::F16 {
+                    let evex = !self.features.f16c || from.bytes().max(to.bytes()) == Some(64);
+                    if op == ConvertOp::Fpext {
+                        let code = if evex {
+                            Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vcvtph2ps))
+                        } else {
+                            op::VCVTPH2PS
+                        };
+                        self.emit(code, [asm_arg(simd(d, to)), asm_arg(simd(a, from))]);
+                    } else {
+                        let code = if evex {
+                            Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vcvtps2ph))
+                        } else {
+                            op::VCVTPS2PH
+                        };
+                        self.emit(
+                            code,
+                            [asm_arg(simd(d, to)), asm_arg(simd(a, from)), asm_arg(0i64)],
+                        );
+                    }
+                    self.def_done(result, d);
+                    return;
+                }
+                if lane == Type::BF16 {
+                    self.bfloat_convert(a, d, op == ConvertOp::Fpext);
+                    self.def_done(result, d);
+                    return;
+                }
                 let mnemonic = if op == ConvertOp::Fpext {
                     Opcode::Cvtss2sd
                 } else {
@@ -4859,7 +4922,7 @@ impl<'a> FunctionCompiler<'a> {
             }
             // The same bits in the other register class.
             ConvertOp::Bitcast => {
-                let mov = if from == Type::F32 || to == Type::F32 {
+                let mov = if from.bytes() <= Some(4) {
                     Opcode::Movd
                 } else {
                     Opcode::Movq
@@ -4867,12 +4930,12 @@ impl<'a> FunctionCompiler<'a> {
                 if to.is_float() {
                     let d = self.def_freg(result);
                     let a = self.use_reg(arg, S0);
-                    self.emit(mov, [asm_arg(xmm(d)), asm_arg(reg(a, from))]);
+                    self.emit(mov, [asm_arg(xmm(d)), asm_arg(reg(a, wide_ty(from)))]);
                     self.def_done(result, d);
                 } else {
                     let d = self.def_reg(result);
                     let a = self.use_freg(arg, FS0);
-                    self.emit(mov, [asm_arg(reg(d, to)), asm_arg(xmm(a))]);
+                    self.emit(mov, [asm_arg(reg(d, wide_ty(to))), asm_arg(xmm(a))]);
                     self.def_done(result, d);
                 }
             }
@@ -6560,7 +6623,7 @@ fn ptr(ty: Type) -> u16 {
     match ty {
         Type::Vector(v) => (v.bytes() * 8) as u16,
         Type::I8 => 8,
-        Type::I16 => 16,
+        Type::I16 | Type::F16 | Type::BF16 => 16,
         Type::F80 => 80,
         Type::I32 | Type::F32 => 32,
         _ => 64,

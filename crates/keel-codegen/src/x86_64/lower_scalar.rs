@@ -181,7 +181,7 @@ impl FunctionCompiler<'_> {
                 );
                 self.def_done(result, d);
             },
-            InstData::Convert { op, ty, arg } if ty.is_vector() && self.ty(arg).is_vector() => {
+            InstData::Convert { op, ty, arg } if ty.is_vector() && self.ty(arg).is_vector() && !matches!(op,ConvertOp::Fpext|ConvertOp::Fptrunc) => {
                 self.vector_convert(op, ty, arg, result);
             },
             InstData::Convert {

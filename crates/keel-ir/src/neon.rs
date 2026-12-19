@@ -389,11 +389,26 @@ impl NeonIntrinsic {
     /// the previous register value, then write the low architecturally defined
     /// bits of the i64 operand. Reserved bits follow the ARM register rules.
     pub fn accepts(self, ty: Type) -> bool {
+        if ty == Type::F16 {
+            return self == Self::Faddv;
+        }
+        if matches!(ty, Type::Vector(VectorType::F16x4 | VectorType::F16x8)) {
+            return matches!(
+                self,
+                Self::Fadd
+                    | Self::Fsub
+                    | Self::Fmul
+                    | Self::Fmla
+                    | Self::Fmls
+                    | Self::Fmax
+                    | Self::Fmin
+            );
+        }
         if self.is_ml() {
             return ty
                 == Type::Vector(match self {
-                    Self::Bfcvtn => VectorType::I16x4,
-                    Self::Bfcvtn2 => VectorType::I16x8,
+                    Self::Bfcvtn => VectorType::BF16x4,
+                    Self::Bfcvtn2 => VectorType::BF16x8,
                     Self::Bfdot | Self::Bfmmla => VectorType::F32x4,
                     _ => VectorType::I32x4,
                 });
@@ -436,11 +451,14 @@ impl NeonIntrinsic {
             let v = Type::Vector;
             return Some(match self {
                 Self::Bfcvtn => vec![v(F32x4)],
-                Self::Bfcvtn2 => vec![v(I16x4), v(F32x4)],
-                Self::Bfdot | Self::Bfmmla => vec![result, v(I16x8), v(I16x8)],
+                Self::Bfcvtn2 => vec![v(BF16x4), v(F32x4)],
+                Self::Bfdot | Self::Bfmmla => vec![result, v(BF16x8), v(BF16x8)],
                 Self::SdotLane | Self::UdotLane => vec![result, v(I8x16), v(I8x16), Type::I32],
                 _ => vec![result, v(I8x16), v(I8x16)],
             });
+        }
+        if result == Type::F16 {
+            return Some(vec![Type::Vector(VectorType::F16x8)]);
         }
         if self.is_integer_misc() {
             let v = result.vector().unwrap();

@@ -44,7 +44,8 @@
 //!   `stack_alloc`, `stack_save`, `stack_restore`, `lifetime_start` and
 //!   `lifetime_end`. Between `lifetime_end` and `lifetime_start` a stack
 //!   slot is not live, and accesses to it trap.
-//! - Not modelled, reported as [`Outcome::Unsupported`]: `f80`, NEON and
+//! - The interpreter models NEON ML results at default rounding, without FPSR.
+//! - Not modelled, reported as [`Outcome::Unsupported`]: `f80`, remaining NEON and
 //!   other target intrinsics, inline assembly, x86 FLAGS regions, variadic
 //!   arguments, landing pads and `eh_typeid`.
 //! - Each call has a step limit (instructions executed) and a call-depth limit.

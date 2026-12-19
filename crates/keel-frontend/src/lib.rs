@@ -620,6 +620,10 @@ impl<'f> FunctionBuilder<'f> {
                     .ins(at)
                     .convert(ConvertOp::IntToPtr, Type::Ptr, zero)
             }
+            Type::F16 | Type::BF16 => {
+                let zero = self.func.ins(at).iconst(Type::I16, 0);
+                self.func.ins(at).convert(ConvertOp::Bitcast, ty, zero)
+            }
             Type::F32 => self.func.ins(at).f32const(0.0),
             Type::F64 => self.func.ins(at).f64const(0.0),
             Type::F80 => self.func.ins(at).f80const(0, 0),

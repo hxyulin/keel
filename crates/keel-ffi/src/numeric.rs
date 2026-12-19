@@ -13,6 +13,8 @@ pub(super) fn type_id(kind: Type) -> u32 {
         Type::F32 => 7,
         Type::F64 => 8,
         Type::F80 => 9,
+        Type::F16 => 10,
+        Type::BF16 => 11,
         Type::Vector(v) => 0x1_0000 | (u32::from(v.lanes()) << 8) | type_id(v.lane_type()),
     }
 }

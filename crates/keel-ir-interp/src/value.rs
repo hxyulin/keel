@@ -16,6 +16,8 @@ pub enum Val {
     I128(u128),
     /// Raw `f32` bits.
     F32(u32),
+    F16(u16),
+    BF16(u16),
     /// Raw `f64` bits.
     F64(u64),
     Ptr(u64),
@@ -58,6 +60,8 @@ impl Val {
             Self::I32(_) => Type::I32,
             Self::I64(_) => Type::I64,
             Self::I128(_) => Type::I128,
+            Self::F16(_) => Type::F16,
+            Self::BF16(_) => Type::BF16,
             Self::F32(_) => Type::F32,
             Self::F64(_) => Type::F64,
             Self::Ptr(_) => Type::Ptr,
@@ -68,6 +72,8 @@ impl Val {
     /// The value as an `f32` or `f64`, widened to `f64`.
     pub fn as_f64(&self) -> Option<f64> {
         match *self {
+            Self::F16(x) => Some(half::f16::from_bits(x).to_f64()),
+            Self::BF16(x) => Some(half::bf16::from_bits(x).to_f64()),
             Self::F32(bits) => Some(f64::from(f32::from_bits(bits))),
             Self::F64(bits) => Some(f64::from_bits(bits)),
             _ => None,
@@ -115,6 +121,8 @@ impl Val {
 
     pub(crate) fn from_float(ty: Type, bits: u64) -> Self {
         match ty {
+            Type::F16 => Self::F16(bits as u16),
+            Type::BF16 => Self::BF16(bits as u16),
             Type::F32 => Self::F32(bits as u32),
             Type::F64 => Self::F64(bits),
             _ => unreachable!("from_float on {ty}"),
@@ -123,6 +131,8 @@ impl Val {
 
     pub(crate) fn float_parts(&self) -> Option<(Type, u64)> {
         match *self {
+            Self::F16(x) => Some((Type::F16, x.into())),
+            Self::BF16(x) => Some((Type::BF16, x.into())),
             Self::F32(bits) => Some((Type::F32, bits.into())),
             Self::F64(bits) => Some((Type::F64, bits)),
             _ => None,
@@ -133,6 +143,7 @@ impl Val {
     pub(crate) fn to_bytes(&self) -> Vec<u8> {
         match self {
             Self::Vector(_, bytes) => bytes.clone(),
+            Self::F16(x) | Self::BF16(x) => x.to_le_bytes().to_vec(),
             Self::F32(bits) => bits.to_le_bytes().to_vec(),
             Self::F64(bits) => bits.to_le_bytes().to_vec(),
             other => {
@@ -152,7 +163,7 @@ impl Val {
         buf[..bytes.len()].copy_from_slice(bytes);
         let bits = u128::from_le_bytes(buf);
         match ty {
-            Type::F32 | Type::F64 => Self::from_float(ty, bits as u64),
+            Type::F16 | Type::BF16 | Type::F32 | Type::F64 => Self::from_float(ty, bits as u64),
             Type::Ptr => Self::Ptr(bits as u64),
             _ => Self::from_int(ty, bits),
         }

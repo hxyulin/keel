@@ -861,6 +861,23 @@ fn convert(op: ConvertOp, to: Type, arg: &Val) -> Result<Val, Stop> {
             _ => return invalid(format!("inttoptr of {from}")),
         },
         ConvertOp::Fpext | ConvertOp::Fptrunc => match (arg, to) {
+            (Val::Vector(src, _), Type::Vector(dst)) => {
+                let result = vector(arg)?
+                    .1
+                    .into_iter()
+                    .map(|x| {
+                        let v = convert(op, dst.lane_type(), &Val::from_float(src.lane_type(), x))?;
+                        Ok(float(&v)?.1)
+                    })
+                    .collect::<Result<Vec<_>, Stop>>()?;
+                from_lanes(dst, &result)
+            }
+            (Val::F16(x), Type::F32) => Val::f32(half::f16::from_bits(*x).to_f32()),
+            (Val::BF16(x), Type::F32) => Val::F32(u32::from(*x) << 16),
+            (Val::F32(x), Type::F16) => Val::F16(half::f16::from_f32(f32::from_bits(*x)).to_bits()),
+            (Val::F32(x), Type::BF16) => {
+                Val::BF16(half::bf16::from_f32(f32::from_bits(*x)).to_bits())
+            }
             (Val::F32(bits), Type::F64) => {
                 let x = f32::from_bits(*bits);
                 if x.is_nan() {
@@ -1011,6 +1028,49 @@ fn vector_convert(op: ConvertOp, to: Type, arg: &Val) -> Result<Val, Stop> {
 // Default FPCR. BF16 dot instructions group two products before each accumulation.
 fn neon(op: keel_ir::NeonIntrinsic, ty: Type, args: &[Val]) -> Result<Val, Stop> {
     use keel_ir::NeonIntrinsic as N;
+    if ty == Type::F16 || ty.vector().is_some_and(|s| s.lane_type() == Type::F16) {
+        use half::f16;
+        let lanes = args
+            .iter()
+            .map(|a| {
+                vector(a).map(|(_, v)| {
+                    v.into_iter()
+                        .map(|x| f16::from_bits(x as u16).to_f64())
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        if op == N::Faddv {
+            let mut v = lanes[0].clone();
+            while v.len() > 1 {
+                v = v
+                    .chunks_exact(2)
+                    .map(|p| f16::from_f64(p[0] + p[1]).to_f64())
+                    .collect();
+            }
+            return Ok(Val::F16(f16::from_f64(v[0]).to_bits()));
+        }
+        let values = lanes[0]
+            .iter()
+            .enumerate()
+            .map(|(i, &a)| {
+                let b = lanes[1][i];
+                let x = match op {
+                    N::Fadd => a + b,
+                    N::Fsub => a - b,
+                    N::Fmul => a * b,
+                    N::Fmla => b.mul_add(lanes[2][i], a),
+                    N::Fmls => (-b).mul_add(lanes[2][i], a),
+                    N::Fmin | N::Fmax if a.is_nan() || b.is_nan() => a + b,
+                    N::Fmin => a.min(b),
+                    N::Fmax => a.max(b),
+                    _ => unreachable!(),
+                };
+                u64::from(f16::from_f64(x).to_bits())
+            })
+            .collect::<Vec<_>>();
+        return Ok(from_lanes(ty.vector().unwrap(), &values));
+    }
     if !op.is_ml() && op != N::Faddv {
         return unsupported(format!("NEON intrinsic {}", op.name()));
     }

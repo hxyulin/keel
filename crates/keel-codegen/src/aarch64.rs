@@ -3596,6 +3596,41 @@ impl<'a> FunctionCompiler<'a> {
         result: Option<Value>,
     ) {
         let from = self.ty(arg);
+        if matches!(op, ConvertOp::Fpext | ConvertOp::Fptrunc)
+            && (from.is_vector() || from.bytes() == Some(2) || to.bytes() == Some(2))
+        {
+            use FieldId::{Q, Rd, Rn, size};
+            use keel_ir::{NeonIntrinsic as N, VectorType as V};
+            match (from, to) {
+                (Type::Vector(V::F16x4), _) => self.neon_convert(N::Fcvthl, to, &[arg], result),
+                (_, Type::Vector(V::F16x4)) => self.neon_convert(N::Fcvthn, to, &[arg], result),
+                (_, Type::Vector(V::BF16x4)) => self.neon_ml(N::Bfcvtn, &[arg], result),
+                (Type::BF16 | Type::Vector(V::BF16x4), _) => {
+                    let n = self.use_freg(arg, FS0);
+                    let d = self.def_freg(result);
+                    self.native(
+                        Opcode::SHLL_asimdmisc_S,
+                        [(Q, 0), (size, 1), (Rd, d.into()), (Rn, n.into())],
+                        |out| write!(out, "shll\tv{d}.4s, v{n}.4h, #16"),
+                    );
+                    self.def_done(result, d);
+                }
+                _ => {
+                    let n = self.use_freg(arg, FS0);
+                    let d = self.def_freg(result);
+                    let (code, name, dc, nc) = match to {
+                        Type::BF16 => (Opcode::BFCVT_BS_floatdp1, "bfcvt", "h", "s"),
+                        Type::F16 => (Opcode::FCVT_HS_floatdp1, "fcvt", "h", "s"),
+                        _ => (Opcode::FCVT_SH_floatdp1, "fcvt", "s", "h"),
+                    };
+                    self.native(code, [(Rd, d.into()), (Rn, n.into())], |out| {
+                        write!(out, "{name}\t{dc}{d}, {nc}{n}")
+                    });
+                    self.def_done(result, d);
+                }
+            }
+            return;
+        }
         if to.is_float() {
             let d = self.def_freg(result);
             let fd = freg(d, to);
@@ -6098,6 +6133,7 @@ fn freg(n: u8, ty: Type) -> Reg {
     match ty {
         Type::Vector(v) if v.bytes() == 8 => Reg::d(n),
         Type::Vector(_) => Reg::q(n),
+        Type::F16 | Type::BF16 => Reg::scalar('h', n),
         Type::F32 => Reg::s(n),
         _ => Reg::d(n),
     }

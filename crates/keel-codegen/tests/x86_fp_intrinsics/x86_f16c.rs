@@ -247,3 +247,40 @@ fn native_f16c_all_half_patterns_rounding_and_flags() {
         }
     }
 }
+
+#[test]
+fn typed_reduced_conversions() {
+    for (small, large) in [
+        ("f16", "f32"),
+        ("bf16", "f32"),
+        ("f16x4", "f32x4"),
+        ("bf16x4", "f32x4"),
+        ("f16x8", "f32x8"),
+        ("f16x16", "f32x16"),
+    ] {
+        let src = format!(
+            "func @convert(ptr,ptr,ptr) {{\nblock0(v0:ptr,v1:ptr,v2:ptr):\n v3 = load.{large} align 1 v0\n v4 = fptrunc.{small} v3\n store align 1 v4,v1\n v5 = fpext.{large} v4\n store align 1 v5,v2\n return\n}}\n"
+        );
+        for names in ["avx,f16c", "avx512f,avx512vl"] {
+            if large == "f32x16" && names == "avx,f16c" {
+                continue;
+            }
+            let (_, text) = object(
+                &src,
+                SelectionTier::Full,
+                AllocationTier::Full,
+                false,
+                Features::NONE.with_features(names).unwrap(),
+            )
+            .unwrap();
+            assert!(
+                text.contains(if small.starts_with('b') {
+                    "packssdw"
+                } else {
+                    "vcvtps2ph"
+                }),
+                "{text}"
+            );
+        }
+    }
+}

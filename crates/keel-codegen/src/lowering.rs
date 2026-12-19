@@ -184,7 +184,7 @@ macro_rules! lower_scalar {
                 $compiler.def_done($result, d);
             }
             Overflow { op, args } => $compiler.overflow($inst, op, args),
-            Convert { op, ty, arg } if ty.is_float() || $compiler.ty(arg).is_float() => {
+            Convert { op, ty, arg } if ty.is_float() || $compiler.ty(arg).is_float() || matches!(op,keel_ir::ConvertOp::Fpext|keel_ir::ConvertOp::Fptrunc) => {
                 $compiler.float_convert($inst, op, ty, arg, $result);
             }
             Convert { op, ty, arg } => {

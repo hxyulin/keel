@@ -72,12 +72,13 @@ impl Reg {
         match self.class {
             'q' => 128,
             'w' | 's' => 32,
+            'h' => 16,
             'b' => 8,
             _ => 64,
         }
     }
     pub fn fp(self) -> bool {
-        matches!(self.class, 's' | 'd' | 'b' | 'v' | 'q')
+        matches!(self.class, 'h' | 's' | 'd' | 'b' | 'v' | 'q')
     }
 }
 pub(super) trait Prefix {
@@ -330,6 +331,7 @@ pub(super) fn instruction<const N: usize>(opcode: O, fields: [(F, u32); N]) -> I
 fn tag(r: Reg) -> &'static str {
     match r.class {
         'q' => "Q",
+        'h' => "H",
         's' => "S",
         'd' => "D",
         'w' => "32",
@@ -722,6 +724,8 @@ pub(super) fn lower(op: &str, a: &[Arg]) -> Instruction {
                 by_float([O::FMOV_S_floatdp1, O::FMOV_D_floatdp1])
             } else {
                 match (d.class, n.class) {
+                    ('h', _) => O::FMOV_H32_float2int,
+                    (_, 'h') => O::FMOV_32H_float2int,
                     ('s', _) => O::FMOV_S32_float2int,
                     ('d', _) => O::FMOV_D64_float2int,
                     (_, 's') => O::FMOV_32S_float2int,
