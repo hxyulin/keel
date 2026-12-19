@@ -627,3 +627,96 @@ block2:
         }
     });
 }
+
+#[test]
+fn range_checks_return_the_first_failing_pointer_without_reading_ahead() {
+    // A run of decimal digits terminated by a non-digit.
+    let src = "func @digits(ptr) cc(c) {
+block0(v0: ptr):
+ v35 = load.ptr v0
+ jump block1(v35)
+block1(v1: ptr):
+ v2 = load.i8 v1
+ v3 = uext.i32 v2
+ v4 = iconst.i32 48
+ v5 = isub v3, v4
+ v6 = iconst.i32 10
+ v7 = icmp.ult v5, v6
+ brif v7, block2, block6(v1)
+block2:
+ v8 = iconst.i64 1
+ v9 = ptradd v1, v8
+ v10 = load.i8 v9
+ v11 = uext.i32 v10
+ v12 = iconst.i32 48
+ v13 = isub v11, v12
+ v14 = iconst.i32 10
+ v15 = icmp.ult v13, v14
+ brif v15, block3, block6(v9)
+block3:
+ v16 = iconst.i64 1
+ v17 = ptradd v9, v16
+ v18 = load.i8 v17
+ v19 = uext.i32 v18
+ v20 = iconst.i32 48
+ v21 = isub v19, v20
+ v22 = iconst.i32 10
+ v23 = icmp.ult v21, v22
+ brif v23, block4, block6(v17)
+block4:
+ v24 = iconst.i64 1
+ v25 = ptradd v17, v24
+ v26 = load.i8 v25
+ v27 = uext.i32 v26
+ v28 = iconst.i32 48
+ v29 = isub v27, v28
+ v30 = iconst.i32 10
+ v31 = icmp.ult v29, v30
+ brif v31, block5, block6(v25)
+block6(v34: ptr):
+ store v34, v0
+ return
+block5:
+ v32 = iconst.i64 1
+ v33 = ptradd v25, v32
+ jump block1(v33)
+}";
+    let (text, object) = compile(
+        src,
+        SelectionTier::Full,
+        &AllocationTier::Bounded,
+        &keel_codegen::x86_64::REGISTERS,
+    );
+    assert!(text.contains(" + 3]") && text.contains(", 4\n"), "{text}");
+    keel_test_support::native_program!("x86-range-checks")
+        .file("digits.o", object)
+        .file(
+            "main.c",
+            r#"
+#include <sys/mman.h>
+#include <unistd.h>
+extern void digits(unsigned char **);
+int main(void) {
+    long n = sysconf(_SC_PAGESIZE);
+    if (n < 16) return 1;
+    unsigned char *m = mmap(0, 2*n, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0);
+    if (m == MAP_FAILED || mprotect(m+n, n, PROT_NONE)) return 2;
+    unsigned char *end = m+n-1;
+    for (int i = 0; i < 8; ++i) {
+        unsigned char *p = end-i;
+        for (int j = 0; j < i; ++j) p[j] = j%2 ? '0' : '9';
+        for (int b = 0; b < 256; ++b) {
+            if (b >= '0' && b <= '9') continue;
+            *end = b;
+            unsigned char *q = p;
+            digits(&q);
+            if (q != end) return 3;
+        }
+    }
+    return 0;
+}
+"#,
+        )
+        .link(["main.c", "digits.o"])
+        .check();
+}

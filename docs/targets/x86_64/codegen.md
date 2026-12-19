@@ -399,6 +399,13 @@ a named [cover](../../compiler/design.md) that `--isel all,-<name>` turns off:
   compare/branch/select fusion. A branch can also use a register-register
   TEST when a 64-bit mask does not fit an immediate and comes from another
   block. Shared AND results keep the AND.
+- **Unrolled byte range checks.** For speed, Keel can replace successive
+  pointer increments with fixed offsets when the checks share one failure
+  block. Each byte load stays after the preceding branch. The success path
+  advances the pointer once for the whole run. On failure, the branches
+  enter a sequence of increments at different points so the pointer names
+  the first failing byte. Keel skips this change if another branch can
+  enter a step or share the final increment.
 - **Byte matches.** For `x = word ^ load.i64(ptr)`, a branch on
   `(x - 0x0101010101010101) & ~x & 0x8080808080808080` can use SSE2
   `pcmpeqb` and `pmovmskb`. The load still reads eight bytes. Both `movq`

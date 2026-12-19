@@ -94,6 +94,7 @@ mod aggregate_inputs;
 mod aggregate_outputs;
 mod aggregate_va_arg;
 mod biased_frame;
+mod byte_ranges;
 mod byte_shuffle;
 mod cache_stream;
 mod constant_division;
@@ -2138,6 +2139,9 @@ impl<'a> FunctionCompiler<'a> {
                                 &call_inputs,
                                 !self.fast_allocation,
                             );
+                            if self.goal == crate::CodegenGoal::Speed && func.num_blocks() >= 5 {
+                                byte_ranges::fold(program, func);
+                            }
                             if self.selection.mask_tests.values().any(|(source, _)| {
                                 matches!(source, crate::select::MaskTestSource::EqualBytes { .. })
                             }) {
