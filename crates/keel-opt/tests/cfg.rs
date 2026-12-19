@@ -1419,3 +1419,80 @@ block2(v9: i64, v10: ptr):
         }
     }
 }
+
+#[test]
+fn recursive_failure_forwards_only_a_proven_one_tag() {
+    use keel_ir_interp::{Interpreter, Outcome, Val};
+    let direct = "func @f(i64, ptr) -> (i64, ptr) cc(fast) local {
+block0(v0: i64, v1: ptr):
+ v2 = iconst.i64 0
+ v3 = inttoptr.ptr v2
+ v4 = iconst.i64 1
+ brif v0, block1, block2(v4, v1)
+block1:
+ v5 = isub v0, v4
+ v6, v7 = call @f(v5, v1)
+ brif v6, block2(v4, v7), block2(v2, v3)
+block2(v9: i64, v10: ptr):
+ return v9, v10
+}";
+    let masked = direct.replace(
+        "brif v6, block2(v4, v7), block2(v2, v3)",
+        "v8 = select v6, v7, v3
+ v11 = ptrtoint.i64 v8
+ v12 = icmp.ne v11, v2
+ brif v12, block3, block2(v2, v3)
+block3:
+ jump block2(v4, v8)",
+    );
+    for (ir, forward) in [
+        (direct.to_owned(), true),
+        (masked.clone(), true),
+        (
+            direct
+                .replace(" brif v0", " v13 = iconst.i64 2\n brif v0")
+                .replace("block2(v4, v1)", "block2(v13, v1)"),
+            false,
+        ),
+        (masked.replace("icmp.ne", "icmp.eq"), false),
+        (
+            masked.replace("block3, block2(v2, v3)", "block3, block3"),
+            false,
+        ),
+    ] {
+        let before = keel_ir::parse(&ir).unwrap();
+        keel_ir::verify_module(&before).unwrap();
+        let mut after = before.clone();
+        keel_opt::run_passes_for_target(
+            &mut after,
+            &["thread-boolean-edges"],
+            keel_opt::VectorTarget::Aarch64Neon,
+        )
+        .unwrap();
+        keel_ir::verify_module(&after).unwrap();
+        let f = &after.functions[0];
+        let call = f
+            .layout_insts()
+            .find(|&(_, i)| matches!(f.inst_data(i), keel_ir::InstData::Call { .. }))
+            .unwrap()
+            .1;
+        let tag = f.first_result(call);
+        let forwarded = f.layout_insts().any(|(_, i)| {
+            f.inst_data(i)
+                .branch_dests()
+                .iter()
+                .any(|dest| dest.args.first() == Some(&tag))
+        });
+        assert_eq!(forwarded, forward, "{after}");
+        for n in [0, 1, 3] {
+            for p in [0, 42] {
+                let run = |m: &keel_ir::Module| {
+                    Interpreter::new(m).call("f", &[Val::I64(n), Val::Ptr(p)])
+                };
+                let result = run(&after);
+                assert!(matches!(result, Outcome::Return(_)), "{result:?}");
+                assert_eq!(result, run(&before));
+            }
+        }
+    }
+}

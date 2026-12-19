@@ -16,15 +16,16 @@ pub(crate) fn run(f: &mut Function) -> bool {
 
 pub(crate) fn run_boolean_branches(f: &mut Function) -> bool {
     let changed = run_with_policy(f, Policy::BooleanBranch);
-    let unmasked = unmask_recursive_pointer(f);
-    crate::branch_facts::peel_loop_tag(f) || unmasked || changed
+    let recursive = simplify_recursive_result(f);
+    crate::branch_facts::peel_loop_tag(f) || recursive || changed
 }
 
 /// A caller often tests a tagged result by selecting the pointer on
 /// failure and null on success. For a direct self-call we can check the
 /// return edges themselves. The tag need not be a boolean, and a nonzero
-/// tag may still carry null. We only prove that a zero tag implies null.
-fn unmask_recursive_pointer(f: &mut Function) -> bool {
+/// tag may still carry null. Separately, if every tag is zero or one,
+/// a caller returning one on failure can forward the recursive tag.
+fn simplify_recursive_result(f: &mut Function) -> bool {
     use crate::ir_match::{def, int_const};
     use keel_ir::{CallConv, Type};
 
@@ -49,6 +50,20 @@ fn unmask_recursive_pointer(f: &mut Function) -> bool {
                 if int_const(f, *arg) == Some(0)
         )
     };
+    let self_call = |tag, ptr| {
+        let ValueDef::Result(call, 0) = f.value_def(f.resolve(tag)) else {
+            return false;
+        };
+        let InstData::Call { func, args } = f.inst_data(call) else {
+            return false;
+        };
+        let decl = f.callee(*func);
+        !args.has_explicit_abi()
+            && !decl.attrs.weak
+            && decl.name == f.name
+            && decl.sig == f.sig
+            && f.inst_results(call) == [f.resolve(tag), f.resolve(ptr)]
+    };
     let mut exit = None;
     let mut masks = Vec::new();
     for (block, inst) in f.layout_insts() {
@@ -67,44 +82,106 @@ fn unmask_recursive_pointer(f: &mut Function) -> bool {
             }
             InstData::Select {
                 args: [tag, ptr, no],
-            } if null(*no) => {
-                let ValueDef::Result(call, 0) = f.value_def(f.resolve(*tag)) else {
-                    continue;
-                };
-                let InstData::Call { func, args } = f.inst_data(call) else {
-                    continue;
-                };
-                let decl = f.callee(*func);
-                let result = f.first_result(inst);
-                if !args.has_explicit_abi()
-                    && !decl.attrs.weak
-                    && decl.name == f.name
-                    && decl.sig == f.sig
-                    && f.inst_results(call) == [f.resolve(*tag), f.resolve(*ptr)]
-                    && f.resolve(result) == result
-                {
-                    masks.push((inst, *ptr));
-                }
+            } if null(*no)
+                && self_call(*tag, *ptr)
+                && f.resolve(f.first_result(inst)) == f.first_result(inst) =>
+            {
+                masks.push((inst, *ptr));
             }
             _ => {}
         }
     }
     let Some(exit) = exit else { return false };
-    if masks.is_empty() {
-        return false;
-    }
-    for (_, inst) in f.layout_insts() {
-        for dest in f.inst_data(inst).branch_dests() {
+    // On the true edge the tag itself was tested, or the masked pointer
+    // was non-null. Either proves a nonzero tag, even if the unmasked
+    // pointer could have been non-null on success.
+    let forwarded_tag = |cond: Value, ptr: Value| {
+        if self_call(cond, ptr) {
+            return Some(cond);
+        }
+        let InstData::Icmp {
+            cond: IntCC::Ne,
+            args: [bits, zero],
+        } = *f.inst_data(def(f, cond)?)
+        else {
+            return None;
+        };
+        let InstData::Convert {
+            op: ConvertOp::PtrToInt,
+            arg,
+            ..
+        } = *f.inst_data(def(f, bits)?)
+        else {
+            return None;
+        };
+        if int_const(f, zero) != Some(0) || f.resolve(ptr) != f.resolve(arg) {
+            return None;
+        }
+        let InstData::Select {
+            args: [tag, payload, no],
+        } = *f.inst_data(def(f, ptr)?)
+        else {
+            return None;
+        };
+        (null(no) && self_call(tag, payload)).then_some(tag)
+    };
+    let analysis = crate::analysis::get(f);
+    let mut forwards = Vec::new();
+    let mut boolean = true;
+    let mut zero_is_null = true;
+    for &block in analysis.cfg.preds(exit) {
+        let &inst = f.block_insts(block).last().expect("exit predecessor");
+        let data = f.inst_data(inst);
+        for (edge, dest) in data.branch_dests().iter().enumerate() {
             if dest.block != exit {
                 continue;
             }
             let [tag, ptr] = &dest.args[..] else {
                 return false;
             };
-            if int_const(f, *tag).is_none_or(|v| v == 0) && !null(*ptr) {
-                return false;
+            let literal = int_const(f, *tag);
+            boolean &= matches!(literal, Some(0 | 1));
+            zero_is_null &= literal.is_some_and(|v| v != 0) || null(*ptr);
+            if edge != 0 || literal != Some(1) {
+                continue;
+            }
+            // A jump may carry the result through a separate error block.
+            // Both arms of the same branch count as one CFG predecessor.
+            let cond = match data {
+                InstData::Brif { cond, .. } => *cond,
+                InstData::Jump { .. } if f.entry_block() != Some(block) => {
+                    let &[pred] = analysis.cfg.preds(block) else {
+                        continue;
+                    };
+                    let &branch = f.block_insts(pred).last().expect("predecessor");
+                    let InstData::Brif { cond, dests } = f.inst_data(branch) else {
+                        continue;
+                    };
+                    if dests[1].block == block {
+                        continue;
+                    }
+                    *cond
+                }
+                _ => continue,
+            };
+            if let Some(tag) = forwarded_tag(cond, *ptr) {
+                forwards.push((inst, tag));
             }
         }
+    }
+    if !zero_is_null {
+        masks.clear();
+    }
+    if !boolean {
+        forwards.clear();
+    }
+    if masks.is_empty() && forwards.is_empty() {
+        return false;
+    }
+    for (inst, tag) in forwards {
+        let mut dest = f.inst_data(inst).branch_dests()[0].clone();
+        dest.args[0] = tag;
+        f.replace_branch_dest(inst, 0, dest);
     }
     for (inst, ptr) in masks {
         f.replace_all_uses(f.first_result(inst), ptr);

@@ -129,6 +129,35 @@ fn conditional_read_stays_conditional_without_a_seed() {
 }
 
 #[test]
+fn register_neon_preserves_loop_values_but_still_blocks_speculative_entry_reads() {
+    let source = "func @update(ptr, i64, i32x4) {
+entry(v0: ptr, v1: i64, v2: i32x4):
+ v3 = load.i32x4 v0
+ jump head(v1)
+head(v4: i64):
+ v5 = neon_sqdmulh.i32x4(v2, v2)
+ v6 = load.i32x4 v0
+ v7 = vxor v6, v5
+ store v7, v0
+ v8 = iconst.i64 1
+ v9 = isub v4, v8
+ brif v9, head(v9), exit
+exit:
+ return
+}";
+    let (_, after) = checked(source);
+    assert_eq!(loads(&after), 1, "{after}");
+    assert!(after.to_string().contains("neon_sqdmulh"));
+    for blocked in [
+        source.replace(" v3 = load.i32x4 v0\n", ""),
+        source.replace(" v6 = load", " neon_st1.i32x4(v0, v5)\n v6 = load"),
+    ] {
+        let (before, after) = checked(&blocked);
+        assert_eq!(before.to_string(), after.to_string());
+    }
+}
+
+#[test]
 fn volatile_and_atomic_accumulator_reads_are_untouched() {
     for read in ["load.i64 volatile v0", "atomic_load.i64 relaxed v0"] {
         let source = MULTIPATH.replace("v6 = load.i64 v0", &format!("v6 = {read}"));

@@ -1043,19 +1043,20 @@ its signed length immediately after the pointer. Two 32-bit loads and
 stores cover lengths of four to eight bytes. The original copy handles
 all other lengths.
 
-On AArch64 the same two-word path handles a dynamic `memmove` from
-`dst + 1` to `dst` at up to two sites per pass. For two or three bytes
-it uses two 16-bit chunks. For one byte it uses one byte load and store.
-All loads precede the stores, so the move reads the original bytes even
-when the ranges overlap. Lengths of zero or more than eight bytes keep
-the original move.
+On AArch64, a dynamic `memmove` can shift a buffer in either direction
+when the pointers differ by a constant offset of one to seven bytes.
+The fast path covers one to eight bytes. It loads both ends before
+storing either, so overlapping ranges read the original bytes. The pass
+uses known bits to skip impossible lengths. For example, if the length
+is even, only two bytes need a fast path below four.
 
-At up to two sites per pass, AArch64 also specializes dynamic `memcpy`
-from the base of a stack slot that holds 16 to 32 bytes. It copies the
-first and last 16 bytes for lengths from 16 through 32, or the first and
-last eight bytes for lengths from eight through 15. Other lengths use the
-original copy. Functions that preserve memory faults keep both operations
-unchanged.
+AArch64 also specializes dynamic `memcpy` and `memmove` to or from the
+base of a 16- to 32-byte stack slot. It copies the first and last 16
+bytes for lengths from 16 through 32, or the first and last eight bytes
+for lengths from eight through 15. A short shift takes precedence when
+both patterns match. Each pattern has a limit of two sites per pass.
+Other lengths use the original intrinsic. Functions that preserve memory
+faults keep both operations unchanged.
 
 ### memory-expand
 
@@ -1112,7 +1113,8 @@ facts. Chains stop after eight edges and snapshots hold at most 128 facts.
 Exact stores publish their value, but forwarding a later load also requires a
 prior successful read or an explicit `notrap` promise on that load. Writes
 invalidate possibly overlapping facts. Register-only NEON instructions
-preserve read facts while remaining pinned for FPCR and FPSR effects.
+preserve read facts in blocks and across loop iterations. They stay pinned
+for FPCR and FPSR effects, so a new entry load cannot move across them.
 NEON memory operations still invalidate them. Address analysis is shared with
 `memory-forward`. Balanced, Size and Full run it. When reuse changes a function,
 it also numbers equivalent pure expressions that depend on the reads removed
@@ -1720,6 +1722,11 @@ also checks whether a zero tag always carries null. Every edge into the
 single return block must pass a known nonzero tag or a null pointer.
 Then a direct recursive caller can use the pointer without selecting null
 again for a zero tag. A nonzero tag can still carry null.
+
+When every return edge supplies zero or one, a recursive caller can
+forward the tag instead of constructing another one on the error path.
+That path must test the tag directly or show that the masked pointer is
+non-null. Testing the raw pointer alone does not prove the tag is one.
 
 Cold outlining accepts a private Fast function with at most 256 laid-out
 instructions and 4096 instruction/value arena entries. It moves a terminal trap

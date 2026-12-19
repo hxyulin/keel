@@ -1,11 +1,12 @@
 //! Specialize short dynamic copies of records and byte buffers.
-use crate::ir_match::{def, int_const};
+use crate::ir_match::{binary_args, def, int_const};
 use crate::{OptimizationContext, VectorTarget, small_memory};
 use keel_ir::{
-    BinaryOp, Block, ConvertOp, Function, InsertPoint, Inst, InstData, IntCC, Intrinsic,
-    MemoryFlags, Type, Value, VectorType,
+    BinaryOp, ConvertOp, Function, InsertPoint, Inst, InstData, IntCC, Intrinsic, MemoryFlags,
+    Type, Value, VectorType,
 };
 
+const VECTOR: Type = Type::Vector(VectorType::I8x16);
 const MAX_COPIES: usize = 8;
 const MAX_SITES_PER_BUFFER_KIND: usize = 2;
 
@@ -13,9 +14,8 @@ const MAX_SITES_PER_BUFFER_KIND: usize = 2;
 enum CopyPath {
     Empty,
     Record,
-    ShortBuffer,
-    ByteShift,
-    StackBuffer,
+    // Widest head/tail pairs first, then an optional single access.
+    Buffer(&'static [Type], Option<Type>),
 }
 
 struct CopySite {
@@ -47,6 +47,20 @@ pub(crate) fn run(f: &mut Function, context: &OptimizationContext) -> bool {
     true
 }
 
+// Only specialize displacements small enough for the fast path to overlap.
+fn short_shift(f: &Function, base: Value, shifted: Value) -> bool {
+    binary_args(f, shifted, BinaryOp::Ptradd).is_some_and(|(_, [ptr, offset])| {
+        ptr == f.resolve(base) && matches!(int_const(f, offset), Some(-7..=-1 | 1..=7))
+    })
+}
+
+fn stack_buffer(f: &Function, ptr: Value) -> bool {
+    def(f, ptr).is_some_and(|inst| {
+        matches!(*f.inst_data(inst), InstData::StackAddr { slot }
+            if (16..=32).contains(&f.stack_slot(slot).size))
+    })
+}
+
 fn buffer_copies(f: &Function, copies: &mut Vec<CopySite>) {
     let mut shifts = 0;
     let mut buffers = 0;
@@ -54,31 +68,28 @@ fn buffer_copies(f: &Function, copies: &mut Vec<CopySite>) {
         let Some((id, args @ [dst, src, bytes])) = copy_args(f, inst) else {
             continue;
         };
-        let Some(source) = def(f, src) else { continue };
-        let (path, count) = match (id, f.inst_data(source)) {
-            // Shift a byte buffer left by one.
-            (
-                Intrinsic::Memmove,
-                InstData::Binary {
-                    op: BinaryOp::Ptradd,
-                    args: [base, offset],
-                },
-            ) if f.resolve(*base) == f.resolve(dst) && int_const(f, *offset) == Some(1) => {
-                (CopyPath::ByteShift, &mut shifts)
-            }
-            // Flush a small stack buffer, e.g. the digits of a number.
-            (Intrinsic::Memcpy, InstData::StackAddr { slot })
-                if (16..=32).contains(&f.stack_slot(*slot).size) =>
-            {
-                (CopyPath::StackBuffer, &mut buffers)
-            }
-            _ => continue,
-        };
         // A record-length guard can already own this memcpy.
-        if *count < MAX_SITES_PER_BUFFER_KIND
-            && int_const(f, bytes).is_none()
-            && !copies.iter().any(|site| site.inst == inst)
-        {
+        if int_const(f, bytes).is_some() || copies.iter().any(|site| site.inst == inst) {
+            continue;
+        }
+        let (path, count) =
+            if id == Intrinsic::Memmove && (short_shift(f, dst, src) || short_shift(f, src, dst)) {
+                // A scaled element count rules out smaller lengths. For
+                // example, an even length below four can only be two or zero.
+                let path = match crate::instcombine::possible_bits(f, bytes).trailing_zeros() {
+                    0 => CopyPath::Buffer(&[Type::I32, Type::I16], Some(Type::I8)),
+                    1 => CopyPath::Buffer(&[Type::I32], Some(Type::I16)),
+                    2 => CopyPath::Buffer(&[Type::I32], None),
+                    3 => CopyPath::Buffer(&[], Some(Type::I64)),
+                    _ => continue,
+                };
+                (path, &mut shifts)
+            } else if stack_buffer(f, src) || stack_buffer(f, dst) {
+                (CopyPath::Buffer(&[VECTOR, Type::I64], None), &mut buffers)
+            } else {
+                continue;
+            };
+        if *count < MAX_SITES_PER_BUFFER_KIND {
             copies.push(CopySite { inst, args, path });
             *count += 1;
         }
@@ -187,14 +198,8 @@ fn loaded_field(f: &Function, value: Value, ty: Type) -> Option<(Value, i64)> {
     if loaded != ty || flags.volatile {
         return None;
     }
-    let InstData::Binary {
-        op: BinaryOp::Ptradd,
-        args: [base, offset],
-    } = *f.inst_data(def(f, addr)?)
-    else {
-        return None;
-    };
-    Some((f.resolve(base), int_const(f, offset)?))
+    let (_, [base, offset]) = binary_args(f, addr, BinaryOp::Ptradd)?;
+    Some((base, int_const(f, offset)?))
 }
 
 // Match a copy between buffer fields of two records, with a signed length
@@ -215,13 +220,13 @@ fn short_buffer(f: &Function, dst: Value, src: Value, bytes: Value) -> Option<Co
         && src_base != dst_base
         && src_offset == dst_offset
         && src_offset.checked_add(8) == Some(len_offset))
-    .then_some(CopyPath::ShortBuffer)
+    .then_some(CopyPath::Buffer(&[Type::I32], None))
 }
 
 fn specialize(f: &mut Function, site: CopySite) {
     let CopySite {
         inst,
-        args: [_, _, bytes],
+        args: [dst, src, bytes],
         path,
     } = site;
     let block = f.inst_block(inst);
@@ -232,102 +237,48 @@ fn specialize(f: &mut Function, site: CopySite) {
     f.move_inst(inst, InsertPoint::End(slow));
     f.ins(InsertPoint::End(slow)).jump(tail, &[]);
 
-    let gate = InsertPoint::End(block);
-    match path {
+    let mut gate = InsertPoint::End(block);
+    let (pairs, exact) = match path {
         CopyPath::Empty => {
             f.ins(gate).brif(bytes, slow, &[], tail, &[]);
+            return;
         }
-        CopyPath::Record => copy_exact(
-            f,
-            gate,
-            site.args,
-            Type::Vector(VectorType::I8x16),
-            slow,
-            tail,
-        ),
-        CopyPath::ShortBuffer => copy_chunks(f, gate, site.args, Type::I32, slow, tail),
-        CopyPath::ByteShift => {
-            let small = f.create_block();
-            let single = f.create_block();
-            copy_chunks(f, gate, site.args, Type::I32, small, tail);
-            copy_chunks(
-                f,
-                InsertPoint::End(small),
-                site.args,
-                Type::I16,
-                single,
-                tail,
-            );
-            copy_exact(f, InsertPoint::End(single), site.args, Type::I8, slow, tail);
-        }
-        CopyPath::StackBuffer => {
-            let medium = f.create_block();
-            copy_chunks(
-                f,
-                gate,
-                site.args,
-                Type::Vector(VectorType::I8x16),
-                medium,
-                tail,
-            );
-            copy_chunks(
-                f,
-                InsertPoint::End(medium),
-                site.args,
-                Type::I64,
-                slow,
-                tail,
-            );
-        }
+        CopyPath::Record => (&[][..], Some(VECTOR)),
+        CopyPath::Buffer(pairs, exact) => (pairs, exact),
+    };
+    let flags = MemoryFlags {
+        trap_ub: !f.attrs.preserve_memory_faults,
+        ..MemoryFlags::default()
+    };
+    for (index, &ty) in pairs.iter().enumerate() {
+        let fallback = if index + 1 == pairs.len() && exact.is_none() {
+            slow
+        } else {
+            f.create_block()
+        };
+        let fast = f.create_block();
+        let offset = small_memory::guard_two_chunks(f, gate, bytes, ty, fast, fallback);
+        let emit = InsertPoint::End(fast);
+        let tail_src = f.ins(emit).ptradd(src, offset);
+        let tail_dst = f.ins(emit).ptradd(dst, offset);
+        // Both loads precede either store even when the ranges overlap.
+        let head = f.ins(emit).load_with_flags(ty, src, flags);
+        let last = f.ins(emit).load_with_flags(ty, tail_src, flags);
+        f.ins(emit).store_with_flags(head, dst, flags);
+        f.ins(emit).store_with_flags(last, tail_dst, flags);
+        f.ins(emit).jump(tail, &[]);
+        gate = InsertPoint::End(fallback);
     }
-}
-
-fn copy_exact(
-    f: &mut Function,
-    gate: InsertPoint,
-    [dst, src, bytes]: [Value; 3],
-    ty: Type,
-    fallback: Block,
-    tail: Block,
-) {
-    let fast = f.create_block();
-    let width = f
-        .ins(gate)
-        .iconst(Type::I64, i64::from(ty.bytes().unwrap()));
-    let fits = f.ins(gate).icmp(IntCC::Eq, bytes, width);
-    f.ins(gate).brif(fits, fast, &[], fallback, &[]);
-    let flags = MemoryFlags {
-        trap_ub: !f.attrs.preserve_memory_faults,
-        ..MemoryFlags::default()
-    };
-    let emit = InsertPoint::End(fast);
-    let value = f.ins(emit).load_with_flags(ty, src, flags);
-    f.ins(emit).store_with_flags(value, dst, flags);
-    f.ins(emit).jump(tail, &[]);
-}
-
-fn copy_chunks(
-    f: &mut Function,
-    gate: InsertPoint,
-    [dst, src, bytes]: [Value; 3],
-    ty: Type,
-    fallback: Block,
-    tail: Block,
-) {
-    let fast = f.create_block();
-    let offset = small_memory::guard_two_chunks(f, gate, bytes, ty, fast, fallback);
-    let emit = InsertPoint::End(fast);
-    let tail_src = f.ins(emit).ptradd(src, offset);
-    let tail_dst = f.ins(emit).ptradd(dst, offset);
-    let flags = MemoryFlags {
-        trap_ub: !f.attrs.preserve_memory_faults,
-        ..MemoryFlags::default()
-    };
-    // Load both chunks before either store, since the source and
-    // destination may overlap. Overlapping stores agree byte for byte.
-    let head = f.ins(emit).load_with_flags(ty, src, flags);
-    let last = f.ins(emit).load_with_flags(ty, tail_src, flags);
-    f.ins(emit).store_with_flags(head, dst, flags);
-    f.ins(emit).store_with_flags(last, tail_dst, flags);
-    f.ins(emit).jump(tail, &[]);
+    if let Some(ty) = exact {
+        let fast = f.create_block();
+        let width = f
+            .ins(gate)
+            .iconst(Type::I64, i64::from(ty.bytes().unwrap()));
+        let fits = f.ins(gate).icmp(IntCC::Eq, bytes, width);
+        f.ins(gate).brif(fits, fast, &[], slow, &[]);
+        let emit = InsertPoint::End(fast);
+        let value = f.ins(emit).load_with_flags(ty, src, flags);
+        f.ins(emit).store_with_flags(value, dst, flags);
+        f.ins(emit).jump(tail, &[]);
+    }
 }

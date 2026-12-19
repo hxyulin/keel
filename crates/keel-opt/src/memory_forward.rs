@@ -65,6 +65,15 @@ pub(crate) fn load_result(func: &Function, inst: Inst) -> Option<Value> {
     matches!(func.value_def(result), ValueDef::Result(owner, 0) if owner == inst).then_some(result)
 }
 
+/// Register-only NEON stays pinned for FPCR/FPSR, but cannot change
+/// previously read bytes. Keep memory forms and other barriers conservative.
+pub(crate) fn invalidates_reads(data: &InstData) -> bool {
+    match data {
+        InstData::Neon { op, .. } => op.memory().is_some(),
+        _ => data.memory_effects().may_write(),
+    }
+}
+
 pub(crate) fn scan_block(
     func: &mut Function,
     block: Block,
@@ -171,10 +180,7 @@ pub(crate) fn scan_block(
                     aliases.marker_keeps(func, inst, fact.addr, ty.bytes())
                 });
             }
-            // Register-only NEON operations stay pinned for FPCR/FPSR, but
-            // cannot invalidate a successful read. Memory forms still fence.
-            InstData::Neon { op, .. } if op.memory().is_none() => {}
-            ref data if data.memory_effects().may_write() => facts.clear(),
+            ref data if invalidates_reads(data) => facts.clear(),
             _ => {}
         }
     }

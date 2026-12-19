@@ -2,7 +2,7 @@
 
 use crate::analysis::Analysis;
 use crate::memory_alias::AliasInfo;
-use crate::memory_forward::{Fact, Facts, load_result};
+use crate::memory_forward::{Fact, Facts, invalidates_reads, load_result};
 use keel_ir::{
     Block, BlockCall, EntityRef, Function, InsertPoint, Inst, InstData, MemoryFlags, Type, Value,
     ValueDef,
@@ -283,7 +283,7 @@ pub(super) fn forward(
                         stores.push(key);
                     }
                 }
-                _ if data.memory_effects().may_write() => return false,
+                _ if invalidates_reads(data) => return false,
                 _ => {}
             }
         }

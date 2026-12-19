@@ -319,6 +319,12 @@ fn count(func: &Function, value: Value, width: u32) -> Option<u32> {
     int_bits(func, value).map(|n| (n % u128::from(width)) as u32)
 }
 
+/// Conservative mask of bits that may be set, using the same bounded
+/// producer walk as instruction combining.
+pub(crate) fn possible_bits(func: &Function, value: Value) -> u128 {
+    possible(func, value, DEPTH)
+}
+
 /// Bits that may be one in integer `value`, looking through at most `depth`
 /// producers. Unknown producers and parameters give the full width.
 fn possible(func: &Function, value: Value, depth: u32) -> u128 {
@@ -419,8 +425,8 @@ fn bits_and_shifts(
     let width = 8 * ty.bytes().unwrap();
     match op {
         BinaryOp::And => {
-            let set = possible(func, a, DEPTH);
-            if set & possible(func, b, DEPTH) == 0 {
+            let set = possible_bits(func, a);
+            if set & possible_bits(func, b) == 0 {
                 return Some(zero(ty));
             }
             let c = int_bits(func, b)?;
@@ -428,11 +434,11 @@ fn bits_and_shifts(
         }
         BinaryOp::Or => {
             let c = int_bits(func, b)?;
-            (possible(func, a, DEPTH) & !c == 0).then_some(Fold::Value(b))
+            (possible_bits(func, a) & !c == 0).then_some(Fold::Value(b))
         }
         BinaryOp::Shl | BinaryOp::Ushr | BinaryOp::Sshr => {
             let n = count(func, b, width)?;
-            let set = possible(func, a, DEPTH);
+            let set = possible_bits(func, a);
             let shifted = if op == BinaryOp::Shl {
                 (set << n) & full
             } else {
@@ -599,7 +605,7 @@ fn compare(func: &mut Function, inst: Inst, cond: IntCC, a: Value, b: Value) -> 
         return Some(truth(holds));
     }
     let k = k?;
-    let set = possible(func, a, DEPTH);
+    let set = possible_bits(func, a);
     if cond == IntCC::Eq || cond == IntCC::Ne {
         if k & !set != 0 {
             return Some(truth(cond == IntCC::Ne));
@@ -1011,7 +1017,7 @@ fn truth_source(func: &mut Function, inst: Inst, value: Value) -> Option<(Value,
         return None;
     };
     let k = int_bits(func, y).filter(|&k| k != 0)?;
-    if k == 1 && possible(func, x, DEPTH) == 1 {
+    if k == 1 && possible_bits(func, x) == 1 {
         return Some((x, true));
     }
     if !matches!(
@@ -1137,7 +1143,7 @@ fn select(
     let from = func.value_type(cond);
     if ty.is_int()
         && (int_bits(func, a), int_bits(func, b)) == (Some(1), Some(0))
-        && possible(func, cond, DEPTH) & !1 == 0
+        && possible_bits(func, cond) & !1 == 0
     {
         return Some(match ty.bytes().cmp(&from.bytes()) {
             std::cmp::Ordering::Equal => Fold::Value(cond),
@@ -1236,7 +1242,7 @@ fn flag(func: &Function, value: Value) -> Option<Value> {
     {
         source = func.resolve(arg);
     }
-    (func.value_type(source) == Type::I8 && possible(func, source, DEPTH) == 1).then_some(source)
+    (func.value_type(source) == Type::I8 && possible_bits(func, source) == 1).then_some(source)
 }
 
 /// A choice on a 0/1 condition between two values that are 0 or 1 and of which
@@ -1264,7 +1270,7 @@ impl FlagChoice {
             (None, Some(1)) => (true, Some((BinaryOp::Or, flag(func, a)?))),
             _ => return None,
         };
-        if possible(func, cond, DEPTH) != 1 {
+        if possible_bits(func, cond) != 1 {
             return None;
         }
         if opposed {
@@ -1827,7 +1833,7 @@ fn simplify(func: &mut Function, inst: Inst, uses: Uses, canonical: bool) -> Opt
                     } else {
                         mask(func.value_type(arg))
                     };
-                    if possible(func, original, DEPTH) & !retained == 0 {
+                    if possible_bits(func, original) & !retained == 0 {
                         return Some((Rule::BoundedRoundTrip, Fold::Value(original)));
                     }
                 }

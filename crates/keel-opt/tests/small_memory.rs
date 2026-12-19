@@ -243,6 +243,15 @@ block1:
     }
 }
 
+fn load_widths(f: &keel_ir::Function) -> Vec<usize> {
+    f.layout_insts()
+        .filter_map(|(_, inst)| match f.inst_data(inst) {
+            InstData::Load { ty, .. } => Some(bytes(*ty)),
+            _ => None,
+        })
+        .collect()
+}
+
 #[test]
 fn byte_shift_snapshots_both_words_before_writing() {
     use keel_ir_interp::{Interpreter, Outcome, Val};
@@ -256,43 +265,75 @@ block0(v0: ptr, v1: i64):
     return
 }";
     let pass = ["short-record-copies"];
-    let mut module = keel_ir::parse(source).unwrap();
-    let before = module.to_string();
-    keel_opt::run_passes_for_target(&mut module, &pass, X86Sse2).unwrap();
-    assert_eq!(module.to_string(), before);
-    keel_opt::run_passes_for_target(&mut module, &pass, Aarch64Neon).unwrap();
-    keel_ir::verify_module(&module).unwrap();
-    let f = &module.functions[0];
-    let widths: Vec<_> = f
-        .layout_insts()
-        .filter_map(|(_, inst)| match f.inst_data(inst) {
-            InstData::Load { ty, .. } => Some(bytes(*ty)),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(widths, [4, 4, 2, 2, 1]);
-    for len in [0usize, 1, 2, 3, 4, 5, 7, 8, 9] {
-        let mut vm = Interpreter::for_function(f);
-        let mut expected: Vec<_> = (0..len as u8 + 2).collect();
-        let base = vm.memory_mut().alloc_bytes(&expected, 1);
-        let result = vm.call("shift", &[Val::Ptr(base + 1), Val::I64(len as u64)]);
-        assert!(matches!(result, Outcome::Return(_)), "{result:?}");
-        expected.copy_within(2.., 1);
-        assert_eq!(
-            vm.memory()
-                .read(base, expected.len().try_into().unwrap())
-                .unwrap(),
-            expected
-        );
+    for (offset, swap) in [(1, false), (1, true), (-2, false), (7, true)] {
+        let mut text = source.replace("iconst.i64 1", &format!("iconst.i64 {offset}"));
+        if swap {
+            text = text.replace("memmove(v0, v3", "memmove(v3, v0");
+        }
+        let mut module = keel_ir::parse(&text).unwrap();
+        let before = module.to_string();
+        keel_opt::run_passes_for_target(&mut module, &pass, X86Sse2).unwrap();
+        assert_eq!(module.to_string(), before);
+        keel_opt::run_passes_for_target(&mut module, &pass, Aarch64Neon).unwrap();
+        keel_ir::verify_module(&module).unwrap();
+        let f = &module.functions[0];
+        assert_eq!(load_widths(f), [4, 4, 2, 2, 1], "{text}");
+        for len in [0usize, 1, 2, 3, 4, 5, 7, 8, 9] {
+            let mut vm = Interpreter::for_function(f);
+            let arg = 1 + (-offset).max(0) as usize;
+            let other = 1 + offset.max(0) as usize;
+            let (src, dst) = if swap { (arg, other) } else { (other, arg) };
+            let mut expected: Vec<_> = (0..(len + src.max(dst)) as u8).collect();
+            let base = vm.memory_mut().alloc_bytes(&expected, 1);
+            let result = vm.call(
+                "shift",
+                &[Val::Ptr(base + arg as u64), Val::I64(len as u64)],
+            );
+            assert!(matches!(result, Outcome::Return(_)), "{result:?}");
+            expected.copy_within(src..src + len, dst);
+            assert_eq!(
+                vm.memory().read(base, expected.len() as u64).unwrap(),
+                expected
+            );
+        }
+        let once = module.to_string();
+        keel_opt::run_passes_for_target(&mut module, &pass, Aarch64Neon).unwrap();
+        assert_eq!(module.to_string(), once);
     }
-    let once = module.to_string();
-    keel_opt::run_passes_for_target(&mut module, &pass, Aarch64Neon).unwrap();
-    assert_eq!(module.to_string(), once);
 
-    let mut other = keel_ir::parse(&source.replace("iconst.i64 1", "iconst.i64 2")).unwrap();
-    let before = other.to_string();
-    keel_opt::run_passes_for_target(&mut other, &pass, Aarch64Neon).unwrap();
-    assert_eq!(other.to_string(), before);
+    for offset in [0, 8, -8, i64::MIN] {
+        let mut other =
+            keel_ir::parse(&source.replace("iconst.i64 1", &format!("iconst.i64 {offset}")))
+                .unwrap();
+        let before = other.to_string();
+        keel_opt::run_passes_for_target(&mut other, &pass, Aarch64Neon).unwrap();
+        assert_eq!(other.to_string(), before);
+    }
+}
+
+#[test]
+fn scaled_shifts_only_test_possible_lengths() {
+    use keel_opt::VectorTarget::Aarch64Neon;
+
+    for (scale, widths) in [(1, &[4, 4, 2][..]), (2, &[4, 4]), (3, &[8]), (4, &[])] {
+        let mut module = keel_ir::parse(&format!(
+            "func @shift(ptr, i32) {{
+block0(v0: ptr, v1: i32):
+    v2 = iconst.i64 2
+    v3 = ptradd v0, v2
+    v4 = iconst.i32 {scale}
+    v5 = shl v1, v4
+    v6 = sext.i64 v5
+    intrinsic memmove(v3, v0, v6)
+    return
+}}"
+        ))
+        .unwrap();
+        keel_opt::run_passes_for_target(&mut module, &["short-record-copies"], Aarch64Neon)
+            .unwrap();
+        keel_ir::verify_module(&module).unwrap();
+        assert_eq!(load_widths(&module.functions[0]), widths, "{module}");
+    }
 }
 
 #[test]
@@ -350,6 +391,58 @@ block0(v0: ptr, v1: ptr, v2: i64):
         let before = module.to_string();
         keel_opt::run_passes_for_target(&mut module, &pass, target).unwrap();
         assert_eq!(module.to_string(), before);
+    }
+}
+
+#[test]
+fn stack_buffer_accepts_incoming_copies_and_overlapping_moves() {
+    use keel_ir_interp::{Interpreter, Outcome, Val};
+    use keel_opt::VectorTarget::Aarch64Neon;
+
+    let source = "func @slide(ptr, ptr, i64) {
+    ss0 = stack_slot 32, align 1
+block0(v0: ptr, v1: ptr, v2: i64):
+    v3 = stack_addr ss0
+    v4 = iconst.i64 8
+    v5 = ptradd v3, v4
+    v6 = iadd v2, v4
+    intrinsic memcpy(v3, v0, v6)
+    intrinsic memmove(v3, v5, v2)
+    intrinsic memcpy(v1, v3, v2)
+    return
+}";
+    let mut module = keel_ir::parse(source).unwrap();
+    keel_opt::run_passes_for_target(&mut module, &["short-record-copies"], Aarch64Neon).unwrap();
+    keel_ir::verify_module(&module).unwrap();
+    let f = &module.functions[0];
+    // The incoming copy and overlapping move use both sites in the budget.
+    // The final copy still leads directly to the return.
+    assert_eq!(f.blocks().count(), 11);
+    let exit = f
+        .layout_insts()
+        .find(|&(_, i)| matches!(f.inst_data(i), InstData::Return { .. }))
+        .unwrap()
+        .0;
+    assert!(matches!(
+        f.inst_data(f.block_insts(exit)[0]),
+        InstData::Intrinsic {
+            id: keel_ir::Intrinsic::Memcpy,
+            ..
+        }
+    ));
+    let input: Vec<_> = (0..32u8).collect();
+    for len in [0, 7, 8, 9, 15, 16, 17, 24] {
+        let mut vm = Interpreter::for_function(f);
+        let src = vm.memory_mut().alloc_bytes(&input[..len + 8], 1);
+        let mut expected = [0xa5; 26];
+        let dst = vm.memory_mut().alloc_bytes(&expected, 1);
+        let result = vm.call(
+            "slide",
+            &[Val::Ptr(src), Val::Ptr(dst + 1), Val::I64(len as u64)],
+        );
+        assert!(matches!(result, Outcome::Return(_)), "{result:?}");
+        expected[1..1 + len].copy_from_slice(&input[8..8 + len]);
+        assert_eq!(vm.memory().read(dst, 26).unwrap(), expected);
     }
 }
 
