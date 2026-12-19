@@ -2138,6 +2138,11 @@ impl<'a> FunctionCompiler<'a> {
                                 &call_inputs,
                                 !self.fast_allocation,
                             );
+                            if self.selection.mask_tests.values().any(|(source, _)| {
+                                matches!(source, crate::select::MaskTestSource::EqualBytes { .. })
+                            }) {
+                                late_moves::hoist_scan_words(program, func);
+                            }
                         }
                     }
                     // Finish fixed-frame displacement changes before pricing short jumps.

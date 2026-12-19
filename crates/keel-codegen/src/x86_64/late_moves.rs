@@ -677,6 +677,133 @@ pub(super) fn shorten_zero_extended(program: &mut Program) {
     remove_marked(program, removed.into_iter());
 }
 
+/// Cache the comparison word across a short byte scan. Check the final
+/// instructions so edge copies, reloads and alternate entries are visible.
+pub(super) fn hoist_scan_words(program: &mut Program, func: &keel_ir::Function) {
+    use keel_ir::{InstData, Type};
+    // Only direct control flow and integer leaves. No allocated value or
+    // incoming vararg needs XMM0, which saves two REX prefixes in the loop.
+    if func.sig.variadic
+        || !func
+            .value_types()
+            .all(|ty| matches!(ty, Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::Ptr))
+        || func.layout_insts().any(|(_, i)| {
+            let data = func.inst_data(i);
+            data.call_args().is_some()
+                || (data.is_terminator()
+                    && !matches!(
+                        data,
+                        InstData::Jump { .. }
+                            | InstData::Brif { .. }
+                            | InstData::Return { .. }
+                            | InstData::Trap
+                    ))
+        })
+    {
+        return;
+    }
+    let items = &mut program.items;
+    for start in 0..items.len() {
+        let [
+            Item::Directive(Directive::Align(5)),
+            Item::Label(header),
+            ..,
+        ] = &items[start..]
+        else {
+            continue;
+        };
+        let mut body = items
+            .iter()
+            .enumerate()
+            .skip(start + 2)
+            .filter(|(_, item)| !comment(item));
+        let mut next = || {
+            let (index, Item::X86Instruction(inst)) = body.next()? else {
+                return None;
+            };
+            Some((index, inst.opcode, inst.operands.as_slice()))
+        };
+        use Operand::{Memory, Register as Reg};
+        let (
+            Some((setup, Opcode::Movq, [Reg(word), Reg(src)])),
+            Some((load, Opcode::Movq, [Reg(data), Memory(_)])),
+            Some((compare, Opcode::Pcmpeqb, [Reg(lhs), Reg(rhs)])),
+            Some((extract, Opcode::Pmovmskb, [Reg(bits), Reg(result)])),
+        ) = (next(), next(), next(), next())
+        else {
+            continue;
+        };
+        if *word != super::xmm(super::FS0)
+            || *data != super::xmm(super::FS1)
+            || word != lhs
+            || data != rhs
+            || result != word
+            || src.class != RegisterClass::Gpr
+            || register_mask(*bits) == register_mask(*src)
+        {
+            continue;
+        }
+        // Permit one fall-through latch. It must leave the search word
+        // unchanged in both the source register and the cached XMM register.
+        let mut inner = None;
+        let mut back = None;
+        for (index, item) in body.take(10) {
+            match item {
+                Item::Label(name) if inner.is_none() => inner = Some(name),
+                Item::X86Instruction(inst) => match (inst.opcode, inst.operands.as_slice()) {
+                    (Opcode::Test | Opcode::Cmp, _) => {}
+                    (Opcode::Add | Opcode::Sub, [Reg(r), Operand::Immediate(_)])
+                        if register_mask(*r) != register_mask(*src) => {}
+                    (Opcode::Jcc(_), [Operand::Immediate(a)]) => {
+                        if a.expression.add.as_ref() == Some(header) {
+                            back = Some(index);
+                            break;
+                        }
+                    }
+                    _ => break,
+                },
+                _ => break,
+            }
+        }
+        let Some(back) = back else { continue };
+        // Every entry except this backedge must execute the setup.
+        if items.iter().enumerate().any(|(index, item)| {
+            let Item::X86Instruction(inst) = item else {
+                return false;
+            };
+            if !matches!(inst.opcode, Opcode::Jcc(_) | Opcode::Jmp) {
+                return false;
+            }
+            let [Operand::Immediate(a)] = inst.operands.as_slice() else {
+                return true;
+            };
+            index != back
+                && a.expression
+                    .add
+                    .as_ref()
+                    .is_some_and(|name| name == header || inner == Some(name))
+        }) {
+            continue;
+        }
+
+        // PCMPEQB is symmetric. Overwrite the loaded bytes, not the word.
+        let cached = *word;
+        let temp = super::xmm(0);
+        for (index, operand, reg) in [
+            (load, 0, temp),
+            (compare, 0, temp),
+            (compare, 1, cached),
+            (extract, 1, temp),
+        ] {
+            let Item::X86Instruction(inst) = &mut items[index] else {
+                unreachable!()
+            };
+            inst.operands[operand] = Reg(reg);
+        }
+        items[start..=setup].rotate_right(1);
+    }
+}
+
 fn live_after(items: &[Item], return_gprs: u32, call_inputs: &[Option<u64>]) -> Vec<u64> {
     let mut call_inputs = call_inputs.iter().copied();
     let labels: FxHashMap<&str, usize> = items
@@ -1450,6 +1577,46 @@ mod tests {
                 true,
             );
             assert_eq!(program, initial, "{input}");
+        }
+    }
+
+    #[test]
+    fn a_cached_scan_word_requires_a_stable_register_and_one_entry() {
+        let module = keel_ir::parse("func @f() {\nblock0:\n return\n}").unwrap();
+        let body = ".Lscan:
+            movq xmm13, rsi
+            movq xmm14, qword ptr [rdi]
+            pcmpeqb xmm13, xmm14
+            pmovmskb eax, xmm13
+            test al, al
+            jne .Lexit
+        .Lstep:
+            add rdi, 8
+            sub rdx, 8
+            cmp rdx, 8
+            jae .Lscan
+        .Lexit:
+            ret";
+        for (source, cached) in [
+            (body.to_owned(), true),
+            (body.replace("add rdi", "add rsi"), false),
+            (body.replace("eax", "esi"), false),
+            (format!("je .Lscan\n{body}"), false),
+            (format!("je .Lstep\n{body}"), false),
+            (body.replace("add rdi", "mov rsi, r8\nadd rdi"), false),
+        ] {
+            let mut program = parse_program(&source).unwrap();
+            let label = program
+                .items
+                .iter()
+                .position(|item| matches!(item, Item::Label(_)))
+                .unwrap();
+            program
+                .items
+                .insert(label, Item::Directive(Directive::Align(5)));
+            let before = program.clone();
+            hoist_scan_words(&mut program, &module.functions[0]);
+            assert_eq!(program != before, cached, "{source}");
         }
     }
 

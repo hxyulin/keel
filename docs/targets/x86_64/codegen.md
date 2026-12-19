@@ -408,6 +408,12 @@ a named [cover](../../compiler/design.md) that `--isel all,-<name>` turns off:
   mask bits can differ. Other uses of the intermediate results keep the
   scalar sequence. Small call-free loops with this comparison follow the
   same 32-byte header alignment policy as word-comparison loops.
+  In integer leaf functions, a short scan can keep the search word in
+  XMM13 across iterations. After allocation Keel checks that the loop
+  has a single backedge, no other branch into the loop body and no
+  update to the search register. It moves the word into XMM13 before
+  the aligned header and uses XMM0 for the loaded bytes. The shorter
+  encodings save two REX prefixes in the common case.
 - **Signed loads.** An ordinary i8, i16 or i32 load followed by a sign extension
   to i32 or i64, with one use of the loaded value and identical source locations,
   becomes one `movsx` or `movsxd` with a memory operand. The address is read

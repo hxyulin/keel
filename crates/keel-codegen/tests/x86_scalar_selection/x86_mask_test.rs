@@ -186,6 +186,89 @@ int main(void) {
 }
 
 #[test]
+fn a_word_scan_reuses_the_needle_across_iterations() {
+    let source = "func @scan(ptr, i64, i64) -> i64 cc(c) {
+block0(v0: ptr, v1: i64, v2: i64):
+ v3 = iconst.i64 72340172838076673
+ v4 = iconst.i64 -9187201950435737472
+ jump block1(v0, v2)
+block1(v5: ptr, v6: i64):
+ v7 = load.i64 align 1 v5
+ v8 = xor v1, v7
+ v9 = bnot v8
+ v10 = isub v8, v3
+ v11 = and v10, v9
+ v12 = and v11, v4
+ brif v12, block3, block2
+block2:
+ v13 = iconst.i64 8
+ v14 = ptradd v5, v13
+ v15 = isub v6, v13
+ v16 = icmp.uge v15, v13
+ brif v16, block1(v14, v15), block4
+block3:
+ return v6
+block4:
+ v18 = iconst.i64 0
+ return v18
+}";
+    let emit = |src| {
+        compile(
+            src,
+            &SelectionTier::Full,
+            AllocationTier::Bounded,
+            &keel_codegen::x86_64::REGISTERS,
+            Features::for_level(CpuLevel::V1),
+        )
+    };
+    let (text, object) = emit(source);
+    let (entry, body) = text.split_once(".p2align\t5").unwrap();
+    assert!(
+        entry.contains("\tmovq\txmm13,") && body.contains("\tpcmpeqb\txmm0, xmm13"),
+        "{text}"
+    );
+    let mixed = source
+        .replace("ptr, i64, i64)", "ptr, i64, i64, f64)")
+        .replace("v2: i64):", "v2: i64, v17: f64):");
+    let (fallback, _) = emit(&mixed);
+    assert!(
+        fallback
+            .split_once(".p2align\t5")
+            .unwrap()
+            .1
+            .contains("\tmovq\txmm13,"),
+        "{fallback}"
+    );
+    keel_test_support::native_program!("scan-words")
+        .file("scan.o", object)
+        .file(
+            "main.c",
+            r#"
+#include <stdint.h>
+#include <sys/mman.h>
+#include <unistd.h>
+extern uint64_t scan(const unsigned char *, uint64_t, uint64_t);
+int main(void) {
+    long n = sysconf(_SC_PAGESIZE);
+    if (n < 32) return 1;
+    unsigned char *m = mmap(0, 2*n, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0);
+    if (m == MAP_FAILED || mprotect(m+n, n, PROT_NONE)) return 2;
+    unsigned char *p = m+n-32;
+    uint64_t word = UINT64_C(0x80ff7f000201fe03);
+    for (int pos = -1; pos < 32; ++pos) {
+        for (int i = 0; i < 32; ++i)
+            p[i] = (word >> (8*(i%8))) ^ (i == pos ? 0 : 1);
+        if (scan(p, word, 32) != (pos < 0 ? 0 : 32 - 8*(pos/8))) return 3;
+    }
+    return 0;
+}
+"#,
+        )
+        .link(["main.c", "scan.o"])
+        .check();
+}
+
+#[test]
 fn size_tests_use_the_narrowest_exact_width() {
     use keel_test_support::native_program;
 
