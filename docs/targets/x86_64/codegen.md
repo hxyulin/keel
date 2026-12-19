@@ -41,9 +41,13 @@ roles and the frame layout. The rules that differ from AArch64:
   has an audited lowering. Trailing-zero counts use them for the zero-input
   fallback. Variable shifts that use CL reserve
   rcx, and hardware scalar division and high multiply reserve the registers
-  they write. Indexed memory recipes, aggregate calls, i128 lowering,
-  atomics, inline assembly, x87 and system intrinsics retain the default
-  effect.
+  they write. Indexed loads and mask tests can reload the base and index
+  into r10 and r11. Standalone indexed byte and 16-bit loads keep the
+  default register effect. Indexed stores, arithmetic and register comparisons
+  keep r10 available for data and reserve rdx for the index. A fused
+  comparison reserves it at the branch or select that reads memory.
+  Aggregate calls, i128 lowering, atomics, inline assembly, x87 and
+  system intrinsics retain the default effect.
 - In large dense dispatch functions, Bounded speed code can compare a spilled
   scalar condition directly to zero at the condition's width.
 - An RBP frame keeps fixed slots reachable when a dynamic allocation moves

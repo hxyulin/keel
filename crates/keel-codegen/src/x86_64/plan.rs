@@ -1093,7 +1093,7 @@ pub(super) fn audit_boundaries(
     }
 }
 
-/// Expose registers for scalar recipes that use only R10 and R11.
+/// Reserve only the fixed registers a scalar sequence can overwrite.
 pub(super) fn audit_scalar(
     func: &Function,
     covers: &mut Covers,
@@ -1107,140 +1107,126 @@ pub(super) fn audit_scalar(
             continue;
         }
         let effect = {
-            let indexed = |addr| {
-                selection
+            // Indexed loads and tests can reload both leaves into R10/R11.
+            // A store, ALU accumulator or comparison operand can occupy R10,
+            // so those addresses need R11/RDX instead. Charge a fused compare
+            // to its consumer, where the address actually gets evaluated.
+            let data_effect = |addr| {
+                if selection
                     .indexed_addresses
                     .contains_key(&func.resolve(addr))
+                {
+                    1 << RDX
+                } else {
+                    0
+                }
             };
             let plain_cmp = |i| {
                 matches!(func.inst_data(i), InstData::Icmp { args, .. } if integer(ty(args[0])))
                     && !selection.conditions.contains_key(&i)
-                    && !selection.mask_tests.contains_key(&i)
-                    && !selection
-                        .compare_memory
-                        .get(&i)
-                        .is_some_and(|&addr| indexed(addr))
-                    && !selection
-                        .compare_memory_immediate
-                        .get(&i)
-                        .is_some_and(|&(addr, _, _)| indexed(addr))
+            };
+            let compare_effect = |i| {
+                selection
+                    .compare_memory
+                    .get(&i)
+                    .copied()
+                    .map_or(0, data_effect)
             };
             match *func.inst_data(inst) {
                 InstData::Iconst { ty, .. } if integer(ty) => 0,
                 InstData::SymbolAddr { .. } | InstData::StackAddr { .. } => 0,
-                InstData::Convert { ty: dest, arg, .. } if integer(dest) && integer(ty(arg)) => {
-                    if selection
-                        .signed_loads
-                        .get(&inst)
-                        .is_some_and(|&(addr, _)| indexed(addr))
-                    {
-                        continue;
-                    }
-                    0
-                }
-                InstData::Binary { op, args } if integer(ty(args[0])) => {
-                    if selection
+                InstData::Convert { ty: dest, arg, .. } if integer(dest) && integer(ty(arg)) => 0,
+                InstData::Binary { op, args } if integer(ty(args[0])) => match op {
+                    BinaryOp::Isub if selection.division_remainders.contains_key(&inst) => 1 << RDX,
+                    BinaryOp::Iadd
+                    | BinaryOp::Isub
+                    | BinaryOp::Imul
+                    | BinaryOp::Ptradd
+                    | BinaryOp::And
+                    | BinaryOp::Or
+                    | BinaryOp::Xor => selection
                         .binary_memory
                         .get(&inst)
-                        .is_some_and(|&addr| indexed(addr))
-                    {
-                        continue;
-                    }
-                    match op {
-                        BinaryOp::Iadd
-                        | BinaryOp::Imul
-                        | BinaryOp::Ptradd
-                        | BinaryOp::And
-                        | BinaryOp::Or
-                        | BinaryOp::Xor => 0,
-                        BinaryOp::Isub => {
-                            if selection.division_remainders.contains_key(&inst) {
-                                1 << RDX
-                            } else {
-                                0
-                            }
-                        }
-                        BinaryOp::Shl
-                        | BinaryOp::Ushr
-                        | BinaryOp::Sshr
-                        | BinaryOp::Rotl
-                        | BinaryOp::Rotr => {
-                            if folded_imm(func, func.inst_data(inst)).is_some()
-                                || features.bmi2
-                                    && matches!(op, BinaryOp::Shl | BinaryOp::Ushr | BinaryOp::Sshr)
-                            {
-                                0
-                            } else {
-                                1 << RCX
-                            }
-                        }
-                        BinaryOp::Smulhi | BinaryOp::Umulhi => {
-                            if narrow_bits(ty(args[0])).is_some() {
-                                1 << RAX
-                            } else {
-                                (1 << RAX) | (1 << RDX)
-                            }
-                        }
-                        BinaryOp::Sdiv | BinaryOp::Srem | BinaryOp::Udiv | BinaryOp::Urem
-                            if reducible_divisor(func, func.inst_data(inst)).is_none() =>
+                        .copied()
+                        .map_or(0, data_effect),
+                    BinaryOp::Shl
+                    | BinaryOp::Ushr
+                    | BinaryOp::Sshr
+                    | BinaryOp::Rotl
+                    | BinaryOp::Rotr => {
+                        if folded_imm(func, func.inst_data(inst)).is_some()
+                            || features.bmi2
+                                && matches!(op, BinaryOp::Shl | BinaryOp::Ushr | BinaryOp::Sshr)
                         {
+                            0
+                        } else {
+                            1 << RCX
+                        }
+                    }
+                    BinaryOp::Smulhi | BinaryOp::Umulhi => {
+                        if narrow_bits(ty(args[0])).is_some() {
+                            1 << RAX
+                        } else {
                             (1 << RAX) | (1 << RDX)
                         }
-                        _ => continue,
                     }
-                }
-                InstData::Load { addr, ty, .. }
-                    if ty != Type::I128 && ty != Type::F80 && !indexed(addr) =>
+                    BinaryOp::Sdiv | BinaryOp::Srem | BinaryOp::Udiv | BinaryOp::Urem
+                        if reducible_divisor(func, func.inst_data(inst)).is_none() =>
+                    {
+                        (1 << RAX) | (1 << RDX)
+                    }
+                    _ => continue,
+                },
+                // Keep the original allocation for indexed byte and word
+                // loads. Widening those regressed byte-table lookup loops.
+                InstData::Load { ty, addr, .. }
+                    if !matches!(ty, Type::I128 | Type::F80)
+                        && (!matches!(ty, Type::I8 | Type::I16)
+                            || !selection
+                                .indexed_addresses
+                                .contains_key(&func.resolve(addr))) =>
                 {
                     0
                 }
                 InstData::Store { value, addr, .. }
-                    if !matches!(ty(value), Type::I128 | Type::F80) && !indexed(addr) =>
+                    if !matches!(ty(value), Type::I128 | Type::F80) =>
                 {
-                    0
+                    data_effect(addr)
                 }
                 InstData::Unary {
                     op: UnaryOp::Ctz,
                     arg,
                 } if integer(ty(arg)) => 0,
-                InstData::Icmp { .. } if plain_cmp(inst) => 0,
+                InstData::Icmp { .. } if plain_cmp(inst) => compare_effect(inst),
                 InstData::Select {
                     args: [cond, yes, _],
                 } if integer(ty(cond))
                     && (integer(ty(yes)) || matches!(ty(yes), Type::F32 | Type::F64)) =>
                 {
-                    if let Some(&compare) = selection.select_compares.get(&inst) {
-                        if !plain_cmp(compare)
-                            && !(matches!(ty(yes), Type::F32 | Type::F64)
-                                && matches!(func.inst_data(compare), InstData::Fcmp { .. }))
+                    match selection.select_compares.get(&inst) {
+                        Some(&compare)
+                            if matches!(ty(yes), Type::F32 | Type::F64)
+                                && matches!(func.inst_data(compare), InstData::Fcmp { .. }) =>
                         {
-                            continue;
+                            0
                         }
-                    } else if matches!(selection.mask_tests.get(&inst),
-                        Some(&(crate::select::MaskTestSource::Memory { addr, .. }, _)) if indexed(addr))
-                    {
-                        continue;
+                        Some(&compare) if plain_cmp(compare) => compare_effect(compare),
+                        Some(_) => continue,
+                        None => 0,
                     }
-                    0
                 }
-                InstData::Brif { cond, .. }
-                    if integer(ty(cond)) && !selection.mask_tests.contains_key(&inst) =>
-                {
+                InstData::Brif { cond, .. } if integer(ty(cond)) => {
                     let cond = func.resolve(cond);
-                    if selection
-                        .memory_update_branches
-                        .get(&inst)
-                        .is_some_and(|plan| indexed(plan.addr))
-                        || selection
-                            .compare_memory_immediate
-                            .get(&inst)
-                            .is_some_and(|&(addr, _, _)| indexed(addr))
-                        || covers.fused_compares.contains(&cond)
-                            && !matches!(func.value_def(cond), ValueDef::Result(compare, _) if plain_cmp(compare))
-                    {
-                        continue;
+                    if covers.fused_compares.contains(&cond) {
+                        match func.value_def(cond) {
+                            ValueDef::Result(compare, _) if plain_cmp(compare) => {
+                                compare_effect(compare)
+                            }
+                            _ => continue,
+                        }
+                    } else {
+                        0
                     }
-                    0
                 }
                 InstData::Switch { arg, .. } if integer(ty(arg)) => 0,
                 InstData::Trap => 0,

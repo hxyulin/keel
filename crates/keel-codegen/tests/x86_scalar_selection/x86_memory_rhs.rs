@@ -527,6 +527,8 @@ fn native_independent_c_oracle_arithmetic_normalization_compares_and_fault_order
         (SelectionOptions::ALL, AllocationTier::Fast, 1),
         (SelectionOptions::ALL, AllocationTier::Full, 1),
         (SelectionOptions::ALL, AllocationTier::Full, 2),
+        #[cfg(target_arch = "x86_64")]
+        (SelectionOptions::ALL, AllocationTier::Bounded, 0),
         (
             SelectionOptions {
                 folded_operands: false,

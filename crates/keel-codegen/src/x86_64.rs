@@ -5380,7 +5380,7 @@ impl<'a> FunctionCompiler<'a> {
             crate::select::MaskTestSource::EqualBytes { word, addr } => {
                 let a = self.use_reg(word, self.scratch0());
                 self.emit(Opcode::Movq, [asm_arg(xmm(FS0)), asm_arg(r64(a))]);
-                let at = self.mem(addr, self.scratch1(), Type::I64);
+                let at = self.mem(addr, self.scratch0(), Type::I64);
                 self.emit(Opcode::Movq, [asm_arg(xmm(FS1)), asm_arg(&at)]);
                 self.emit(Opcode::Pcmpeqb, [asm_arg(xmm(FS0)), asm_arg(xmm(FS1))]);
                 let bits = self.scratch0();
@@ -5909,14 +5909,21 @@ impl<'a> FunctionCompiler<'a> {
             .indexed_addresses
             .get(&self.func.resolve(addr))
         {
-            // Store/CMP data and ALU accumulators stay in S0 or allocated
-            // registers. S1/S2 are reserved, never allocation destinations,
-            // and use_reg/rematerialize write only their requested scratch.
-            // Keep reloads distinct even when both leaves spill. The memory
-            // instruction reads both leaves before writing a load/ALU result,
-            // so a coalesced lhs/destination may also supply an address leaf.
-            let base = self.use_reg(address.base, S1);
-            let index = self.use_reg(address.index, S2);
+            // Both leaves can spill. The memory instruction consumes them
+            // before it writes a result, but an input in R10 must survive.
+            let [base_scratch, index_scratch] = if !self.audited_scratch {
+                [S1, S2]
+            } else if scratch == R10 {
+                [R10, S3]
+            } else {
+                debug_assert!(
+                    self.current_inst
+                        .is_some_and(|inst| self.selection.gpr_effect(inst) & (1 << RDX) != 0)
+                );
+                [S3, RDX]
+            };
+            let base = self.use_reg(address.base, base_scratch);
+            let index = self.use_reg(address.index, index_scratch);
             let mut at = memory(r64(base), i128::from(address.displacement));
             at.index = Some(r64(index));
             at.scale = 1u8 << address.shift;

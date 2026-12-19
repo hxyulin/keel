@@ -267,6 +267,94 @@ fn compare_memory_composes_with_indexed_leaves_and_branch_fusion() {
 }
 
 #[test]
+fn spilled_indexed_operands_preserve_live_branch_arguments() {
+    use keel_codegen::regalloc::{Allocation, AllocationInput, Loc};
+
+    // Spill the address leaves and the optional comparison operand. Let
+    // Bounded decide where the branch arguments in RDX and RCX can stay.
+    struct SpillInputs;
+    impl RegisterAllocator for SpillInputs {
+        fn name(&self) -> &'static str {
+            AllocationTier::Bounded.name()
+        }
+        fn allocate(&self, input: &AllocationInput<'_>) -> Allocation {
+            let mut alloc = AllocationTier::Bounded.allocate(input);
+            let params = input.func.block_params(input.func.entry_block().unwrap());
+            for &value in params[..2].iter().chain(&params[4..]) {
+                if alloc.loc(value).is_none() {
+                    continue;
+                }
+                alloc.locs[0][value.index()] = Some(Loc::Stack(alloc.spill_slots));
+                alloc.spill_slots += 1;
+            }
+            alloc
+        }
+    }
+
+    // CMP needs a third register for its left operand. A volatile load
+    // cannot fold into TEST and must reload the address on its own.
+    for (name, condition, address) in [
+        (
+            "byte",
+            "v7 = load.i8 volatile v6\n v8 = iconst.i8 8\n v9 = and v7, v8",
+            "byte ptr [rcx + rdx * 8]",
+        ),
+        (
+            "load",
+            "v7 = load.i64 volatile v6\n v8 = iconst.i64 8\n v9 = and v7, v8",
+            "[r10 + r11 * 8]",
+        ),
+        (
+            "test",
+            "v7 = load.i64 v6\n v8 = iconst.i64 8\n v9 = and v7, v8",
+            "test\tqword ptr [r10 + r11 * 8]",
+        ),
+        (
+            "cmp",
+            "v7 = load.i64 v6\n v9 = icmp.eq v11, v7",
+            "cmp\tr10, qword ptr [r11 + rdx * 8]",
+        ),
+    ] {
+        let m = module(&format!(
+            "func @choose(ptr, i64, i64, i64, i64) -> i64 cc(c) {{
+block0(v0: ptr, v1: i64, v2: i64, v3: i64, v11: i64):
+ jump block1
+block1:
+ v4 = iconst.i64 3
+ v5 = shl v1, v4
+ v6 = ptradd v0, v5
+ {condition}
+ brif v9, block2(v2), block2(v3)
+block2(v10: i64):
+ return v10
+}}"
+        ));
+        let (text, object) = compile_allocator(
+            &m,
+            SelectionOptions::ALL,
+            &SpillInputs,
+            &keel_codegen::x86_64::REGISTERS,
+        );
+        assert!(text.contains(address), "{text}");
+        keel_test_support::native_program!(format!("indexed-{name}-spills"))
+            .file("choose.o", object)
+            .file(
+                "main.c",
+                r#"
+#include <stdint.h>
+extern uint64_t choose(const uint64_t *, uint64_t, uint64_t, uint64_t, uint64_t);
+int main(void) {
+    const uint64_t words[] = {0, 8, 16};
+    return choose(words, 1, 42, 19, 8) != 42 || choose(words, 2, 42, 19, 8) != 19;
+}
+"#,
+            )
+            .link(["main.c", "choose.o"])
+            .check();
+    }
+}
+
+#[test]
 fn shared_shifts_and_load_destination_overlapping_either_address_leaf() {
     let shared = source("i64", 3)
         .replace(" v6 = shl v1, v3\n", "")
@@ -632,6 +720,8 @@ fn native_independent_c_oracles_exact_width_wrap_spills_and_fault_order() {
             (SelectionOptions::ALL, AllocationTier::Fast, true),
             (SelectionOptions::ALL, AllocationTier::Full, true),
             (SelectionOptions::ALL, AllocationTier::Full, false),
+            #[cfg(target_arch = "x86_64")]
+            (SelectionOptions::ALL, AllocationTier::Bounded, false),
         ]
         .into_iter()
         .enumerate()
