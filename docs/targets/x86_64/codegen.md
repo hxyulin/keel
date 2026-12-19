@@ -49,7 +49,13 @@ roles and the frame layout. The rules that differ from AArch64:
   Aggregate calls, i128 lowering, atomics, inline assembly, x87 and
   system intrinsics retain the default effect.
 - In large dense dispatch functions, Bounded speed code can compare a spilled
-  scalar condition directly to zero at the condition's width.
+  scalar condition directly to zero at the condition's width. It can also
+  recreate a local or ABI object's address with `lea` when that address
+  has its own spill slot and no other instruction writes the slot.
+  When a replicated switch uses a byte as its only key and passes the
+  same byte to the handlers as an i32, `movzx` can define both in the
+  handler register. The fetch reads the byte before advancing the cursor
+  in place. Other uses of the key keep the usual edge copies.
 - An RBP frame keeps fixed slots reachable when a dynamic allocation moves
   RSP. Outgoing arguments start at RSP. Eligible speed-preset functions
   use RSP for the whole frame.

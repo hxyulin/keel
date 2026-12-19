@@ -1091,6 +1091,7 @@ struct FunctionCompiler<'a> {
     audited_scratch: bool,
     allocation_index: Option<usize>,
     dispatch_tails: HashMap<Inst, Inst>,
+    byte_fetches: HashMap<Inst, dispatch_tail::ByteFetch>,
     jump_tables: Vec<String>,
     address_tables: Vec<(String, Vec<String>)>,
     switch_loops: std::cell::OnceCell<keel_ir::loops::LoopInfo>,
@@ -1299,7 +1300,7 @@ impl<'a> FunctionCompiler<'a> {
         let named = sysv::signature_arg_locs(&func.sig, &param_kinds(&func.sig));
         // One walk finds which (mostly rare) instruction kinds occur, so the
         // checks and covers below only scan functions that can match.
-        let facts = crate::kinds::FunctionFacts::new(func);
+        let mut facts = crate::kinds::FunctionFacts::new(func);
         let present = facts.kinds;
         let mut shape = plan::FunctionShape::of(func, &facts, call_alignment);
         // The bounded allocator can use its ordinary scratch and argument
@@ -1714,6 +1715,7 @@ impl<'a> FunctionCompiler<'a> {
         );
         let mut compiler = Self {
             dispatch_tails,
+            byte_fetches: HashMap::default(),
             jump_tables: Vec::new(),
             address_tables: Vec::new(),
             switch_loops: std::cell::OnceCell::new(),
@@ -1742,7 +1744,7 @@ impl<'a> FunctionCompiler<'a> {
             folded_values: fold::folded_values(
                 func,
                 &selection,
-                facts.fold_candidates,
+                std::mem::take(&mut facts.fold_candidates),
                 |data, out| fold_into(func, data, out),
             ),
             select_condition: "ne",
@@ -1833,6 +1835,12 @@ impl<'a> FunctionCompiler<'a> {
         };
         compiler.prepare_rflags_regions().map_err(err)?;
         compiler.prepare_string_port_io().map_err(err)?;
+        if !compiler.dispatch_tails.is_empty()
+            && compiler.selection.dispatch_spill_optimizations
+            && !func.attrs.preserve_memory_faults
+        {
+            compiler.plan_byte_fetches(facts.raw_uses());
+        }
         Ok(compiler)
     }
 
@@ -1984,6 +1992,9 @@ impl<'a> FunctionCompiler<'a> {
                     [asm_arg(r64(4)), asm_arg(-(self.frame_align as i64))],
                 );
                 self.emit(Opcode::Mov, [asm_arg(r64(r)), asm_arg(r64(4))]);
+            }
+            if compact_moves && self.selection.dispatch_spill_optimizations {
+                self.rematerialize_frame_addresses();
             }
             self.entry();
 
@@ -2330,6 +2341,7 @@ impl<'a> FunctionCompiler<'a> {
         for step in later {
             match step {
                 Later::Load(dst, ty, at) => self.load_into(dst, ty, &at),
+                Later::Address(Loc::Remat(_), _) => {}
                 Later::Address(dst, at) => self.address(dst, &at),
             }
         }
@@ -5157,6 +5169,7 @@ impl<'a> FunctionCompiler<'a> {
         dests: &[BlockCall],
         cases: &[i64],
         replica: bool,
+        byte_index: Option<u8>,
     ) {
         let offset = self.scratch0();
         let table_base = self.scratch1();
@@ -5164,6 +5177,9 @@ impl<'a> FunctionCompiler<'a> {
             self.goal == crate::CodegenGoal::Speed && !self.func.attrs.optnone;
         let (ty, x, plan, bounded) =
             self.prepare_switch(inst, arg, cases, offset, allow_large_padding);
+        // A fused fetch has already zero-extended the byte into the
+        // handler's register. The switch key has no other uses.
+        let x = byte_index.unwrap_or(x);
         let width = wide_ty(ty);
         let (min, span) = (plan.min, plan.span);
         // A value that fits a sign-extended 32-bit immediate.
@@ -5855,10 +5871,86 @@ impl<'a> FunctionCompiler<'a> {
         }
     }
 
+    // At emission the ABI areas have fixed offsets. Unlike an arbitrary
+    // pointer, their addresses can be reconstructed even after a call.
+    fn rematerialize_frame_addresses(&mut self) {
+        let f = self.func;
+        let alloc = &mut self.alloc;
+        if alloc.spill_slots == 0
+            || !self.selection.constraints().is_empty()
+            || f.attrs.preserve_memory_faults
+            || f.attrs.naked
+            || f.attrs.interrupt
+            || f.sig.returns_twice
+            || f.personality.is_some()
+            || !f.debug_vars.is_empty()
+        {
+            return;
+        }
+        let Some(entry) = f.entry_block() else { return };
+        if f.layout_insts().any(|(_, i)| {
+            f.inst_data(i)
+                .branch_dests()
+                .iter()
+                .any(|dest| dest.block == entry)
+        }) {
+            return;
+        }
+        // A physical reload can use a recipe only when its slot has one
+        // owner and no independent writer. Include sparse allocation edits.
+        let mut owners = vec![0u8; alloc.spill_slots as usize];
+        let mut note = |loc| {
+            if let Loc::Stack(s) = loc {
+                let count = &mut owners[s as usize];
+                *count = count.saturating_add(1);
+            }
+        };
+        for &loc in alloc.locs.iter().flatten().flatten() {
+            note(loc);
+        }
+        alloc.edits.for_each_binding(|_, loc| note(loc));
+        alloc.edits.for_each_transfer(|(dst, _)| note(dst));
+        let mut recipes = HashMap::default();
+        for (i, loc) in alloc.locs[0].iter_mut().enumerate() {
+            let Some(Loc::Stack(slot)) = *loc else {
+                continue;
+            };
+            if owners[slot as usize] != 1 {
+                continue;
+            }
+            let value = Value::new(i);
+            let fixed = match f.value_def(value) {
+                ValueDef::Param(block, index) if block == entry => matches!(
+                    self.named.locs[index as usize],
+                    ArgLoc::InRegs(_) | ArgLoc::SretRegs(_) | ArgLoc::OnStack(_)
+                ),
+                _ => stack_slot(f, value).is_some(),
+            };
+            if fixed {
+                recipes.insert(Loc::Stack(slot), Loc::Remat(value));
+                *loc = Some(Loc::Remat(value));
+            }
+        }
+        if !recipes.is_empty() {
+            alloc
+                .edits
+                .map_locations(|loc| recipes.get(&loc).copied().unwrap_or(loc));
+        }
+    }
+
     /// Recreates a pure value without changing flags: some lowering
     /// sequences load operands between a comparison and its conditional move.
     fn rematerialize(&mut self, d: u8, value: Value) {
         use crate::regalloc::{RematRecipe, remat_recipe};
+        if let ValueDef::Param(_, index) = self.func.value_def(value) {
+            crate::backend_profile::count(crate::backend_profile::Counter::RematStackAddresses);
+            let at = match self.named.locs[index as usize] {
+                ArgLoc::OnStack(offset) => self.incoming_stack(offset),
+                _ => self.frame(self.param_areas[index as usize].expect("planned ABI area")),
+            };
+            self.emit(Opcode::Lea, [asm_arg(r64(d)), asm_arg(at)]);
+            return;
+        }
         match remat_recipe(self.func, value).expect("valid rematerialization recipe") {
             RematRecipe::Iconst(bits) => {
                 crate::backend_profile::count(crate::backend_profile::Counter::RematConstants);

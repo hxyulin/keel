@@ -59,6 +59,9 @@ impl FunctionCompiler<'_> {
                 self.emit(Opcode::Jmp, [asm_arg(r64(R10))]);
                 self.resume_frame();
             }
+            InstData::Jump { .. } if self.byte_fetches.contains_key(&inst) => {
+                assert!(self.emit_dispatch_tail(inst));
+            }
             InstData::Jump { ref dest } => self.jump_successor(inst, dest),
             InstData::Brif { cond, ref dests } => {
                 // To the else-branch when the condition is zero, or when a
@@ -108,7 +111,7 @@ impl FunctionCompiler<'_> {
                     self.block_args(default, 0);
                     self.branch_unless_next(default.block);
                 } else {
-                    self.switch(inst, arg, dests, cases, false);
+                    self.switch(inst, arg, dests, cases, false, None);
                 }
             }
             InstData::Trap => self.emit(Opcode::Ud2, []),

@@ -247,24 +247,181 @@ block4:
             None
         };
         if let Some(native) = native {
-            use std::{fs, path::Path, process::Command};
-            let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
-                .join(format!("switch-dispatch-tails-{}", allocator.name()));
-            fs::create_dir_all(&dir).unwrap();
-            fs::write(dir.join("dispatch.o"), native).unwrap();
-            fs::write(dir.join("driver.c"), "long dispatch_key(long key) { return key; } long dispatch(long, int, long, long); int main(void) { for (long i = -1; i <= 64; ++i) for (int b = 0; b <= 1; ++b) if (dispatch(i,b,71,93) != (i >= 0 && i < 64 ? i : b ? 71 : 93)) return 1; return 0; }").unwrap();
-            let output = Command::new("clang")
-                .current_dir(&dir)
-                .args(["driver.c", "dispatch.o", "-o", "run"])
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "{}",
-                String::from_utf8_lossy(&output.stderr)
+            run_dispatch(
+                allocator.name(),
+                &native,
+                "long dispatch_key(long key) { return key; } long dispatch(long, int, long, long); int main(void) { for (long i = -1; i <= 64; ++i) for (int b = 0; b <= 1; ++b) if (dispatch(i,b,71,93) != (i >= 0 && i < 64 ? i : b ? 71 : 93)) return 1; return 0; }",
             );
-            assert!(Command::new(dir.join("run")).status().unwrap().success());
         }
+    }
+}
+
+fn run_dispatch(name: &str, object: &[u8], driver: &str) {
+    use std::{fs, path::Path, process::Command};
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("switch-dispatch-{name}"));
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("dispatch.o"), object).unwrap();
+    fs::write(dir.join("driver.c"), driver).unwrap();
+    let output = Command::new("clang")
+        .current_dir(&dir)
+        .args(["-O2", "driver.c", "dispatch.o", "-o", "run"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        Command::new(dir.join("run")).status().unwrap().success(),
+        "{name}"
+    );
+}
+
+#[test]
+fn x86_byte_dispatch_keeps_the_cursor_and_opcode_live() {
+    let cases = (0..64)
+        .map(|i| format!("{i}: case{i}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut source = format!(
+        "func @dispatch(ptr) -> i32 cc(c) {{
+entry(v0: ptr):
+    v1 = iconst.i64 0
+    v10 = iconst.i32 0
+    jump dispatch(v1, v0, v10, v0)
+fetch:
+    v2 = iconst.i64 1
+    v3 = ptradd v8, v2
+    v4 = load.i8 trap_ub v8
+    v5 = uext.i32 v4
+    v6 = uext.i64 v4
+    v11 = iconst.i64 2
+    v12 = ptradd v13, v11
+    jump dispatch(v6, v3, v5, v12)
+dispatch(v7: i64, v8: ptr, v9: i32, v13: ptr):
+    switch v7, done, [{cases}]
+done:
+    v14 = load.i8 trap_ub v13
+    v15 = uext.i32 v14
+    v16 = iadd v9, v15
+    return v16
+"
+    );
+    for i in 0..64 {
+        source.push_str(&format!("case{i}:\n    jump fetch\n"));
+    }
+    source.push('}');
+    let pipeline = CodegenPipeline {
+        selector: &SelectionTier::Full,
+        allocator: &AllocationTier::Bounded,
+    };
+    let pool = &keel_codegen::x86_64::REGISTERS;
+    let retained = source.replace(
+        "return v16",
+        "v17 = trunc.i32 v7\n    v18 = iadd v16, v17\n    return v18",
+    );
+    for (name, ir, factor) in [("single", source, 1), ("retained", retained, 2)] {
+        let module = keel_ir::parse(&ir).unwrap();
+        keel_ir::verify_module(&module).unwrap();
+        let text = keel_codegen::x86_64::compile_with_pipeline(&module, pool, &pipeline).unwrap();
+        let fetch = text
+            .split_once("= ptradd")
+            .unwrap()
+            .1
+            .split_once("\tjmp\t")
+            .unwrap()
+            .0;
+        // An extra user of the i64 key still needs its allocated register.
+        assert_eq!(
+            fetch.find("\tmovzx\t").unwrap() > fetch.find("# jump").unwrap(),
+            factor == 1,
+            "{fetch}"
+        );
+        if factor == 1 {
+            assert!(!fetch.contains("\tmov\t"), "{fetch}");
+        }
+        if cfg!(all(target_arch = "x86_64", target_os = "linux")) {
+            let driver = format!(
+                "int dispatch(const unsigned char *);
+                int main(void) {{
+                    for (int i = 64; i < 256; ++i) {{
+                        unsigned char code[] = {{0, 63, 7, i, 0, 0, 0, 0, 31}};
+                        if (dispatch(code) != i * {factor} + 31) return 1;
+                    }}
+                    return 0;
+                }}"
+            );
+            let object = keel_asm::x86::assemble_object(&text).unwrap();
+            run_dispatch(name, &object, &driver);
+        }
+    }
+}
+
+#[test]
+fn x86_dispatch_rebuilds_fixed_addresses_after_calls() {
+    let cases = (0..64)
+        .map(|i| format!("{i}: case{i}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut source = format!(
+        "decl @seed(ptr) -> i64 cc(c)
+decl @fill(ptr, ptr, ptr, ptr, ptr) cc(c)
+func @dispatch(ptr sret {{i64,i64}}, ptr byval {{i64,i64}}, ptr byval {{i64,i64,i64}}, ptr) cc(c) {{
+    ss0 = stack_slot 8, align 8
+entry(v0: ptr, v1: ptr, v2: ptr, v5: ptr):
+    v3 = stack_addr ss0
+    v4 = call @seed(v3)
+    switch v4, done, [{cases}]
+done:
+    call @fill(v0, v1, v2, v3, v5)
+    return
+"
+    );
+    for i in 0..64 {
+        source.push_str(&format!("case{i}:\n    jump done\n"));
+    }
+    source.push('}');
+    let module = keel_ir::parse(&source).unwrap();
+    keel_ir::verify_module(&module).unwrap();
+    let pipeline = CodegenPipeline {
+        selector: &SelectionTier::Full,
+        allocator: &AllocationTier::Bounded,
+    };
+    let pool = keel_codegen::regalloc::Pools {
+        callee_saved: &[],
+        ..keel_codegen::x86_64::REGISTERS
+    };
+    let text = keel_codegen::x86_64::compile_with_pipeline(&module, &pool, &pipeline).unwrap();
+    // The return area, both by-value arguments and the local are fixed.
+    // The final pointer comes from the caller and must survive seed.
+    let fill = text
+        .split_once("# call @fill")
+        .unwrap()
+        .1
+        .split_once("\tcall\t")
+        .unwrap()
+        .0;
+    assert_eq!(fill.matches("\tlea\t").count(), 4, "{fill}");
+    assert!(fill.contains("qword ptr [rbp"), "{fill}");
+    if cfg!(all(target_arch = "x86_64", target_os = "linux")) {
+        run_dispatch(
+            "fixed-addresses",
+            &keel_asm::x86::assemble_object(&text).unwrap(),
+            "typedef struct { long a, b; } Pair;
+             typedef struct { long x, y, z; } Triple;
+             Pair dispatch(Pair, Triple, long *);
+             long seed(long *slot) { *slot = 13; return 7; }
+             void fill(Pair *out, Pair *in, Triple *stack, long *slot, long *input) {
+                 out->a = in->b + stack->z + *input;
+                 out->b = in->a + stack->x + *slot;
+             }
+             int main(void) {
+                 long input = 19;
+                 Pair p = dispatch((Pair){3, 5}, (Triple){7, 11, 17}, &input);
+                 return p.a != 41 || p.b != 23;
+             }",
+        );
     }
 }
 
@@ -324,8 +481,9 @@ nonzero:
         let object = keel_asm::x86::assemble_program_object(&program).unwrap();
         assert_eq!(object, keel_asm::x86::assemble_object(&text).unwrap());
         if cfg!(all(target_arch = "x86_64", target_os = "linux")) {
-            let oracle = native_oracle::PreparedOracle::new(
-                "x86-dispatch-spill-test",
+            run_dispatch(
+                &format!("spill-{}", allocator.name()),
+                &object,
                 "#include <stdint.h>
                 int64_t dispatch_key(int64_t key) { return key; }
                 int32_t dispatch(int32_t, int64_t, int64_t);
@@ -337,9 +495,7 @@ nonzero:
                     }
                     return 0;
                 }",
-                &["-O2"],
             );
-            oracle.run(&object, allocator.name());
         }
     }
 }
