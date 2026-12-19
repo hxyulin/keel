@@ -365,6 +365,7 @@ dependencies = [
  "keel-link",
  "keel-object",
  "keel-opt",
+ "keel-pgo",
  "keel-test-support",
  "keel-util",
  "keel-wasm",
@@ -550,6 +551,14 @@ dependencies = [
  "keel-test-support",
  "keel-util",
  "profiling",
+]
+
+[[package]]
+name = "keel-pgo"
+version = "0.1.0"
+dependencies = [
+ "keel-c",
+ "keel-ir",
 ]
 
 [[package]]

@@ -13,6 +13,7 @@ experimental-regalloc = ["keel-codegen/experimental-regalloc"]
 profile-with-tracy = ["profiling/profile-with-tracy", "keel-opt/profile-with-tracy", "keel-codegen/profile-with-tracy", "dep:tracy-client"]
 
 [dependencies]
+keel-pgo = { path = "../keel-pgo" }
 memmap2 = "0.9"
 simdutf8 = "0.1"
 profiling.workspace = true

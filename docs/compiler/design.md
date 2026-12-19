@@ -33,6 +33,7 @@ points: the optimizer verifies every function a pass changed, and
 | `keel-ir` | IR types, text parser and printer, verifier, CFG, dominators and `LoopInfo` | `keel-asm-ir` (inline-asm register names), `keel-util` (hashing) | `parser::parse`, `verifier::verify_module` |
 | `keel-ir-interp` | Reference interpreter, a test oracle | `keel-ir` | `Interpreter` |
 | `keel-opt` | Passes, tiers and the pass manager | `keel-ir` | `Pipeline`, `PASSES` |
+| `keel-pgo` | Native profile instrumentation, merging and matching | `keel-ir`, `keel-c` | `generate`, `Profile::apply` |
 | `keel-codegen` | Instruction selection, covers, register allocation, frames and emission | `keel-ir`, `keel-asm-ir`, `keel-asm`, `keel-util` | `Request` |
 | [`keel-asm-ir`](../../crates/keel-asm-ir/README.md) | Structured assembly and the shared x86 tables | `keel-util` | `Program`, `Target` |
 | [`keel-asm`](../../crates/keel-asm/README.md) | AArch64 and x86-64 assemblers | `keel-asm-ir`, `keel-object`, `keel-util` | `ObjectAssembler::for_target` |
@@ -1142,7 +1143,15 @@ counters for edges into shared targets. A module initializer registers an
 exit writer using the hosted C library. It writes a versioned shard with
 target, function identity, control-flow hash and ordered 64-bit counters.
 
-Profile use attaches counts only to matching functions. After register
+Compiler clients call `keel_pgo::generate` on optimized IR and create the
+output directory before training. For a profile build, decode the shards
+with `Profile::decode`, combine them with `Profile::merge` and call
+`Profile::apply` at the same point in the pipeline. Pass the same unit
+identifier in both builds so local symbols match. Functions without a
+matching record or with no recorded executions keep the ordinary layout.
+The caller can use the first stale function name to issue one warning.
+
+After register
 allocation, the emitter joins jump and conditional edges into fallthrough
 chains in descending count order, keeping the entry block first. The
 allocator retains its original block numbering and chosen register homes.

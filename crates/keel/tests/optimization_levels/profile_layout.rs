@@ -21,7 +21,6 @@ fn link_and_run(dir: &Path) -> Vec<u8> {
 fn profile_generation_use_and_stale_source() {
     let temp = TempDir::new("profile-layout");
     let dir = temp.path();
-    fs::create_dir(dir.join("profiles")).unwrap();
     let source = r#"
 extern int puts(const char *);
 static int score(int x) {

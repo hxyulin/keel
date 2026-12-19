@@ -26,7 +26,7 @@ SCOPES = {
     "suite-rust": {"keel-suite"},
     "test-support": {"keel-test-support"},
     "ir": {"keel-ir", "keel-ir-interp"},
-    "cli": {"keel"},
+    "cli": {"keel", "keel-pgo"},
     "wasm": {"keel-wasm"},
     "llvm": {"keel-llvm"},
     "util": {"keel-util"},

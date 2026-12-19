@@ -1,0 +1,13 @@
+[package]
+name = "keel-pgo"
+description = "Late IR instrumentation and profile counts for native Keel block layout"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+keel-c = { path = "../keel-c" }
+keel-ir = { path = "../keel-ir" }
+
+[lints]
+workspace = true
