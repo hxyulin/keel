@@ -356,14 +356,16 @@ fn parse_sysv_index<'a>(bytes: &'a [u8], data_offsets: &[u64]) -> Option<Archive
 /// `unresolved` holds required names not yet in `defined`; `commons` holds
 /// names currently defined only as tentative commons (rank 2).
 struct Demand<'a> {
+    available: &'a dyn Fn(&str) -> bool,
     defined: Map<&'a str, u8>,
     unresolved: Set<&'a str>,
     commons: Set<&'a str>,
 }
 
 impl<'a> Demand<'a> {
-    fn new(entry: &'a str) -> Self {
+    fn new(entry: &'a str, available: &'a dyn Fn(&str) -> bool) -> Self {
         Self {
+            available,
             defined: Map::default(),
             unresolved: Set::from_iter([entry]),
             commons: Set::default(),
@@ -371,7 +373,7 @@ impl<'a> Demand<'a> {
     }
 
     fn require(&mut self, name: &'a str) -> bool {
-        !self.defined.contains_key(name) && self.unresolved.insert(name)
+        !self.defined.contains_key(name) && !(self.available)(name) && self.unresolved.insert(name)
     }
 
     fn define(&mut self, name: &'a str, rank: u8) -> bool {
@@ -436,7 +438,7 @@ pub(super) fn prepare<'a>(inputs: &[Input<'a>], entry: &str) -> Result<super::Pr
             bytes: input.bytes,
         })
         .collect::<Vec<_>>();
-    let (selected, libraries, _) = prepare_requests(&requests, entry)?;
+    let (selected, libraries, _) = prepare_requests(&requests, entry, &|_| false)?;
     Ok(super::Prepared {
         inputs: selected,
         libraries,
@@ -457,7 +459,7 @@ impl<'a> Selection<'a> {
     /// or conflicting shared-library interfaces. This does not perform ET_REL
     /// output or resolve final link errors such as duplicate strong definitions.
     pub fn prepare(requests: &[Request<'a>], entry: &str) -> Result<Self> {
-        let (objects, libraries, inputs) = prepare_requests(requests, entry)?;
+        let (objects, libraries, inputs) = prepare_requests(requests, entry, &|_| false)?;
         Ok(Self {
             inputs,
             prepared: super::Prepared {
@@ -469,9 +471,13 @@ impl<'a> Selection<'a> {
     }
 }
 
-type Prepared<'a> = (Vec<Named<'a>>, Vec<Library<'a>>, Vec<(String, &'a [u8])>);
+pub(super) type Prepared<'a> = (Vec<Named<'a>>, Vec<Library<'a>>, Vec<(String, &'a [u8])>);
 
-fn prepare_requests<'a>(requests: &[Request<'a>], entry: &str) -> Result<Prepared<'a>> {
+pub(super) fn prepare_requests<'a>(
+    requests: &[Request<'a>],
+    entry: &str,
+    available: &dyn Fn(&str) -> bool,
+) -> Result<Prepared<'a>> {
     let mut depth = 0usize;
     let mut whole = false;
     let mut modes = Vec::with_capacity(requests.len());
@@ -500,7 +506,7 @@ fn prepare_requests<'a>(requests: &[Request<'a>], entry: &str) -> Result<Prepare
     let mut selected = Vec::new();
     let mut signatures = BTreeSet::new();
     let mut libraries = Vec::new();
-    let mut demand = Demand::new(entry);
+    let mut demand = Demand::new(entry, available);
     while position < requests.len() {
         let index = position;
         position += 1;

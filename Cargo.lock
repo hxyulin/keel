@@ -504,6 +504,7 @@ dependencies = [
  "keel-opt",
  "keel-test-support",
  "libc",
+ "object",
 ]
 
 [[package]]

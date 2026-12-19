@@ -40,7 +40,7 @@ points: the optimizer verifies every function a pass changed, and
 | [`keel-object`](../../crates/keel-object/README.md) | AArch64 Darwin link units passed from the assembler to the linker, and their cache encoding | none | `Object`, `Cache` |
 | [`keel-disasm`](../../crates/keel-disasm/README.md) | AArch64 and x86-64 decoders and formatting | `keel-asm-ir` | `decode_word`, `x86::decode` |
 | [`keel-link`](../../crates/keel-link/README.md) | Mach-O and ELF linkers and archives | `keel-object`, `keel-util` | `link`, `elf::link` |
-| [`keel-jit`](../../crates/keel-jit/README.md) | In-process loading and running of link units on arm64 macOS | `keel-link`, `keel-object`, `keel-codegen`, `keel-asm`, `keel-ir` | `Jit::load` |
+| [`keel-jit`](../../crates/keel-jit/README.md) | In-process loading and running of link units on arm64 macOS and x86-64 Linux | `keel-link`, `keel-object`, `keel-codegen`, `keel-asm`, `keel-ir` | `Jit::load` |
 | [`keel-ffi`](../../crates/keel-ffi/README.md) | C API for building, compiling and linking IR | `keel-ir`, `keel-opt`, `keel-codegen`, `keel-asm`, `keel-link` | `crates/keel-ffi/include/keel.h` |
 | [`keel-wasm`](../../crates/keel-wasm/README.md) | WebAssembly emission | `keel-ir` | `emit_module` |
 | `keel-util` | LEB128, atomic file replacement, hashing, string tables, workers and `Target` | none | `leb128`, `fs::replace`, `fxhash`, `string_table`, `Target` |

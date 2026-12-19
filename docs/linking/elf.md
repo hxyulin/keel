@@ -6,6 +6,10 @@ archives (including CLI-loaded GNU thin archives) and ELF shared-library interfa
 and writes an `ET_EXEC` image without invoking a system linker. It can
 cross-link from macOS. See [AArch64 Linux](#aarch64-linux) for the native ARM path.
 
+On x86-64 Linux, [keel-jit](../../crates/keel-jit/README.md#linux-x86-64)
+uses `elf::relocatable::link_jit` for archive selection and partial linking.
+The loader applies relocations at the final addresses in its memory arena.
+
 The default executable layout writes extended ELF section counts and
 `SHT_SYMTAB_SHNDX` companion tables for symbol section indexes at or above
 `SHN_LORESERVE`, including dynamic exports. Script layouts retain their

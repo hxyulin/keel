@@ -1,11 +1,43 @@
 # keel-jit
 
-An in-process loader for arm64 macOS. It links keel's link units (and Mach-O
-objects and archives) into memory in the current process, resolves their
-symbols and runs them. `keel run` uses it to run C programs without writing
-an executable. The crate is empty on other hosts.
+An in-process loader for arm64 macOS and x86-64 Linux. `Jit::load` links
+native code into the current process. Use `compile::module` and `Unit::Object`
+for Keel IR, or pass native object bytes with `Unit::MachO` on macOS and
+`Unit::Elf` on Linux. Only load trusted code. The `keel run` command
+currently uses the macOS loader.
 
-## Loading an image
+## Linux x86-64
+
+Use ELF symbol names such as `main` and `strlen`. The loader resolves imports
+against earlier images, `Hooks::lookup`, registered archives and finally
+`dlsym`. `Jit::load_library` searches each directory for `lib<name>.so`
+then `lib<name>.a` and falls back to opening `lib<name>.so` by name.
+`run_executable` roots archive selection at `main`. `run_main` passes the
+supplied arguments and the process environment to the entry point.
+
+`keel_link::elf::relocatable::link_jit` selects archive members and merges
+ELF units. The loader places allocated sections in an anonymous arena
+reserved with `PROT_NONE`. It makes the claimed pages writable, applies
+RELA relocations, then seals code and branch stubs RX, constants and TLS
+templates read-only, and mutable data RW. Out-of-range PLT calls use nearby
+indirect jumps. GOT entries hold resolved addresses. The loader registers
+each terminated `.eh_frame` table with `__register_frame` and runs
+`.init_array` functions in priority order after releasing the load lock.
+
+Compile external objects with `-fPIC`. The loader supports general-dynamic
+and local-dynamic TLS for JIT definitions. Its `__tls_get_addr` replacement
+copies an image's aligned template on first access in each thread. Keel IR
+uses a TLSGD helper for each referenced TLS variable. Fixed thread-pointer
+offsets, TLS in host libraries and TLSDESC are unsupported.
+
+In `Calls::Slots` mode, a 24-byte x86-64 entry jumps through a writable word
+at the same offset in a separate 16 KiB chunk. Replacement updates that
+word atomically. Linux uses stable entries for both compile options. On
+first call the lazy path passes its address in r11. The thunk preserves
+the SysV integer arguments, RAX and XMM0–XMM7. Wide vector arguments are
+unsupported on this path.
+
+## Loading a Mach-O image on macOS
 
 `Jit::load` takes a set of units and makes them one image:
 
@@ -49,7 +81,7 @@ finds in the shared cache. An archive is added as with `Jit::add_archive`. A
 name in no directory opens as `/usr/lib/lib<name>.dylib` or
 `/System/Library/Frameworks/<name>.framework/<name>`.
 
-## Memory
+## Memory on macOS
 
 `MappedFile::open` is unsafe. Use it only if every writer will leave the
 underlying file unchanged until the mapping drops. Replacing the path with a
@@ -74,7 +106,7 @@ reservation. After the first image or code allocation the mapping stays live
 until process exit, since code pointers and debugger registrations can outlive
 the session.
 
-## Thread-local data
+## Thread-local data on macOS
 
 Mach-O code reaches a thread-local through a three-word descriptor in
 `__thread_vars`: a thunk, a key and an offset into the image's TLS template
@@ -90,7 +122,7 @@ which callers of the thunk assume. Thread-local initializer functions
 (`__thread_init`, used by C++ `thread_local` with dynamic initialization) are
 rejected.
 
-## Unwinding
+## Unwinding on macOS
 
 Each image carries the linker's `__unwind_info`, with DWARF-mode entries
 pointing into its `__eh_frame`, as in a linked file. The loader registers one
@@ -101,7 +133,7 @@ compact encodings, personalities and LSDAs as in a linked program.
 `__register_frame` is not used: it only covers DWARF FDEs, and keel emits
 compact unwind.
 
-## Debugging
+## Debugging on macOS
 
 The loader implements the GDB JIT interface: `__jit_debug_descriptor` and
 `__jit_debug_register_code`. Each image is registered with itself as the
@@ -154,7 +186,7 @@ after another table takes over. The images share the JIT's symbol map.
 When a table imports a function without an entry of its own, it starts
 with the published body. Later replacements affect only that table's calls.
 
-### Entries
+### Entries on macOS
 
 Every global function gets a 24-byte entry in `MAP_JIT` memory, allocated in
 16 KiB chunks from the arena:
@@ -175,7 +207,7 @@ store is to data, so it needs no instruction cache maintenance. Calls that
 start afterwards run the new body, while threads already in an old body
 finish there. Old bodies are never freed.
 
-### Calls through the slot
+### Calls through the slot on macOS
 
 Code compiled without changes reaches another image's function with a `bl`
 to its entry, which then jumps to the body. `CompileOptions::replaceable()`
@@ -204,7 +236,7 @@ function per module guarantees that.
 ### Lazy compilation
 
 `Functions::declare` gives a function an entry whose slot points at the
-entry's own lazy path. The first call reaches a thunk with x16 naming the
+entry's own lazy path. On macOS the first call reaches a thunk with x16 naming the
 entry. The thunk saves x0-x8 and q0-q7, calls the resolver, restores them
 and jumps to the body, so the call continues with its register arguments,
 its stack arguments and its return address. The resolver asks the
@@ -224,9 +256,8 @@ entering the resolver, that call reads the published body from the slot.
 
 ## Limits
 
-- arm64 macOS only. ELF and x86-64 Linux need an ELF JIT link mode in
-  keel-link, `.tdata`/`.tbss` TLS (TLSDESC or a `__tls_get_addr`
-  replacement) and `__register_frame` for `.eh_frame`.
+- Linux AArch64 is unsupported. The GDB JIT interface, JIT-aware
+  `dladdr` and executable-path override are macOS-only.
 - Images are never unloaded, and initializers run but terminators
   (`__mod_term_func`) do not; `atexit` handlers run at process exit.
 - Weak definitions do not coalesce across images.

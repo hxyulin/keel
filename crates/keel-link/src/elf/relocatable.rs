@@ -73,6 +73,29 @@ pub fn link(inputs: &[Input<'_>], machine: Machine) -> Result<Executable> {
     link_prepared(&prepared, machine)
 }
 
+/// Merge JIT inputs, rescanning archives as a group. Names supplied by the
+/// running process through `available` do not pull archive members. Leave
+/// those references unresolved for relocation at the final load address.
+///
+/// # Errors
+/// Returns the same errors as [`link`].
+pub fn link_jit(
+    inputs: &[Input<'_>],
+    machine: Machine,
+    entry: &str,
+    available: &dyn Fn(&str) -> bool,
+) -> Result<Executable> {
+    use crate::elf_selection::Request;
+    let mut requests = vec![Request::StartGroup];
+    requests.extend(inputs.iter().map(|input| Request::File {
+        name: input.name,
+        bytes: input.bytes,
+    }));
+    requests.push(Request::EndGroup);
+    let (inputs, libraries, _) = input::prepare_requests(&requests, entry, available)?;
+    link_prepared(&super::Prepared { inputs, libraries }, machine)
+}
+
 /// Partially link an ordered selection prepared without an executable entry.
 /// The same immutable selection can be reused without repeating preparation.
 ///

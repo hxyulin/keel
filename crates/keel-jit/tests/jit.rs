@@ -1,5 +1,20 @@
 //! Loading C units compiled by keel and running them in this process.
-#![cfg(all(target_arch = "aarch64", target_os = "macos"))]
+#![cfg(any(
+    all(target_arch = "aarch64", target_os = "macos"),
+    all(target_arch = "x86_64", target_os = "linux")
+))]
+#[cfg(target_os = "linux")]
+const TARGET: keel_ir::Target = keel_ir::Target::X86_64LinuxGnu;
+#[cfg(target_os = "macos")]
+const TARGET: keel_ir::Target = keel_ir::Target::Aarch64AppleDarwin;
+
+fn native(name: &str) -> &str {
+    if cfg!(target_os = "linux") {
+        name.strip_prefix('_').unwrap_or(name)
+    } else {
+        name
+    }
+}
 use keel_jit::compile::CompileOptions;
 use keel_jit::lazy::{Functions, Source};
 use keel_jit::{Calls, Jit, Options, Unit};
@@ -14,8 +29,16 @@ fn small_jit() -> Jit {
     .unwrap()
 }
 
-fn object(name: &str, source: &str) -> keel_object::Object {
-    let mut module = keel_c::compile(source, name, Default::default()).expect("C compiles");
+fn object(name: &str, source: &str) -> keel_jit::compile::Object {
+    let mut module = keel_c::compile(
+        source,
+        name,
+        keel_c::Options {
+            target: TARGET,
+            ..Default::default()
+        },
+    )
+    .expect("C compiles");
     keel_opt::optimize(&mut module).expect("optimizes");
     keel_jit::compile::module(&module, &Default::default()).expect("codegen")
 }
@@ -29,7 +52,7 @@ fn unit(name: &str, source: &str) -> Unit<'static> {
 
 fn function<T: Copy>(jit: &Jit, name: &str) -> T {
     let address = jit
-        .lookup(name)
+        .lookup(native(name))
         .unwrap_or_else(|| panic!("`{name}` defined"));
     assert_eq!(std::mem::size_of::<T>(), 8);
     // SAFETY: tests name C functions whose signature matches T.
@@ -37,6 +60,7 @@ fn function<T: Copy>(jit: &Jit, name: &str) -> T {
 }
 
 // Programs that set process-wide arguments must run outside the test runner.
+#[cfg(target_os = "macos")]
 fn run_in_child(test: &str) -> bool {
     const CHILD: &str = "KEEL_JIT_TEST_STANDALONE_CHILD";
     if std::env::var_os(CHILD).is_some() {
@@ -52,6 +76,7 @@ fn run_in_child(test: &str) -> bool {
 }
 
 #[test]
+#[cfg(target_os = "macos")]
 fn standalone_main_keeps_symbols_for_dladdr() {
     if run_in_child("standalone_main_keeps_symbols_for_dladdr") {
         return;
@@ -85,6 +110,7 @@ fn standalone_main_keeps_symbols_for_dladdr() {
 }
 
 #[test]
+#[cfg(target_os = "macos")]
 fn nested_main_preserves_process_arguments() {
     if run_in_child("nested_main_preserves_process_arguments") {
         return;
@@ -169,6 +195,7 @@ fn libc_calls_data_and_function_pointers() {
 }
 
 #[test]
+#[cfg(target_os = "macos")]
 fn executable_path_is_settable_for_jit_code() {
     let jit = small_jit();
     jit.load(vec![unit(
@@ -216,6 +243,9 @@ fn executable_path_is_settable_for_jit_code() {
 
 #[test]
 fn units_borrow_from_a_mapped_file_at_any_offset() {
+    #[cfg(target_os = "linux")]
+    let object = object("seven.c", "int seven(void){return 7;}");
+    #[cfg(target_os = "macos")]
     let object = keel_asm::assemble_object(".globl _seven\n_seven:\nmov w0, #7\nret\n").unwrap();
     let dir = keel_test_support::TempDir::new("jit-mapped");
     let path = dir.join("image");
@@ -225,11 +255,13 @@ fn units_borrow_from_a_mapped_file_at_any_offset() {
     let file = unsafe { keel_jit::MappedFile::open(&path) }.unwrap();
     assert_eq!(&file.bytes()[1..], &object[..]);
     let jit = small_jit();
-    jit.load(vec![Unit::MachO {
-        name: "seven.o".into(),
-        bytes: file.bytes()[1..].into(),
-    }])
-    .unwrap();
+    let bytes = file.bytes()[1..].into();
+    let name = "seven.o".into();
+    #[cfg(target_os = "macos")]
+    let unit = Unit::MachO { name, bytes };
+    #[cfg(target_os = "linux")]
+    let unit = Unit::Elf { name, bytes };
+    jit.load(vec![unit]).unwrap();
     let seven: extern "C" fn() -> i32 = function(&jit, "_seven");
     assert_eq!(seven(), 7);
 
@@ -247,6 +279,7 @@ fn units_borrow_from_a_mapped_file_at_any_offset() {
 }
 
 #[test]
+#[cfg(target_os = "macos")]
 fn rejected_initializer_leaves_the_arena_and_symbols_untouched() {
     let jit = small_jit();
     let valid = object("retry.c", "int retry(void) { return 42; }");
@@ -268,12 +301,13 @@ fn rejected_initializer_leaves_the_arena_and_symbols_untouched() {
     };
     let error = load(partial).unwrap_err();
     assert!(error.contains("initializer"), "{error}");
-    assert!(jit.symbol("_retry").is_none());
+    assert!(jit.symbol(native("_retry")).is_none());
     let id = load(valid).unwrap();
     assert_eq!(jit.image_range(id).unwrap().0, jit.arena().start());
 }
 
 #[test]
+#[cfg(target_os = "macos")]
 fn aligned_tls_descriptors_keep_their_templates_after_reordering() {
     let jit = small_jit();
     let descriptor = |name: &str, value: i32, alignment| {
@@ -356,7 +390,10 @@ fn later_loads_resolve_earlier_images() {
                 object: duplicate.clone(),
             }])
             .unwrap_err();
-        assert!(error.contains("duplicate definition `_twice`"), "{error}");
+        assert!(
+            error.contains(&format!("duplicate definition `{}`", native("_twice"))),
+            "{error}"
+        );
     }
     let error = jit
         .load(vec![unit(
@@ -364,9 +401,12 @@ fn later_loads_resolve_earlier_images() {
             "int missing(void); int f(void) { return missing(); }",
         )])
         .unwrap_err();
-    assert!(error.contains("undefined symbol `_missing`"), "{error}");
+    assert!(
+        error.contains(&format!("undefined symbol `{}`", native("_missing"))),
+        "{error}"
+    );
     // The failed loads defined nothing.
-    assert!(jit.symbol("_f").is_none());
+    assert!(jit.symbol(native("_f")).is_none());
     jit.load(vec![unit("good.c", "int f(void) { return 7; }")])
         .unwrap();
     drop(jit);
@@ -378,9 +418,13 @@ fn weak_definitions_do_not_replace_published_symbols() {
     let jit = small_jit();
     let first = unit("first.c", "int choice(void) { return 1; }");
     jit.load(vec![first]).unwrap();
+    #[cfg(target_os="linux")]
+    jit.load(vec![elf(".text\n.weak choice\nchoice: mov eax, 2\nret\n.globl local_choice\nlocal_choice: jmp choice\n")]).unwrap();
+    #[cfg(target_os="macos")]
     let weak = keel_asm::assemble_object(
         ".globl _choice\n.weak_definition _choice\n_choice:\nmov w0, #2\nret\n.globl _local_choice\n_local_choice:\nb _choice\n",
     ).unwrap();
+    #[cfg(target_os = "macos")]
     jit.load(vec![Unit::MachO {
         name: "weak.o".into(),
         bytes: weak.into(),
@@ -396,10 +440,18 @@ fn weak_definitions_do_not_replace_published_symbols() {
 fn archive_members_load_on_demand() {
     let jit = small_jit();
     let member = |name: &str, source: &str| {
-        let mut module = keel_c::compile(source, name, Default::default()).unwrap();
+        let mut module = keel_c::compile(
+            source,
+            name,
+            keel_c::Options {
+                target: TARGET,
+                ..Default::default()
+            },
+        )
+        .unwrap();
         keel_opt::optimize(&mut module).unwrap();
         let program = keel_codegen::Request::new(
-            keel_asm_ir::Target::Aarch64AppleDarwin,
+            TARGET,
             keel_codegen::CodegenPipeline {
                 selector: &keel_codegen::SelectionTier::default(),
                 allocator: &keel_codegen::regalloc::AllocationTier::default(),
@@ -407,8 +459,7 @@ fn archive_members_load_on_demand() {
         )
         .program(&module)
         .unwrap();
-        let mut assembler =
-            keel_asm::ObjectAssembler::for_target(keel_asm_ir::Target::Aarch64AppleDarwin).unwrap();
+        let mut assembler = keel_asm::ObjectAssembler::for_target(TARGET).unwrap();
         assembler.push(program);
         assembler.finish().unwrap()
     };
@@ -428,7 +479,7 @@ fn archive_members_load_on_demand() {
                 bytes: &unused,
             },
         ],
-        keel_asm_ir::Target::Aarch64AppleDarwin,
+        TARGET,
     )
     .unwrap();
     jit.add_archive("libparts.a", archive);
@@ -439,8 +490,8 @@ fn archive_members_load_on_demand() {
     .unwrap();
     let run: extern "C" fn(i32) -> i32 = function(&jit, "_run");
     assert_eq!(run(5), 16);
-    assert!(jit.symbol("_used").is_some());
-    assert!(jit.symbol("_main").is_none());
+    assert!(jit.symbol(native("_used")).is_some());
+    assert!(jit.symbol(native("_main")).is_none());
     // A later load reuses the loaded member instead of extracting it again.
     jit.load(vec![unit(
         "again.c",
@@ -478,7 +529,15 @@ fn rust_panics_unwind_through_jit_frames() {
 }
 
 fn ir(name: &str, source: &str) -> keel_ir::Module {
-    let mut module = keel_c::compile(source, name, Default::default()).expect("C compiles");
+    let mut module = keel_c::compile(
+        source,
+        name,
+        keel_c::Options {
+            target: TARGET,
+            ..Default::default()
+        },
+    )
+    .expect("C compiles");
     keel_opt::optimize(&mut module).expect("optimizes");
     module
 }
@@ -525,7 +584,7 @@ fn replacing_a_function_redirects_a_running_loop() {
         let spin: extern "C" fn() -> i64 = entry(&functions, "spin");
         let identity = address();
         assert_eq!(identity, functions.entry("value").unwrap());
-        let old = jit.symbol("_value").unwrap().address;
+        let old = jit.symbol(native("_value")).unwrap().address;
         let running = std::thread::spawn(move || spin());
         std::thread::sleep(std::time::Duration::from_millis(20));
         assert!(
@@ -538,7 +597,7 @@ fn replacing_a_function_redirects_a_running_loop() {
         assert!(running.join().unwrap() > 0);
         // The function keeps its address, and the old body stays mapped.
         assert_eq!(address(), identity);
-        assert_ne!(jit.symbol("_value").unwrap().address, old);
+        assert_ne!(jit.symbol(native("_value")).unwrap().address, old);
         // SAFETY: `old` is the first body of `int value(void)`.
         let old: extern "C" fn() -> i32 = unsafe { std::mem::transmute(old as usize) };
         assert_eq!(old(), 1);
@@ -575,7 +634,7 @@ fn a_new_table_imports_prior_bodies_until_it_replaces_them() {
     let imported = second.entry("value").unwrap();
     assert_eq!(
         second.ensure(imported).unwrap(),
-        jit.symbol("_value").unwrap().address
+        jit.symbol(native("_value")).unwrap().address
     );
     let ask: extern "C" fn() -> i32 = entry(&second, "ask");
     let original: extern "C" fn() -> i32 = entry(&first, "value");
@@ -657,4 +716,160 @@ fn a_program_compiles_lazily_from_main() {
             ["main", "fib", "add", "twice"]
         );
     }
+}
+
+#[cfg(target_os = "linux")]
+fn elf(assembly: &str) -> Unit<'static> {
+    Unit::Elf {
+        name: "fixture.o".into(),
+        bytes: keel_asm::x86::assemble_object(assembly).unwrap().into(),
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn elf_initializers_and_permissions() {
+    let jit = small_jit();
+    let bad = elf(".section .init_array,\"aw\",@init_array\n.long 0\n");
+    assert!(jit.load(vec![bad]).unwrap_err().contains("initializer"));
+    let id = jit
+        .load(vec![elf(r#"
+.text
+.globl read_value
+read_value: mov eax, dword ptr [rip + value]
+ret
+first: mov dword ptr [rip + value], 40
+ret
+second: add dword ptr [rip + value], 2
+ret
+.data
+.globl value
+value: .long 0
+.section .init_array,"aw",@init_array
+.quad second
+.section .init_array.101,"aw",@init_array
+.quad first
+"#)])
+        .unwrap();
+    assert_eq!(jit.image_range(id).unwrap().0, jit.arena().start());
+    let read: extern "C" fn() -> i32 = function(&jit, "read_value");
+    assert_eq!(read(), 42);
+    let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
+    for (name, expected) in [("read_value", "r-xp"), ("value", "rw-p")] {
+        let address = jit.lookup(name).unwrap();
+        let permissions = maps.lines().find_map(|line| {
+            let mut words = line.split_whitespace();
+            let (lo, hi) = words.next()?.split_once('-')?;
+            let range = u64::from_str_radix(lo, 16).ok()?..u64::from_str_radix(hi, 16).ok()?;
+            range.contains(&address).then(|| words.next().unwrap())
+        });
+        assert_eq!(permissions, Some(expected));
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn elf_hooks_precede_archives_and_tls_crosses_images() {
+    struct Host;
+    extern "C" fn host() -> i32 {
+        40
+    }
+    impl keel_jit::Hooks for Host {
+        fn lookup(&self, name: &str) -> Option<u64> {
+            (name == "host").then_some(host as *const () as u64)
+        }
+    }
+    let jit = small_jit();
+    jit.set_hooks(Arc::new(Host));
+    let member = object("host.c", "int host(void){return 0;}");
+    let archive = keel_link::archive::build(
+        &[keel_link::Input {
+            name: "host.o",
+            bytes: &member,
+        }],
+        TARGET,
+    )
+    .unwrap();
+    jit.add_archive("host.a", archive);
+    jit.load(vec![unit("data.c", "_Thread_local int count=1;")])
+        .unwrap();
+    jit.load(vec![unit(
+        "use.c",
+        "extern _Thread_local int count; int host(void); int next(void){return host()+ ++count;}",
+    )])
+    .unwrap();
+    let next: extern "C" fn() -> i32 = function(&jit, "next");
+    assert_eq!(next(), 42);
+    assert_eq!(next(), 43);
+    assert_eq!(std::thread::spawn(move || next()).join().unwrap(), 42);
+    assert!(jit.symbol("host").is_none());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn elf_standalone_extracts_main() {
+    let jit = small_jit();
+    let main = object(
+        "main.c",
+        "int main(int argc,char **argv){return argc+argv[0][0];}",
+    );
+    jit.add_archive(
+        "main.a",
+        keel_link::archive::build(
+            &[keel_link::Input {
+                name: "main.o",
+                bytes: &main,
+            }],
+            TARGET,
+        )
+        .unwrap(),
+    );
+    assert_eq!(jit.run_executable(vec![], &["A".into()]).unwrap(), 66);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn clang_pic_object_runs_constructor_and_dynamic_tls() {
+    let dir = keel_test_support::TempDir::new("jit-elf");
+    let source = dir.join("test.c");
+    let object = dir.join("test.o");
+    std::fs::write(
+        &source,
+        r#"
+        static volatile int base;
+        static _Thread_local int count = 1;
+        __attribute__((constructor)) static void init(void) { base = 40; }
+        int bump(void) { return base + ++count; }
+    "#,
+    )
+    .unwrap();
+    let Some(clang) = keel_test_support::clang() else {
+        keel_test_support::record_skip(
+            "keel-jit",
+            "clang_pic_object_runs_constructor_and_dynamic_tls",
+            keel_test_support::NO_CLANG,
+        );
+        return;
+    };
+    assert!(
+        clang
+            .command()
+            .args(["-O2", "-fPIC", "-c"])
+            .arg(source)
+            .arg("-o")
+            .arg(&object)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let jit = small_jit();
+    jit.load(vec![Unit::Elf {
+        name: "test.o".into(),
+        bytes: std::fs::read(object).unwrap().into(),
+    }])
+    .unwrap();
+    let bump: extern "C" fn() -> i32 = function(&jit, "bump");
+    assert_eq!(bump(), 42);
+    assert_eq!(bump(), 43);
+    assert_eq!(std::thread::spawn(move || bump()).join().unwrap(), 42);
 }

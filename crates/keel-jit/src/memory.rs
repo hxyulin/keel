@@ -1,6 +1,7 @@
 //! Executable memory for JIT images and code blocks.
 //!
-//! The arena is one `MAP_JIT` mapping, reserved up front so that every image
+//! Linux reserves inaccessible pages and seals code RX after placement.
+//! On macOS the arena is one `MAP_JIT` mapping, reserved up front so that every image
 //! and code block lies within ADRP range (±4 GiB) of every other.
 //! `MAP_JIT | MAP_FIXED` over an existing reservation fails on macOS, so the
 //! whole arena is mapped `MAP_JIT`, and data ranges are replaced with
@@ -10,10 +11,14 @@
 //!
 //! Images grow upward from the start of the arena and code blocks downward
 //! from its end, so a block can be allocated while an image is being linked.
+#[cfg(target_os = "macos")]
 use std::cell::Cell;
 use std::sync::Mutex;
 
-/// Mach-O segment alignment on arm64 macOS.
+/// Page granularity for the native loader.
+#[cfg(target_os = "linux")]
+pub const PAGE: usize = 4096;
+#[cfg(target_os = "macos")]
 pub const PAGE: usize = 0x4000;
 
 fn align_up(n: usize, a: usize) -> Option<usize> {
@@ -24,7 +29,7 @@ fn os_error(what: &str) -> String {
     format!("{what}: {}", std::io::Error::last_os_error())
 }
 
-/// A reserved range of `MAP_JIT` memory.
+/// A reserved range of virtual memory.
 #[derive(Debug)]
 pub struct Arena {
     start: usize,
@@ -40,8 +45,9 @@ struct Cursors {
     high: usize,
 }
 
-/// Executable memory from [`Arena::alloc_code`]. Write it inside a
-/// [`WriteScope`] and call [`invalidate_icache`] before running it.
+/// Memory from [`Arena::alloc_code`]. On Linux the initial protection is
+/// read-write. Seal the pages with `mprotect` before running them.
+/// On macOS write inside a `WriteScope` and call `invalidate_icache`.
 #[derive(Clone, Copy, Debug)]
 pub struct CodeBlock {
     pub address: usize,
@@ -57,18 +63,16 @@ impl Arena {
     /// Returns the system error if the mapping fails.
     pub fn new(size: usize) -> Result<Self, String> {
         let size = align_up(size, PAGE).ok_or("arena size overflow")?;
+        #[cfg(target_os = "linux")]
+        let (protection, flags) = (libc::PROT_NONE, libc::MAP_PRIVATE | libc::MAP_ANON);
+        #[cfg(target_os = "macos")]
+        let (protection, flags) = (
+            libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC,
+            libc::MAP_PRIVATE | libc::MAP_ANON | libc::MAP_JIT,
+        );
         // SAFETY: an anonymous private mapping at an address the kernel
         // chooses aliases no existing memory.
-        let start = unsafe {
-            libc::mmap(
-                std::ptr::null_mut(),
-                size,
-                libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC,
-                libc::MAP_PRIVATE | libc::MAP_ANON | libc::MAP_JIT,
-                -1,
-                0,
-            )
-        };
+        let start = unsafe { libc::mmap(std::ptr::null_mut(), size, protection, flags, -1, 0) };
         if start == libc::MAP_FAILED {
             return Err(os_error("JIT arena mapping failed"));
         }
@@ -117,27 +121,36 @@ impl Arena {
     }
 
     /// Allocate `size` bytes of executable memory aligned to `align`, a power
-    /// of two no larger than a page. Blocks are never freed.
+    /// of two no larger than 16 KiB. Blocks are never freed.
     ///
     /// # Errors
     /// Returns an error when the arena is full.
     pub fn alloc_code(&self, size: usize, align: usize) -> Result<CodeBlock, String> {
-        if !align.is_power_of_two() || align > PAGE {
+        if !align.is_power_of_two() || align > 16384 {
             return Err("code alignment must be a power of two up to 16 KiB".into());
         }
         let mut cursors = self.cursors.lock().expect("arena lock");
+        #[cfg(target_os = "linux")]
+        let align = align.max(PAGE);
         let address = cursors
             .high
             .checked_sub(size)
             .map(|a| a & !(align - 1))
             .filter(|&a| a >= cursors.low)
             .ok_or("JIT arena is full")?;
+        #[cfg(target_os = "linux")]
+        protect(
+            address,
+            cursors.high - address,
+            libc::PROT_READ | libc::PROT_WRITE,
+        )?;
         cursors.high = address;
         Ok(CodeBlock { address, size })
     }
 
     /// Replace `[address, address + size)` (whole pages in the arena) with
     /// ordinary read-write memory, which never becomes executable.
+    #[cfg(target_os = "macos")]
     pub(crate) fn map_data(&self, address: usize, size: usize) -> Result<(), String> {
         if !address.is_multiple_of(PAGE) || !size.is_multiple_of(PAGE) {
             return Err("data mapping must cover whole pages".into());
@@ -167,6 +180,7 @@ impl Arena {
     }
 
     /// Make data pages read-only.
+    #[cfg(target_os = "macos")]
     pub(crate) fn protect_read_only(&self, address: usize, size: usize) -> Result<(), String> {
         if size == 0 {
             return Ok(());
@@ -192,6 +206,7 @@ impl Drop for Arena {
     }
 }
 
+#[cfg(target_os = "macos")]
 thread_local! {
     static WRITE_DEPTH: Cell<usize> = const { Cell::new(0) };
 }
@@ -205,6 +220,7 @@ pub struct WriteScope {
 
 impl WriteScope {
     pub fn new() -> Self {
+        #[cfg(target_os = "macos")]
         WRITE_DEPTH.with(|depth| {
             if depth.get() == 0 {
                 // SAFETY: toggles this thread's MAP_JIT permissions only.
@@ -226,6 +242,7 @@ impl Default for WriteScope {
 
 impl Drop for WriteScope {
     fn drop(&mut self) {
+        #[cfg(target_os = "macos")]
         WRITE_DEPTH.with(|depth| {
             depth.set(depth.get() - 1);
             if depth.get() == 0 {
@@ -236,14 +253,25 @@ impl Drop for WriteScope {
     }
 }
 
+#[cfg(target_os = "macos")]
 unsafe extern "C" {
     fn sys_icache_invalidate(start: *mut libc::c_void, len: usize);
 }
 
 /// Discard stale instructions for `[address, address + size)` after writing
 /// code, before any thread runs it.
+#[cfg(target_os = "macos")]
 pub fn invalidate_icache(address: usize, size: usize) {
     // SAFETY: cache maintenance on a range does not access its contents in
     // a way the caller can observe, and needs no particular mapping.
     unsafe { sys_icache_invalidate(address as *mut libc::c_void, size) };
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn protect(address: usize, size: usize, flags: i32) -> Result<(), String> {
+    // SAFETY: callers supply whole pages of the reserved arena.
+    if size != 0 && unsafe { libc::mprotect(address as *mut _, size, flags) } != 0 {
+        return Err(os_error("JIT mprotect failed"));
+    }
+    Ok(())
 }

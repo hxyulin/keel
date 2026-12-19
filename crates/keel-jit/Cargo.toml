@@ -1,6 +1,6 @@
 [package]
 name = "keel-jit"
-description = "In-process loader that links and runs keel link units on arm64 macOS"
+description = "In-process loader that links and runs keel link units on arm64 macOS and x86-64 Linux"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -13,6 +13,9 @@ keel-ir = { path = "../keel-ir" }
 keel-link = { path = "../keel-link" }
 keel-object = { path = "../keel-object" }
 libc = "0.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+object = { version = "0.36", default-features = false, features = ["read", "std"] }
 
 [dev-dependencies]
 keel-c = { path = "../keel-c" }

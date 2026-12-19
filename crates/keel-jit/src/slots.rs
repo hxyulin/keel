@@ -6,6 +6,9 @@
 //! pointers taken before and after a replacement compare equal, and calls
 //! through them reach the current body.
 //!
+//! Linux puts the slot at the same offset in a separate writable chunk.
+//! The x86-64 entry jumps through that slot with RIP-relative addressing.
+//! On macOS the layout is
 //! ```text
 //! entry+0   ldr  x16, entry+16    load the slot
 //! entry+4   br   x16
@@ -26,10 +29,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 use crate::lazy::Functions;
-use crate::memory::{Arena, WriteScope, invalidate_icache};
+use crate::memory::{Arena, WriteScope};
 
 pub(crate) const CHUNK: usize = 16384;
 const HEADER: usize = 16;
+const DATA_OFFSET: usize = if cfg!(target_os = "linux") { CHUNK } else { 0 };
 pub const ENTRY: usize = 24;
 const PER_CHUNK: usize = (CHUNK - HEADER) / ENTRY;
 // Only the first chunk spends entry space on the owner record.
@@ -37,7 +41,10 @@ const OWNER_ENTRIES: usize = size_of::<Owner>().div_ceil(ENTRY);
 /// Offset of the lazy path, which a lazy slot points at.
 pub(crate) const LAZY: u64 = 8;
 /// Offset of the slot word.
+#[cfg(target_os = "macos")]
 pub(crate) const SLOT: usize = 16;
+#[cfg(target_os = "linux")]
+pub(crate) const SLOT: usize = CHUNK;
 
 /// The thunk may arrive after the table was dropped. Synchronize the
 /// weak upgrade with teardown in the permanent chunk, never across tables.
@@ -98,7 +105,8 @@ impl Slots {
     }
 
     fn allocate_chunk(&mut self, arena: &Arena, table: &Weak<Functions>) -> Result<(), String> {
-        let chunk = arena.alloc_code(CHUNK, CHUNK)?.address;
+        let chunk = arena.alloc_code(CHUNK + DATA_OFFSET, CHUNK)?.address;
+        let data = chunk + DATA_OFFSET;
         assert_eq!(chunk % CHUNK, 0, "entry chunks must be 16 KiB aligned");
         let _write = WriteScope::new();
         let owner =
@@ -106,7 +114,7 @@ impl Slots {
                 const {
                     assert!(HEADER.is_multiple_of(align_of::<Owner>()) && OWNER_ENTRIES < PER_CHUNK)
                 };
-                let ptr = (chunk + HEADER) as *mut Owner;
+                let ptr = (data + HEADER) as *mut Owner;
                 // SAFETY: the fresh, aligned header reserves this record permanently.
                 // Only the mutex contents are modified after publication.
                 unsafe {
@@ -115,7 +123,25 @@ impl Slots {
                 }
             });
         // SAFETY: these two words precede the owner and all entries.
-        unsafe { (chunk as *mut [u64; 2]).write([self.thunk, owner as *const Owner as u64]) };
+        unsafe { (data as *mut [u64; 2]).write([self.thunk, owner as *const Owner as u64]) };
+        #[cfg(target_os = "linux")]
+        {
+            // Prepare all immutable entries before publishing any slot.
+            for index in 0..PER_CHUNK {
+                let offset = HEADER + index * ENTRY;
+                let mut code = [0x90u8; ENTRY];
+                // jmp [rip + slot]
+                code[..2].copy_from_slice(&[0xff, 0x25]);
+                code[2..6].copy_from_slice(&((SLOT - 6) as i32).to_le_bytes());
+                // lea r11, [rip - 7] (lazy address), jmp [rip + thunk]
+                code[8..17]
+                    .copy_from_slice(&[0x4c, 0x8d, 0x1d, 0xf9, 0xff, 0xff, 0xff, 0xff, 0x25]);
+                code[17..21].copy_from_slice(&((CHUNK - offset - 21) as i32).to_le_bytes());
+                // SAFETY: each entry fits in the fresh writable code chunk.
+                unsafe { ((chunk + offset) as *mut [u8; ENTRY]).write(code) };
+            }
+            crate::memory::protect(chunk, CHUNK, libc::PROT_READ | libc::PROT_EXEC)?;
+        }
         self.chunks.push(chunk);
         Ok(())
     }
@@ -152,13 +178,19 @@ impl Slots {
             Binding::Import(body) | Binding::Define(body) => body,
         };
         self.pending += usize::from(body == entry + LAZY);
-        let words = encode(offset, body);
+        #[cfg(target_os = "linux")]
+        // SAFETY: this chunk owns the corresponding writable slot.
+        unsafe { slot(entry) }.store(body, Ordering::Release);
+        #[cfg(target_os = "macos")]
         {
-            let _write = WriteScope::new();
-            // SAFETY: the entry is unused, writable and 8-byte aligned.
-            unsafe { (at as *mut [u32; 6]).write(words) };
+            let words = encode(offset, body);
+            {
+                let _write = WriteScope::new();
+                // SAFETY: the entry is unused, writable and 8-byte aligned.
+                unsafe { (at as *mut [u32; 6]).write(words) };
+            }
+            crate::memory::invalidate_icache(at, ENTRY);
         }
-        invalidate_icache(at, ENTRY);
         let name: Arc<str> = name.into();
         self.by_name.insert(name.clone(), entry);
         self.names.push(name);
@@ -197,6 +229,7 @@ pub(crate) unsafe fn slot(entry: u64) -> &'static AtomicU64 {
 }
 
 /// The six words of an entry at byte `offset` in its chunk, with slot `body`.
+#[cfg(target_os = "macos")]
 fn encode(offset: usize, body: u64) -> [u32; 6] {
     const LDR_LITERAL: u32 = 0x5800_0000;
     let literal = |from: usize, to: usize, rt: u32| {
@@ -218,6 +251,7 @@ pub(crate) mod tests {
     use super::*;
 
     #[test]
+    #[cfg(target_os = "macos")]
     fn entries_encode_literal_loads() {
         let words = encode(16, 0x1122_3344_5566_7788);
         assert_eq!(words[0], 0x5800_0090, "ldr x16, #16");
@@ -227,6 +261,7 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "macos")]
     fn replacing_a_body_redirects_calls_and_keeps_the_entry() {
         let arena = Arena::new(1 << 20).unwrap();
         let mut slots = Slots::new(0);
@@ -261,8 +296,9 @@ pub(crate) mod tests {
         let owner = slots.owner() as *const Owner as usize;
         assert_eq!(slots.chunks.len(), 2);
         for &chunk in &slots.chunks {
+            let word = chunk + DATA_OFFSET + 8;
             // SAFETY: this is the aligned owner word of a live chunk.
-            assert_eq!(unsafe { *((chunk + 8) as *const usize) }, owner);
+            assert_eq!(unsafe { *(word as *const usize) }, owner);
         }
         assert_eq!(entries[1] - entries[0], ENTRY as u64);
         assert_eq!(entries[second] % CHUNK as u64, HEADER as u64);
@@ -282,9 +318,11 @@ pub(crate) mod tests {
         }
     }
 
+    #[cfg(target_os = "macos")]
     pub(crate) const RET: u32 = 0xd65f_03c0;
 
     /// Copies `words` into fresh code memory and returns its address.
+    #[cfg(target_os = "macos")]
     pub(crate) fn body(arena: &Arena, words: &[u32]) -> u64 {
         let block = arena.alloc_code(words.len() * 4, 4).unwrap();
         {
@@ -298,7 +336,7 @@ pub(crate) mod tests {
                 )
             };
         }
-        invalidate_icache(block.address, words.len() * 4);
+        crate::memory::invalidate_icache(block.address, words.len() * 4);
         block.address as u64
     }
 }

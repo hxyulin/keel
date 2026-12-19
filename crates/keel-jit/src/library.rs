@@ -26,10 +26,14 @@ pub enum Library {
 /// candidate of one directory before the next directory.
 pub(crate) fn find(name: &str, kind: LibraryKind, search_paths: &[PathBuf]) -> Option<PathBuf> {
     let candidates: Vec<String> = match kind {
-        LibraryKind::Dylib => ["tbd", "dylib", "a"]
-            .iter()
-            .map(|extension| format!("lib{name}.{extension}"))
-            .collect(),
+        LibraryKind::Dylib => (if cfg!(target_os = "linux") {
+            &["so", "a"][..]
+        } else {
+            &["tbd", "dylib", "a"][..]
+        })
+        .iter()
+        .map(|extension| format!("lib{name}.{extension}"))
+        .collect(),
         LibraryKind::Framework => vec![
             format!("{name}.framework/{name}.tbd"),
             format!("{name}.framework/{name}"),
@@ -47,6 +51,7 @@ pub(crate) fn find(name: &str, kind: LibraryKind, search_paths: &[PathBuf]) -> O
 /// System libraries live in the dyld shared cache, not on disk.
 pub(crate) fn system_path(name: &str, kind: LibraryKind) -> PathBuf {
     match kind {
+        LibraryKind::Dylib if cfg!(target_os = "linux") => format!("lib{name}.so").into(),
         LibraryKind::Dylib => PathBuf::from(format!("/usr/lib/lib{name}.dylib")),
         LibraryKind::Framework => PathBuf::from(format!(
             "/System/Library/Frameworks/{name}.framework/{name}"
@@ -85,7 +90,7 @@ pub(crate) fn open(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
 

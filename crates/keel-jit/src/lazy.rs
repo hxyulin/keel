@@ -7,8 +7,8 @@
 //!
 //! A function the frontend [declares](Functions::declare) but has not
 //! compiled starts with its slot on its entry's lazy path. The first call
-//! reaches the resolver thunk with x16 naming the entry. The thunk saves the
-//! argument registers (x0-x8, q0-q7), calls [`Functions::ensure`], restores
+//! reaches the resolver with the entry in x16 on arm64 or r11 on x86-64. It saves the
+//! argument registers, calls [`Functions::ensure`], restores
 //! them and jumps to the body, so the original call continues with its
 //! arguments, its stack arguments and its return address intact.
 //!
@@ -21,7 +21,7 @@
 //! The [`Jit`] keeps tables with unresolved entries alive through hook replacement.
 //! Keep the JIT alive while code can reach an uncompiled entry.
 //!
-//! Names here are keel IR names, such as `main`; [`Hooks`] get Mach-O names.
+//! Names here are keel IR names, such as `main`; [`Hooks`] get native names.
 
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
@@ -71,8 +71,20 @@ unsafe extern "C" {
     fn keel_jit_lazy_entry();
 }
 
-fn mach_o(name: &str) -> String {
-    ["_", name].concat()
+fn native_name(name: &str) -> String {
+    if cfg!(target_os = "linux") {
+        name.into()
+    } else {
+        ["_", name].concat()
+    }
+}
+
+fn source_name(name: &str) -> &str {
+    if cfg!(target_os = "linux") {
+        name
+    } else {
+        name.strip_prefix('_').unwrap_or(name)
+    }
 }
 
 impl Functions {
@@ -123,12 +135,12 @@ impl Functions {
     /// Gives `name` an entry whose first call compiles it, and returns the
     /// entry. Calling an entry calls the function.
     pub fn declare(&self, name: &str) -> Result<u64, String> {
-        self.bind(&mach_o(name), Binding::Lazy)
+        self.bind(&native_name(name), Binding::Lazy)
     }
 
     /// The entry for `name`, if it is declared or defined.
     pub fn entry(&self, name: &str) -> Option<u64> {
-        let name = mach_o(name);
+        let name = native_name(name);
         self.lock().slots.get(&name)
     }
 
@@ -149,7 +161,7 @@ impl Functions {
     /// Points `name`'s entry at `body`, creating the entry if needed. For
     /// code that is not loaded through the [`Jit`].
     pub fn define(&self, name: &str, body: u64) -> Result<u64, String> {
-        self.bind(&mach_o(name), Binding::Define(body))
+        self.bind(&native_name(name), Binding::Define(body))
     }
 
     /// Compiles `entry`'s function unless it already has a body, and returns
@@ -168,7 +180,7 @@ impl Functions {
             }
             match state.compiling.get(&entry) {
                 Some(&owner) if owner == me => {
-                    let name = name.strip_prefix('_').unwrap_or(name);
+                    let name = source_name(name);
                     return Err(format!("`{name}` was called while compiling itself"));
                 }
                 Some(_) => state = self.compiled.wait(state).expect("lazy state lock"),
@@ -177,7 +189,7 @@ impl Functions {
         };
         state.compiling.insert(entry, me);
         drop(state);
-        let name = name.strip_prefix('_').unwrap_or(&name);
+        let name = source_name(&name);
         // A panicking prefetch must wake waiters before unwinding the worker.
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             match self.materialize.get() {
@@ -217,7 +229,7 @@ impl Functions {
 
     fn load(&self, unit: &str, module: &keel_ir::Module) -> Result<ImageId, String> {
         let object = crate::compile::module(module, &self.options)?;
-        let replaceable = self.options.emission.replaceable_functions;
+        let replaceable = cfg!(target_os = "macos") && self.options.emission.replaceable_functions;
         self.jit()?.load_image(
             vec![Unit::Object {
                 name: unit.to_owned(),
@@ -318,6 +330,7 @@ unsafe extern "C" fn keel_jit_lazy_resolve(owner: &Owner, lazy: u64) -> u64 {
 // The lazy path's thunk. On entry x16 = entry + LAZY, x30 is the original
 // caller's return address and the argument registers hold the call's
 // arguments. Stack arguments stay where they are because sp is restored.
+#[cfg(target_os = "macos")]
 std::arch::global_asm!(
     ".text",
     ".p2align 2",
@@ -360,10 +373,59 @@ std::arch::global_asm!(
     ".cfi_endproc",
 );
 
+#[cfg(target_os = "linux")]
+// Preserve SysV integer and SSE arguments, including AL for variadic calls.
+// Seven pushes align the stack for the resolver. Tail jumping keeps the
+// original return address and all arguments passed on the stack in place.
+std::arch::global_asm!(r"
+    .text
+    .globl keel_jit_lazy_entry
+    keel_jit_lazy_entry:
+    push rax
+    push rdi
+    push rsi
+    push rdx
+    push rcx
+    push r8
+    push r9
+    sub rsp, 128
+    movdqu [rsp+0], xmm0
+    movdqu [rsp+16], xmm1
+    movdqu [rsp+32], xmm2
+    movdqu [rsp+48], xmm3
+    movdqu [rsp+64], xmm4
+    movdqu [rsp+80], xmm5
+    movdqu [rsp+96], xmm6
+    movdqu [rsp+112], xmm7
+    mov rsi, r11
+    and r11, -{chunk}
+    mov rdi, [r11+{chunk}+8]
+    call keel_jit_lazy_resolve
+    mov r11, rax
+    movdqu xmm0, [rsp+0]
+    movdqu xmm1, [rsp+16]
+    movdqu xmm2, [rsp+32]
+    movdqu xmm3, [rsp+48]
+    movdqu xmm4, [rsp+64]
+    movdqu xmm5, [rsp+80]
+    movdqu xmm6, [rsp+96]
+    movdqu xmm7, [rsp+112]
+    add rsp, 128
+    pop r9
+    pop r8
+    pop rcx
+    pop rdx
+    pop rsi
+    pop rdi
+    pop rax
+    jmp r11
+",chunk=const crate::slots::CHUNK);
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::Options;
+    #[cfg(target_os = "macos")]
     use crate::slots::tests::{RET, body};
     use std::sync::Barrier;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -384,6 +446,7 @@ mod tests {
     }
 
     /// x0 + ... + x7 + the stack argument + d0 + d1, truncated.
+    #[cfg(target_os = "macos")]
     fn sum(functions: &Functions) -> u64 {
         let mut words: Vec<u32> = (1..8).map(|n| 0x8b00_0000 | (n << 16)).collect();
         words.extend([
@@ -398,6 +461,25 @@ mod tests {
         body(functions.jit().unwrap().arena(), &words)
     }
 
+    #[cfg(target_os = "linux")]
+    fn sum(_: &Functions) -> u64 {
+        extern "C" fn add(
+            a: i64,
+            b: i64,
+            c: i64,
+            d: i64,
+            e: i64,
+            f: i64,
+            g: i64,
+            h: i64,
+            i: f64,
+            j: f64,
+            k: i64,
+        ) -> i64 {
+            a + b + c + d + e + f + g + h + i as i64 + j as i64 + k
+        }
+        add as *const () as u64
+    }
     fn call(entry: u64) -> i64 {
         // SAFETY: the entry leads to `sum`, which has this signature.
         let f: Sum = unsafe { std::mem::transmute(entry) };
@@ -478,6 +560,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "macos")]
     fn loads_from_the_slot_reach_the_resolver_and_then_the_body() {
         let (_jit, functions, count) = counting(Duration::ZERO);
         functions.declare("sum").unwrap();
