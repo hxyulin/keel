@@ -140,6 +140,7 @@ fn fixture() -> (String, String) {
                     N::Fcvthn => {
                         "vreinterpretq_u16_f16(vcombine_f16(vcvt_f16_f32(x),vdup_n_f16(0)))".into()
                     }
+                    N::Faddv => "vaddvq_f32(x)".into(),
                     N::Fminv => "vminvq_f32(x)".into(),
                     N::Fmaxv => "vmaxvq_f32(x)".into(),
                     N::Fminnmv => "vminnmvq_f32(x)".into(),

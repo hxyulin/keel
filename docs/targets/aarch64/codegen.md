@@ -244,6 +244,21 @@ written multiplicand order. Indexed recipes extract a lane then invoke these
 pinned operations. Portable FMA does not supply this architectural-status
 contract. `neon_frecpx` accepts f32/f64 and one-lane f64 vectors.
 
+`neon_faddv.f32` sums adjacent pairs in an f32x4, then adds the two sums.
+NEON uses two FADDP instructions for this reduction.
+
+`neon_sdot` and `neon_udot` take an i32x4 accumulator and two i8x16
+operands. The `_lane` forms take a final constant i32 in 0..=3 that selects
+a four-byte group from the last vector. Enable DotProd when assembling.
+For I8MM, `neon_smmla`, `neon_ummla` and `neon_usmmla` use the same
+three vectors as two rows and two columns of eight bytes. USMMLA treats
+the rows as unsigned and the columns as signed.
+
+With BF16 enabled, `neon_bfdot` and `neon_bfmmla` take an f32x4
+accumulator and two vectors of eight BF16 bit patterns. `neon_bfcvtn`
+rounds four f32 lanes. `neon_bfcvtn2` preserves a supplied low half and
+rounds four more lanes into the high half.
+
 `neon_cls` and `neon_rbit` expose the baseline sign-count and per-byte bit
 reversal operations. `neon_mla`, `neon_mls`, `neon_saba`, and `neon_uaba` take
 the accumulator first; `neon_sadalp` and `neon_uadalp` consume a same-size

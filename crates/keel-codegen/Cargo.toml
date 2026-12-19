@@ -19,6 +19,7 @@ keel-ir = { path = "../keel-ir" }
 keel-util = { path = "../keel-util" }
 
 [dev-dependencies]
+keel-ir-interp = { path = "../keel-ir-interp" }
 keel-opt = { path = "../keel-opt" }
 keel-test-support = { path = "../keel-test-support" }
 object = { version = "0.36", default-features = false, features = ["read", "std"] }

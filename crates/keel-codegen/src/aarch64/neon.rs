@@ -5,6 +5,10 @@ use keel_ir::NeonIntrinsic as N;
 
 impl FunctionCompiler<'_> {
     pub(super) fn neon(&mut self, op: N, ty: Type, args: &[Value], result: Option<Value>) {
+        if op.is_ml() {
+            self.neon_ml(op, args, result);
+            return;
+        }
         if op.is_integer_misc() {
             self.neon_integer_misc(op, ty, args, result);
             return;
@@ -384,10 +388,108 @@ impl FunctionCompiler<'_> {
         }
         self.def_done(result, d);
     }
+    fn neon_ml(&mut self, op: N, args: &[Value], result: Option<Value>) {
+        use FieldId::{H, L, M, Q, Rd, Rm, Rn, size};
+        let a = self.use_freg(args[0], FS0);
+        let d = self.def_freg(result);
+        let name = mnemonic(op);
+        if matches!(op, N::Bfcvtn | N::Bfcvtn2) {
+            let high = op == N::Bfcvtn2;
+            let n = if high { self.use_freg(args[1], FS1) } else { a };
+            if high {
+                self.move_vector(FS0, a);
+            }
+            let lanes = if high { 8 } else { 4 };
+            self.native(
+                Opcode::BFCVTN_asimdmisc_4S,
+                [(Q, high.into()), (Rn, n.into()), (Rd, FS0.into())],
+                |out| write!(out, "{name}\tv{FS0}.{lanes}h, v{n}.4s"),
+            );
+        } else {
+            let n = self.use_freg(args[1], FS1);
+            let m = self.use_freg(args[2], FS2);
+            self.move_vector(FS0, a);
+            let rd = (Rd, FS0.into());
+            let rn = (Rn, n.into());
+            let rm = (Rm, m.into());
+            match op {
+                N::SdotLane | N::UdotLane => {
+                    let lane = iconst(self.func, args[3]).unwrap() as u32;
+                    let code = if op == N::SdotLane {
+                        Opcode::SDOT_asimdelem_D
+                    } else {
+                        Opcode::UDOT_asimdelem_D
+                    };
+                    self.native(
+                        code,
+                        [
+                            rd,
+                            rn,
+                            (Rm, (m & 15).into()),
+                            (M, (m >> 4).into()),
+                            (Q, 1),
+                            (size, 2),
+                            (L, lane & 1),
+                            (H, lane >> 1),
+                        ],
+                        |out| write!(out, "{name}\tv{FS0}.4s, v{n}.16b, v{m}.4b[{lane}]"),
+                    );
+                }
+                N::Sdot | N::Udot => {
+                    let code = if op == N::Sdot {
+                        Opcode::SDOT_asimdsame2_D
+                    } else {
+                        Opcode::UDOT_asimdsame2_D
+                    };
+                    self.native(code, [rd, rn, rm, (Q, 1), (size, 2)], |out| {
+                        write!(out, "{name}\tv{FS0}.4s, v{n}.16b, v{m}.16b")
+                    });
+                }
+                N::Bfdot => self.native(Opcode::BFDOT_asimdsame2_D, [rd, rn, rm, (Q, 1)], |out| {
+                    write!(out, "bfdot\tv{FS0}.4s, v{n}.8h, v{m}.8h")
+                }),
+                _ => {
+                    let (code, arr) = match op {
+                        N::Smmla => (Opcode::SMMLA_asimdsame2_G, "16b"),
+                        N::Ummla => (Opcode::UMMLA_asimdsame2_G, "16b"),
+                        N::Usmmla => (Opcode::USMMLA_asimdsame2_G, "16b"),
+                        N::Bfmmla => (Opcode::BFMMLA_asimdsame2_E, "8h"),
+                        _ => unreachable!(),
+                    };
+                    self.native(code, [rd, rn, rm], |out| {
+                        write!(out, "{name}\tv{FS0}.4s, v{n}.{arr}, v{m}.{arr}")
+                    });
+                }
+            }
+        }
+        self.move_vector(d, FS0);
+        self.def_done(result, d);
+    }
+
     fn neon_reduce(&mut self, op: N, ty: Type, args: &[Value], result: Option<Value>) {
         let source = self.use_freg(args[0], FS0);
         let source_arr = full_arrangement(self.ty(args[0]));
-        if ty == Type::F32 {
+        if op == N::Faddv {
+            use FieldId::{Q, Rd, Rm, Rn, sz};
+            let d = self.def_freg(result);
+            self.native(
+                Opcode::FADDP_asimdsame_only,
+                [
+                    (Q, 1),
+                    (sz, 0),
+                    (Rd, FS0.into()),
+                    (Rn, source.into()),
+                    (Rm, source.into()),
+                ],
+                |out| write!(out, "faddp\tv{FS0}.4s, v{source}.4s, v{source}.4s"),
+            );
+            self.native(
+                Opcode::FADDP_asisdpair_only_SD,
+                [(sz, 0), (Rd, d.into()), (Rn, FS0.into())],
+                |out| write!(out, "faddp\ts{d}, v{FS0}.2s"),
+            );
+            self.def_done(result, d);
+        } else if ty == Type::F32 {
             let (opcode, name) = match op {
                 N::Fminv => (Opcode::FMINV_asimdall_only_SD, "fminv"),
                 N::Fmaxv => (Opcode::FMAXV_asimdall_only_SD, "fmaxv"),

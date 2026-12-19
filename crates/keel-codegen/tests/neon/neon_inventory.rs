@@ -101,7 +101,15 @@ fn enumerate_every_declared_neon_signature_and_immediate() {
     )
     .unwrap();
     assert_eq!(program.stats().text_bytes, 0);
-    keel_asm::assemble_program_object(&program, Default::default()).unwrap();
+    keel_asm::assemble_program_object(
+        &program,
+        keel_asm::TargetFeatures::default()
+            .with_dotprod()
+            .with_i8mm()
+            .with_bf16()
+            .with_fp16(),
+    )
+    .unwrap();
     let mut owner = None;
     for item in &program.items {
         match item {
@@ -139,5 +147,127 @@ fn enumerate_every_declared_neon_signature_and_immediate() {
             s.range.as_ref().map_or("null".to_string(),|r|format!("[{},{}]",r.start(),r.end())),s.cases,
             s.opcodes.iter().map(|o|format!("\"{o}\"")).collect::<Vec<_>>().join(","))).collect::<Vec<_>>().join(",\n");
         fs::write(path,format!("{{\"schema_version\":1,\"signature_count\":{},\"emitted_case_count\":{},\"validation\":\"All declared signatures and immediates parsed, verified, compiled and assembled with Baseline/Full. Observed opcodes include transport and recipes; native numerical validation is separate.\",\"signatures\":[\n{rows}\n]}}\n",signatures.len(),owners.len())).unwrap();
+    }
+}
+
+#[test]
+fn ml_matches_interpreter() {
+    use keel_ir_interp::{Interpreter, Outcome, Val};
+    use std::process::Command;
+    let mut ir = String::new();
+    let mut c = String::from("#include <string.h>\nint main(void){\n");
+    for &op in N::ALL.iter().filter(|op| op.is_ml() || **op == N::Faddv) {
+        for ty in [
+            Type::F32,
+            Type::Vector(VectorType::I32x4),
+            Type::Vector(VectorType::F32x4),
+            Type::Vector(VectorType::I16x4),
+            Type::Vector(VectorType::I16x8),
+        ] {
+            let Some(inputs) = op.operand_types(ty) else {
+                continue;
+            };
+            for lane in op.immediate_range(ty).unwrap_or(0..=0) {
+                let name = format!("{op}_{ty}_{lane}");
+                let mut body = format!(
+                    "func @{name}(ptr,ptr,ptr,ptr) {{\nblock0(v0: ptr,v1: ptr,v2: ptr,v3: ptr):\n"
+                );
+                let mut data = [[0u8; 16]; 3];
+                let mut args = Vec::new();
+                for (i, &input) in inputs.iter().enumerate() {
+                    let v = format!("v{}", i + 4);
+                    args.push(v.clone());
+                    if input == Type::I32 {
+                        body += &format!(" {v} = iconst.i32 {lane}\n");
+                        continue;
+                    }
+                    body += &format!(" {v} = load.{input} align 1 v{i}\n");
+                    for (j, byte) in data[i].iter_mut().enumerate() {
+                        *byte = (j * 47 + i * 31 + 95) as u8;
+                    }
+                    if input == Type::Vector(VectorType::F32x4)
+                        || input == Type::Vector(VectorType::I16x8)
+                    {
+                        let width = if input == Type::Vector(VectorType::F32x4) {
+                            4
+                        } else {
+                            2
+                        };
+                        for (j, chunk) in data[i].chunks_mut(width).enumerate() {
+                            let x = (j as f32 - 2.5) * (i + 1) as f32;
+                            chunk.copy_from_slice(&x.to_le_bytes()[4 - width..]);
+                        }
+                    }
+                }
+                body += &format!(
+                    " v9 = {op}.{ty}({})\n store align 1 v9,v3\n return\n}}\n",
+                    args.join(",")
+                );
+                let module = keel_ir::parse(&body).unwrap();
+                keel_ir::verify_module(&module).unwrap();
+                let mut interp = Interpreter::new(&module);
+                let mut params = data
+                    .map(|bytes| Val::Ptr(interp.memory_mut().alloc_bytes(&bytes, 16)))
+                    .to_vec();
+                let out = interp.memory_mut().alloc(16, 16);
+                params.push(Val::Ptr(out));
+                assert_eq!(interp.call(&name, &params), Outcome::Return(vec![]));
+                let expected = interp
+                    .memory()
+                    .read(out, ty.bytes().unwrap().into())
+                    .unwrap();
+                let list = |bytes: &[u8]| {
+                    bytes
+                        .iter()
+                        .map(u8::to_string)
+                        .collect::<Vec<_>>()
+                        .join(",")
+                };
+                c += &format!(
+                    "{{extern void {name}(void*,void*,void*,void*); unsigned char a[]={{ {} }}, b[]={{ {} }}, d[]={{ {} }}, out[16], ref[]={{ {} }}; {name}(a,b,d,out); if(memcmp(out,ref,sizeof ref))return __LINE__;}}\n",
+                    list(&data[0]),
+                    list(&data[1]),
+                    list(&data[2]),
+                    list(expected)
+                );
+                ir += &body;
+            }
+        }
+    }
+    let module = keel_ir::parse(&ir).unwrap();
+    let pipeline = CodegenPipeline {
+        selector: &SelectionTier::Full,
+        allocator: &AllocationTier::Full,
+    };
+    let program = keel_codegen::aarch64::compile_program_with_pipeline(
+        &module,
+        &keel_codegen::aarch64::REGISTERS,
+        &pipeline,
+    )
+    .unwrap();
+    let object = keel_asm::assemble_program_object(
+        &program,
+        keel_asm::TargetFeatures::default()
+            .with_dotprod()
+            .with_i8mm()
+            .with_bf16()
+            .with_fp16(),
+    )
+    .unwrap();
+    #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+    if std::arch::is_aarch64_feature_detected!("dotprod")
+        && std::arch::is_aarch64_feature_detected!("i8mm")
+        && std::arch::is_aarch64_feature_detected!("bf16")
+    {
+        let dir = crate::common::temp("ml");
+        fs::write(dir.join("ml.o"), object).unwrap();
+        fs::write(dir.join("ml.c"), c + "return 0;}").unwrap();
+        crate::common::command(
+            Command::new("clang")
+                .current_dir(&dir)
+                .args(["ml.c", "ml.o", "-o", "ml"]),
+        );
+        crate::common::command(&mut Command::new(dir.join("ml")));
+        fs::remove_dir_all(dir).unwrap();
     }
 }

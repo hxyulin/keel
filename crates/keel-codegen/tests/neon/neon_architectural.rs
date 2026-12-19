@@ -165,7 +165,8 @@ fn fixture(bits: u32) -> (String, String) {
     );
     let mut cases = String::from("static const struct Case cases[]={\n");
     for &op in N::ALL.iter().filter(|o| {
-        !o.is_integer_misc()
+        !o.is_ml()
+            && !o.is_integer_misc()
             && !o.is_status()
             && o.memory().is_none()
             && !o.is_table()

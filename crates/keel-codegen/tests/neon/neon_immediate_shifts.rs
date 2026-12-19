@@ -30,7 +30,7 @@ fn fixture() -> (String, String) {
     let mut cases = String::from("static const struct Case cases[]={\n");
     for &op in N::ALL
         .iter()
-        .filter(|o| !o.is_conversion() && o.memory().is_none())
+        .filter(|o| !o.is_ml() && !o.is_conversion() && o.memory().is_none())
     {
         for shape in VectorType::ALL_64.into_iter().chain(VectorType::ALL_128) {
             let ty = Type::Vector(shape);

@@ -507,9 +507,7 @@ impl<'m> Interpreter<'m> {
                     .collect();
                 from_lanes(ty, &out)
             }
-            InstData::Neon { op, .. } => {
-                return unsupported(format!("NEON intrinsic {}", op.name()));
-            }
+            InstData::Neon { op, ty, args } => neon(*op, *ty, &frame.get_all(args)?)?,
             InstData::Load { flags, ty, addr } => {
                 let addr = self.access_addr(&frame.get(*addr)?, flags)?;
                 if let Some(trace) = &mut self.load_trace {
@@ -1008,4 +1006,60 @@ fn vector_convert(op: ConvertOp, to: Type, arg: &Val) -> Result<Val, Stop> {
         _ => unreachable!("vector_convert of {op}"),
     };
     Ok(from_lanes(to, &out))
+}
+
+// Default FPCR. BF16 dot instructions group two products before each accumulation.
+fn neon(op: keel_ir::NeonIntrinsic, ty: Type, args: &[Val]) -> Result<Val, Stop> {
+    use keel_ir::NeonIntrinsic as N;
+    if !op.is_ml() && op != N::Faddv {
+        return unsupported(format!("NEON intrinsic {}", op.name()));
+    }
+    let (_, mut acc) = vector(&args[0])?;
+    let float = |bits: u64| f32::from_bits(bits as u32);
+    if op == N::Faddv {
+        return Ok(Val::f32(
+            (float(acc[0]) + float(acc[1])) + (float(acc[2]) + float(acc[3])),
+        ));
+    }
+    let shape = ty.vector().unwrap();
+    if matches!(op, N::Bfcvtn | N::Bfcvtn2) {
+        let (_, src) = vector(args.last().unwrap())?;
+        if op == N::Bfcvtn {
+            acc.clear();
+        }
+        acc.extend(src.into_iter().map(|bits| {
+            if float(bits).is_nan() {
+                (bits >> 16) | 64
+            } else {
+                (bits + 0x7fff + ((bits >> 16) & 1)) >> 16
+            }
+        }));
+        return Ok(from_lanes(shape, &acc));
+    }
+    let (_, a) = vector(&args[1])?;
+    let (_, b) = vector(&args[2])?;
+    let lane = args.get(3).map(int).transpose()?.map(|(_, x)| x as usize);
+    let matrix = matches!(op, N::Smmla | N::Ummla | N::Usmmla | N::Bfmmla);
+    let bf = matches!(op, N::Bfdot | N::Bfmmla);
+    let count = if matrix { 8 } else { 4 } / if bf { 2 } else { 1 };
+    for (i, out) in acc.iter_mut().enumerate() {
+        let x = if matrix { i / 2 } else { i } * count;
+        let y = if matrix { i % 2 } else { lane.unwrap_or(i) } * count;
+        if bf {
+            let product = |j| float(a[x + j] << 16) * float(b[y + j] << 16);
+            let mut sum = float(*out);
+            for j in (0..count).step_by(2) {
+                sum += product(j) + product(j + 1);
+            }
+            *out = sum.to_bits().into();
+        } else {
+            let byte = |v: u64, unsigned| if unsigned { v as i32 } else { v as i8 as i32 };
+            let unsigned = matches!(op, N::Udot | N::UdotLane | N::Ummla);
+            for j in 0..count {
+                let term = byte(a[x + j], unsigned || op == N::Usmmla) * byte(b[y + j], unsigned);
+                *out = (*out as u32).wrapping_add(term as u32).into();
+            }
+        }
+    }
+    Ok(from_lanes(shape, &acc))
 }

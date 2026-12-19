@@ -438,6 +438,7 @@ dependencies = [
  "keel-asm",
  "keel-asm-ir",
  "keel-ir",
+ "keel-ir-interp",
  "keel-opt",
  "keel-test-support",
  "keel-util",

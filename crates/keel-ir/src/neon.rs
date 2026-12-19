@@ -249,6 +249,18 @@ operations! {
     Fcvtxn => ("neon_fcvtxn", FloatNarrow(VectorType::F64x2), F32, F32),
     Fcvthl => ("neon_fcvthl", FloatWiden(VectorType::I16x8), F32, Empty),
     Fcvthn => ("neon_fcvthn", FloatNarrow(VectorType::F32x4), I16, Empty),
+    Sdot => ("neon_sdot", Same(3), Empty, Empty),
+    Udot => ("neon_udot", Same(3), Empty, Empty),
+    SdotLane => ("neon_sdot_lane", Same(4), Empty, Empty),
+    UdotLane => ("neon_udot_lane", Same(4), Empty, Empty),
+    Smmla => ("neon_smmla", Same(3), Empty, Empty),
+    Ummla => ("neon_ummla", Same(3), Empty, Empty),
+    Usmmla => ("neon_usmmla", Same(3), Empty, Empty),
+    Bfdot => ("neon_bfdot", Same(3), Empty, Empty),
+    Bfmmla => ("neon_bfmmla", Same(3), Empty, Empty),
+    Bfcvtn => ("neon_bfcvtn", Same(1), Empty, Empty),
+    Bfcvtn2 => ("neon_bfcvtn2", Same(2), Empty, Empty),
+    Faddv => ("neon_faddv", FloatReduce, Empty, Empty),
     Fminv => ("neon_fminv", FloatReduce, Empty, Empty),
     Fmaxv => ("neon_fmaxv", FloatReduce, Empty, Empty),
     Fminnmv => ("neon_fminnmv", FloatReduce, Empty, Empty),
@@ -352,6 +364,24 @@ impl NeonIntrinsic {
         self.operands().arity()
     }
 
+    /// Dot products, matrix products and BF16 narrowing require optional CPU features.
+    pub fn is_ml(self) -> bool {
+        matches!(
+            self,
+            Self::Sdot
+                | Self::Udot
+                | Self::SdotLane
+                | Self::UdotLane
+                | Self::Smmla
+                | Self::Ummla
+                | Self::Usmmla
+                | Self::Bfdot
+                | Self::Bfmmla
+                | Self::Bfcvtn
+                | Self::Bfcvtn2
+        )
+    }
+
     pub fn is_status(self) -> bool {
         matches!(self.operands(), Operands::Status(_))
     }
@@ -359,6 +389,15 @@ impl NeonIntrinsic {
     /// the previous register value, then write the low architecturally defined
     /// bits of the i64 operand. Reserved bits follow the ARM register rules.
     pub fn accepts(self, ty: Type) -> bool {
+        if self.is_ml() {
+            return ty
+                == Type::Vector(match self {
+                    Self::Bfcvtn => VectorType::I16x4,
+                    Self::Bfcvtn2 => VectorType::I16x8,
+                    Self::Bfdot | Self::Bfmmla => VectorType::F32x4,
+                    _ => VectorType::I32x4,
+                });
+        }
         let form = self.form();
         match form.operands {
             Status(_) => return ty == Type::I64,
@@ -391,6 +430,17 @@ impl NeonIntrinsic {
     pub fn operand_types(self, result: Type) -> Option<Vec<Type>> {
         if !self.accepts(result) {
             return None;
+        }
+        if self.is_ml() {
+            use VectorType::*;
+            let v = Type::Vector;
+            return Some(match self {
+                Self::Bfcvtn => vec![v(F32x4)],
+                Self::Bfcvtn2 => vec![v(I16x4), v(F32x4)],
+                Self::Bfdot | Self::Bfmmla => vec![result, v(I16x8), v(I16x8)],
+                Self::SdotLane | Self::UdotLane => vec![result, v(I8x16), v(I8x16), Type::I32],
+                _ => vec![result, v(I8x16), v(I8x16)],
+            });
         }
         if self.is_integer_misc() {
             let v = result.vector().unwrap();
@@ -522,6 +572,9 @@ impl NeonIntrinsic {
     pub fn immediate_range(self, result: Type) -> Option<std::ops::RangeInclusive<i64>> {
         if !self.accepts(result) {
             return None;
+        }
+        if matches!(self, Self::SdotLane | Self::UdotLane) {
+            return Some(0..=3);
         }
         if self.memory().is_some_and(|m| m.lane) {
             return Some(0..=i64::from(result.vector()?.lanes() - 1));
