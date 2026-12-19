@@ -24,6 +24,20 @@ pub(super) fn compact(
         if comment(item) {
             continue;
         }
+        // A logical operation sets the same flags as testing its result
+        // at the same width. Only comments may separate the two.
+        if let Item::X86Instruction(test) = item
+            && test.opcode == Opcode::Test
+            && let [Operand::Register(lhs), Operand::Register(rhs)] = test.operands.as_slice()
+            && lhs == rhs
+            && lhs.class == RegisterClass::Gpr
+            && let Some(Item::X86Instruction(prev)) = prefix.iter().rev().find(|i| !comment(i))
+            && matches!(prev.opcode, Opcode::And | Opcode::Or | Opcode::Xor)
+            && prev.operands.first() == Some(&Operand::Register(*lhs))
+        {
+            removed.push(index);
+            continue;
+        }
         let Some((opcode, dst, src)) = operands(item) else {
             dead = dead_before(item, dead);
             continue;
@@ -1575,6 +1589,25 @@ mod tests {
             );
             compact(&mut program, across_blocks, return_gprs, &[]);
             assert_eq!(program, original);
+        }
+    }
+
+    #[test]
+    fn reuses_logical_flags_only_for_the_same_register_and_width() {
+        for (op, reg) in [("and eax, 1", "eax"), ("or r8, r9", "r8"), ("xor dl, cl", "dl")] {
+            check(
+                &format!("{op}\ntest {reg}, {reg}\njne done"),
+                &format!("{op}\njne done"),
+            );
+        }
+        for input in [
+            "add eax, 1\ntest eax, eax\njb done",
+            "and eax, 1\ntest al, al\njne done",
+            "xor eax, ebx\ntest ebx, ebx\njne done",
+            "or eax, ebx\ntest eax, ebx\njne done",
+            "and eax, 1\n.Lentry:\ntest eax, eax\njne done",
+        ] {
+            check(input, input);
         }
     }
 

@@ -814,8 +814,10 @@ addition to the Size IR pipeline:
 
 Tree selection also runs the post-allocation cleanup from this list at the
 speed goal: spill-home load reuse, constant reuse, copy forwarding, dead
-write removal, 32-bit copy and extension shortening, and load folding. The
-other items stay size-only.
+write removal, 32-bit copy and extension shortening, and load folding.
+Both goals omit a `test` of a register against itself immediately after
+`and`, `or` or `xor` writes that register at the same width. The logical
+instruction already sets the same flags. The other items stay size-only.
 
 Leaf-frame removal can shorten frame-pointer backtraces, and these choices can
 cost runtime. Call sites keep SysV alignment. The last `-O` preset selects the
