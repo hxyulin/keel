@@ -1077,7 +1077,9 @@ fn neon(op: keel_ir::NeonIntrinsic, ty: Type, args: &[Val]) -> Result<Val, Stop>
             let mut v = lanes[0].clone();
             while v.len() > 1 {
                 v = v
-                    .chunks_exact(2)
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
                     .map(|p| f16::from_f64(p[0] + p[1]).to_f64())
                     .collect();
             }
@@ -1208,15 +1210,16 @@ fn x86_ml(id: Intrinsic, args: &[Val]) -> Result<Val, Stop> {
                 let count = 32 / bits;
                 let unsigned = matches!(op, "vpdpbuuds" | "vpdpwuuds");
                 let mut sum = if unsigned { x as i64 } else { x as i32 as i64 };
-                for j in i * count..(i + 1) * count {
-                    let lane = |k: usize| {
-                        if spec[4 + k] == b's' {
-                            signed(inputs[k][j].into(), bits as u32) as i64
-                        } else {
-                            inputs[k][j] as i64
-                        }
-                    };
-                    sum += lane(1) * lane(2);
+                let range = i * count..(i + 1) * count;
+                let lane = |v: u64, k: usize| {
+                    if spec[4 + k] == b's' {
+                        signed(v.into(), bits as u32) as i64
+                    } else {
+                        v as i64
+                    }
+                };
+                for (&a, &b) in inputs[1][range.clone()].iter().zip(&inputs[2][range]) {
+                    sum += lane(a, 1) * lane(b, 2);
                 }
                 if unsigned {
                     sum = sum.min(u32::MAX.into());
