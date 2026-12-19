@@ -515,3 +515,32 @@ fn structured_neon_rejects_wrong_counts_shapes_and_lanes() {
             .is_err()
     );
 }
+
+#[test]
+fn reduced_precision_shapes_roundtrip_and_conversions_preserve_lane_counts() {
+    for shape in VectorType::REDUCED {
+        let lane = shape.lane_type();
+        assert!(lane.is_float());
+        assert_eq!(lane.bytes(), Some(2));
+        assert_eq!(shape.mask().lane_type(), Type::I16);
+        assert_eq!(VectorType::for_lane(lane, shape.bytes()), Some(shape));
+        assert_eq!(shape.to_string().parse::<VectorType>(), Ok(shape));
+        if let Some(wide) = VectorType::for_lanes(Type::F32, shape.lanes().into()) {
+            checked(&format!(
+                "func @convert({wide}) -> {wide} {{\nblock0(v0: {wide}):\n v1 = fptrunc.{shape} v0\n v2 = fpext.{wide} v1\n return v2\n}}"
+            ));
+        }
+    }
+    for (from, to) in [
+        ("f16", "f64"),
+        ("bf16x4", "f32x8"),
+        ("f16x8", "f32x4"),
+        ("f16", "bf16"),
+    ] {
+        let module = keel_ir::parse(&format!(
+            "func @bad({from}) -> {to} {{\nblock0(v0: {from}):\n v1 = fpext.{to} v0\n return v1\n}}"
+        ))
+        .unwrap();
+        assert!(keel_ir::verify_module(&module).is_err());
+    }
+}

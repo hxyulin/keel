@@ -1025,6 +1025,38 @@ fn vector_convert(op: ConvertOp, to: Type, arg: &Val) -> Result<Val, Stop> {
     Ok(from_lanes(to, &out))
 }
 
+fn flush_subnormal(x: f32) -> f32 {
+    if x.is_subnormal() {
+        0.0f32.copysign(x)
+    } else {
+        x
+    }
+}
+
+// Standard ARM BF16 arithmetic flushes tiny operands and rounds inexact
+// results to odd. Recover the discarded part even for widely separated exponents.
+fn bf_add(a: f32, b: f32) -> f32 {
+    let (a, b) = if a.abs() >= b.abs() { (a, b) } else { (b, a) };
+    let sum = a + b;
+    if sum.is_nan() {
+        return f32::NAN;
+    }
+    if sum.is_infinite() && a.is_finite() && b.is_finite() {
+        return f32::MAX.copysign(sum);
+    }
+    if sum.to_bits() & 1 != 0 || !sum.is_finite() {
+        return flush_subnormal(sum);
+    }
+    let residual = b - (sum - a);
+    flush_subnormal(if residual > 0.0 {
+        sum.next_up()
+    } else if residual < 0.0 {
+        sum.next_down()
+    } else {
+        sum
+    })
+}
+
 // Default FPCR. BF16 dot instructions group two products before each accumulation.
 fn neon(op: keel_ir::NeonIntrinsic, ty: Type, args: &[Val]) -> Result<Val, Stop> {
     use keel_ir::NeonIntrinsic as N;
@@ -1106,10 +1138,19 @@ fn neon(op: keel_ir::NeonIntrinsic, ty: Type, args: &[Val]) -> Result<Val, Stop>
         let x = if matrix { i / 2 } else { i } * count;
         let y = if matrix { i % 2 } else { lane.unwrap_or(i) } * count;
         if bf {
-            let product = |j| float(a[x + j] << 16) * float(b[y + j] << 16);
-            let mut sum = float(*out);
+            let product = |j| {
+                let lhs = flush_subnormal(float(a[x + j] << 16));
+                let rhs = flush_subnormal(float(b[y + j] << 16));
+                let p = lhs * rhs;
+                if p.is_infinite() && lhs.is_finite() && rhs.is_finite() {
+                    f32::MAX.copysign(p)
+                } else {
+                    flush_subnormal(p)
+                }
+            };
+            let mut sum = flush_subnormal(float(*out));
             for j in (0..count).step_by(2) {
-                sum += product(j) + product(j + 1);
+                sum = bf_add(sum, bf_add(product(j), product(j + 1)));
             }
             *out = sum.to_bits().into();
         } else {

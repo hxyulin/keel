@@ -255,8 +255,8 @@ three vectors as two rows and two columns of eight bytes. USMMLA treats
 the rows as unsigned and the columns as signed.
 
 With BF16 enabled, `neon_bfdot` and `neon_bfmmla` take an f32x4
-accumulator and two vectors of eight BF16 bit patterns. `neon_bfcvtn`
-rounds four f32 lanes. `neon_bfcvtn2` preserves a supplied low half and
+accumulator and two bf16x8 vectors. `neon_bfcvtn`
+rounds four f32 lanes into bf16x4. `neon_bfcvtn2` preserves a supplied low half and
 rounds four more lanes into the high half.
 
 `neon_cls` and `neon_rbit` expose the baseline sign-count and per-byte bit

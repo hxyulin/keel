@@ -155,9 +155,10 @@ fn enumerate_every_declared_neon_signature_and_immediate() {
 #[test]
 fn ml_matches_interpreter() {
     use keel_ir_interp::{Interpreter, Outcome, Val};
+    #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
     use std::process::Command;
     let mut ir = String::new();
-    let mut c = String::from("#include <string.h>\nint main(void){\n");
+    let mut c = String::from("#include <string.h>\n#include <stdio.h>\nint main(void){\n");
     let mut check = |name: &str, body: String, data: [[u8; 16]; 3]| {
         let module = keel_ir::parse(&body).unwrap();
         keel_ir::verify_module(&module).unwrap();
@@ -167,7 +168,7 @@ fn ml_matches_interpreter() {
             .to_vec();
         let out = interp.memory_mut().alloc_bytes(&[0; 16], 16);
         params.push(Val::Ptr(out));
-        assert_eq!(interp.call(&name, &params), Outcome::Return(vec![]));
+        assert_eq!(interp.call(name, &params), Outcome::Return(vec![]));
         let expected = interp.memory().read(out, 16).unwrap();
         let list = |bytes: &[u8]| {
             bytes
@@ -177,7 +178,7 @@ fn ml_matches_interpreter() {
                 .join(",")
         };
         c += &format!(
-            "{{extern void {name}(void*,void*,void*,void*); unsigned char a[]={{ {} }}, b[]={{ {} }}, d[]={{ {} }}, out[16]={{0}}, ref[]={{ {} }}; {name}(a,b,d,out); if(memcmp(out,ref,sizeof ref))return __LINE__;}}\n",
+            "{{extern void {name}(void*,void*,void*,void*); unsigned char a[]={{ {} }}, b[]={{ {} }}, d[]={{ {} }}, out[16]={{0}}, ref[]={{ {} }}; {name}(a,b,d,out); if(memcmp(out,ref,sizeof ref)){{fprintf(stderr,\"{name}: %08x expected %08x\\n\", *(unsigned*)out,*(unsigned*)ref);return __LINE__;}}}}\n",
             list(&data[0]),
             list(&data[1]),
             list(&data[2]),
@@ -268,6 +269,21 @@ fn ml_matches_interpreter() {
                     " v9 = {op}.{ty}({})\n store align 1 v9,v3\n return\n}}\n",
                     args.join(",")
                 );
+                if matches!(op, N::Bfdot | N::Bfmmla) {
+                    // 1 + 2^-30 distinguishes round-to-odd from ties-to-even.
+                    data[0] = [0; 16];
+                    for src in &mut data[1..] {
+                        for (i, chunk) in src.chunks_mut(2).enumerate() {
+                            chunk.copy_from_slice(
+                                &[
+                                    0x3f80u16, 0x3800, 0x3a12, 0x3301, 0xbc20, 0x3777, 0xb900,
+                                    0xc123,
+                                ][i]
+                                    .to_le_bytes(),
+                            );
+                        }
+                    }
+                }
                 check(&name, body, data);
             }
         }
@@ -292,10 +308,12 @@ fn ml_matches_interpreter() {
             .with_fp16(),
     )
     .unwrap();
+    assert!(!object.is_empty());
     #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
     if std::arch::is_aarch64_feature_detected!("dotprod")
         && std::arch::is_aarch64_feature_detected!("i8mm")
         && std::arch::is_aarch64_feature_detected!("bf16")
+        && std::arch::is_aarch64_feature_detected!("fp16")
     {
         let dir = crate::common::temp("ml");
         fs::write(dir.join("ml.o"), object).unwrap();
