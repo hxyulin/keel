@@ -48,8 +48,12 @@ roles and the frame layout. The rules that differ from AArch64:
   comparison reserves it at the branch or select that reads memory.
   Aggregate calls, i128 lowering, atomics, inline assembly, x87 and
   system intrinsics retain the default effect.
-- In large dense dispatch functions, Bounded speed code can compare a spilled
-  scalar condition directly to zero at the condition's width. It can also
+- In large dense dispatch functions, Bounded speed allocation retries
+  spilled pointers and 32- or 64-bit integers after the linear scan. A
+  later eviction can free a register for an earlier value's entire lifetime.
+  The retry respects call clobbers and never adds a callee save.
+  The emitter can compare a spilled scalar condition directly to zero
+  at the condition's width. It can also
   recreate a local or ABI object's address with `lea` when that address
   has its own spill slot and no other instruction writes the slot.
   When a replicated switch uses a byte as its only key and passes the

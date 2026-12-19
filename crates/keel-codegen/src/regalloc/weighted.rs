@@ -132,6 +132,9 @@ pub(super) fn allocate_with_costs<'a>(
         },
         options.callee_first,
     );
+    if selection.dispatch_spill_optimizations && !spills.is_empty() {
+        recover_dispatch_spills(func, pools, intervals, &mut locs, &mut spills);
+    }
     let slots = if options.compact_homes {
         assign_compact_spill_slots(func, &mut spills, &mut locs, &selection.hints)
     } else {
@@ -143,6 +146,77 @@ pub(super) fn allocate_with_costs<'a>(
         );
     }
     (baseline_allocation(order, locs, slots, pools), spills)
+}
+
+/// Eviction releases a register over the victim's entire lifetime, including
+/// points the scan already passed. Retry earlier spills against the final
+/// assignments before choosing stack homes. Only x86 dispatch requests this.
+fn recover_dispatch_spills(
+    func: &Function,
+    pools: &Pools<'_>,
+    intervals: &[Interval],
+    locs: &mut [Vec<Option<Loc>>; 2],
+    spills: &mut Vec<&Interval>,
+) {
+    fn mask(pool: &[u8]) -> u16 {
+        pool.iter()
+            .fold(0, |bits, &r| bits | 1u16.checked_shl(r.into()).unwrap_or(0))
+    }
+    fn mark(occupied: &mut [u16], iv: &Interval, bit: u16) {
+        for &(from, to) in &*iv.ranges {
+            for point in &mut occupied[from as usize..=to as usize] {
+                *point |= bit;
+            }
+        }
+    }
+
+    let last = intervals.iter().map(Interval::end).max().unwrap_or(0);
+    let mut occupied = vec![0; last as usize + 1];
+    let mut used = 0;
+    for iv in intervals {
+        if let Some(Loc::Reg(r @ 0..16)) = locs[iv.half][iv.value.index()] {
+            used |= 1 << r;
+            mark(&mut occupied, iv, 1 << r);
+        }
+    }
+    // Never add a prologue save. An interval crossing a call may also
+    // use a caller register preserved by every call it crosses.
+    let saved = used & mask(pools.callee_saved);
+    let callers = mask(pools.caller_saved);
+    // Assigned ranges for each GPR are disjoint. Bound the cost of probing
+    // overlapping spills by the same number of register-points.
+    let mut budget = occupied.len() * 16;
+    spills.retain(|iv| {
+        if budget == 0 || !matches!(func.value_type(iv.value), Type::I32 | Type::I64 | Type::Ptr) {
+            return true;
+        }
+        let preserved = if iv.crosses_call {
+            iv.preserved_gprs as u16
+        } else {
+            u16::MAX
+        };
+        let mut free = (saved | (callers & preserved)) & !iv.forbidden_gprs;
+        for &(from, to) in &*iv.ranges {
+            for &busy in &occupied[from as usize..=to as usize] {
+                free &= !busy;
+                budget -= 1;
+                if free == 0 || budget == 0 {
+                    return true;
+                }
+            }
+        }
+        let Some(&r) = pools
+            .caller_saved
+            .iter()
+            .chain(pools.callee_saved)
+            .find(|&&r| r < 16 && free & (1 << r) != 0)
+        else {
+            return true;
+        };
+        locs[0][iv.value.index()] = Some(Loc::Reg(r));
+        mark(&mut occupied, iv, 1 << r);
+        false
+    });
 }
 
 /// Rounds for a chain of pass-through parameters to follow one another.
@@ -437,6 +511,54 @@ pub(super) fn spill_costs_with_weights(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recovery_respects_holes_both_halves_and_call_clobbers() {
+        let module = keel_ir::parse(
+            "func @f(i128, i64, i64, i64, i64, i64) {
+block0(v0: i128, v1: i64, v2: i64, v3: i64, v4: i64, v5: i64):
+    return
+}",
+        )
+        .unwrap();
+        let f = &module.functions[0];
+        let pools = Pools {
+            caller_saved: &[0, 1],
+            callee_saved: &[3],
+            float_caller_saved: &[],
+            float_callee_saved: &[],
+        };
+        let mut iv = Vec::new();
+        let mut add = |i, ranges: &[(u32, u32)], call, preserved, forbidden| {
+            let v = Value::new(i);
+            push_intervals(
+                &mut iv,
+                v,
+                f.value_type(v),
+                Ranges::from(ranges),
+                call,
+                preserved,
+                forbidden,
+            );
+        };
+        add(0, &[(0, 2), (8, 10)], false, 0, 0);
+        add(1, &[(2, 3)], false, 0, 0); // Both halves own point 2.
+        add(2, &[(3, 6)], false, 0, 1); // Only r1 is free and legal.
+        add(3, &[(4, 5)], true, 2, 0); // r1 now holds v2.
+        add(4, &[(5, 7)], true, 1, 0); // The call preserves r0.
+        add(5, &[(7, 7)], true, 0, 0); // Do not start saving r3.
+        let mut locs = [vec![None; 6], vec![None; 6]];
+        locs[0][0] = Some(Loc::Reg(0));
+        locs[1][0] = Some(Loc::Reg(1));
+        let mut spills = iv[2..].iter().collect();
+        recover_dispatch_spills(f, &pools, &iv, &mut locs, &mut spills);
+        assert_eq!(locs[0][2], Some(Loc::Reg(1)));
+        assert_eq!(locs[0][4], Some(Loc::Reg(0)));
+        assert_eq!(
+            spills.iter().map(|iv| iv.value.index()).collect::<Vec<_>>(),
+            [1, 3, 5]
+        );
+    }
 
     #[test]
     fn nesting_multiple_latches_and_unreachable_cycles() {
