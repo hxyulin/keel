@@ -74,6 +74,44 @@ fn word_unrolling_preserves_early_exits_and_scalar_tail() {
 }
 
 #[test]
+fn word_mismatch_rebuilds_both_pointers_and_forwards_the_loaded_words() {
+    use keel_ir::InstData;
+
+    let (prefix, rest) = SOURCE.split_once("mismatch:\n").unwrap();
+    let (_, end) = rest.split_once("end(").unwrap();
+    let source = format!(
+        "{prefix}mismatch:
+  v13 = ptrtoint.i64 v4
+  v14 = ptrtoint.i64 v5
+  v15 = iadd v13,v14
+  v16 = iadd v6,v7
+  v17 = iadd v15,v13
+  v18 = iadd v17,v16
+  return v18
+end({end}"
+    );
+    let module = optimized(&source);
+    let f = &module.functions[0];
+    // The three displaced comparisons compute their outgoing addresses
+    // in separate mismatch blocks.
+    let exits = f.layout_insts().filter(|&(_, inst)| {
+        matches!(f.inst_data(inst), InstData::Jump { dest } if dest.args.len() == 4)
+    }).count();
+    assert_eq!(exits, 3);
+    let mut interp = Interpreter::new(&module);
+    let mut left = [0; 32];
+    let mut right = [0; 32];
+    left[24] = 3;
+    right[24] = 7;
+    let a = interp.memory_mut().alloc_bytes(&left, 8);
+    let b = interp.memory_mut().alloc_bytes(&right, 8);
+    assert_eq!(
+        interp.call("compare", &[Val::Ptr(a), Val::Ptr(b), Val::Ptr(a + 32)]),
+        Outcome::Return(vec![Val::I64(2 * (a + 24) + (b + 24) + 3 + 7)]),
+    );
+}
+
+#[test]
 fn word_unrolling_leaves_volatile_loads_in_the_scalar_loop() {
     let source = SOURCE.replace("load.i64 v5", "load.i64 volatile v5");
     assert_eq!(

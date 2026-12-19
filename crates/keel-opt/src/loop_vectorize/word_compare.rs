@@ -224,6 +224,7 @@ fn unroll(f: &mut Function, words: WordLoop) {
 
     // Every successful comparison reaches the next word. A mismatch takes
     // the original exit before any subsequent load can execute.
+    let needs_pointer = words.live_out.iter().any(|&(index, _)| index < 2);
     let mut block = group;
     for i in 0..GROUP_WORDS {
         let ptrs = if i == 0 {
@@ -245,9 +246,30 @@ fn unroll(f: &mut Function, words: WordLoop) {
         });
         let diff = bin(f, block, B::Xor, loaded[0], loaded[1]);
         let values = [ptrs[0], ptrs[1], loaded[0], loaded[1], diff];
-        let args = words.live_out.iter().map(|&(i, _)| values[i]).collect();
         let next = f.create_block();
-        branch(f, block, diff, words.mismatch, args, next, Vec::new());
+        if i != 0 && needs_pointer {
+            // Keep the displaced addresses single-use so both loads can
+            // fold their offsets. Only form a pointer for the exit on a
+            // mismatch, off the path to the next comparison.
+            let exit = f.create_block();
+            let offset = iconst(f, exit, Type::I64, i * WORD_BYTES);
+            let args = words
+                .live_out
+                .iter()
+                .map(|&(index, _)| {
+                    if index < 2 {
+                        bin(f, exit, B::Ptradd, base[index], offset)
+                    } else {
+                        values[index]
+                    }
+                })
+                .collect();
+            jump(f, exit, words.mismatch, args);
+            branch(f, block, diff, exit, Vec::new(), next, Vec::new());
+        } else {
+            let args = words.live_out.iter().map(|&(i, _)| values[i]).collect();
+            branch(f, block, diff, words.mismatch, args, next, Vec::new());
+        }
         block = next;
     }
     let width = iconst(f, block, Type::I64, GROUP_WORDS * WORD_BYTES);
