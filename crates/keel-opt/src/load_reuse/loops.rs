@@ -250,7 +250,7 @@ pub(super) fn forward(
     header: Block,
     exits: &[Option<(usize, Facts)>],
     aliases: &AliasInfo,
-    facts: &mut Facts,
+    state: &mut (usize, Facts),
     mut reused: Option<&mut Vec<Value>>,
 ) -> bool {
     let preds = analysis.cfg.preds(header);
@@ -289,9 +289,14 @@ pub(super) fn forward(
         }
     }
     if stores.is_empty() {
+        // All backedges preserve the entry facts. Merge the external
+        // predecessors with the usual alignment and chain-depth checks.
+        let entries: Vec<_> = region.entries.iter().map(|entry| entry.block).collect();
+        *state = super::incoming(f, header, &entries, exits);
         return false;
     }
 
+    let (depth, facts) = state;
     let mut reads = Vec::new();
     for part in &region.blocks {
         for &inst in f.block_insts(part.block) {
@@ -405,6 +410,10 @@ pub(super) fn forward(
             },
         );
         changed = true;
+    }
+    if changed {
+        // A local loop store starts a fresh availability chain.
+        *depth = 1;
     }
     changed
 }

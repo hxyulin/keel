@@ -86,6 +86,64 @@ exit:
 }";
 
 #[test]
+fn read_only_loop_preserves_only_reads_available_on_every_entry() {
+    let source = "func @f(ptr, i64, i8) -> i64 {
+entry(v0: ptr, v1: i64, v2: i8):
+ v3 = iconst.i64 1
+ v4 = load.i64 v0
+ brif v2, head(v1), guard
+guard:
+ brif v1, head(v1), exit
+head(v5: i64):
+ v6 = load.i64 v0
+ v7 = icmp.ugt v5, v3
+ v10 = icmp.ne v6, v3
+ v11 = and v7, v10
+ brif v11, latch, exit
+latch:
+ v8 = isub v5, v3
+ jump head(v8)
+exit:
+ v9 = load.i64 v0
+ return v9
+}";
+    let (before, after) = checked(source);
+    assert_eq!(loads(&after), 1, "{after}");
+    for (n, mode) in [(0, 0), (1, 1), (7, 0), (7, 1)] {
+        let results = [&before, &after].map(|m| {
+            let mut interp = Interpreter::for_function(&m.functions[0]).with_load_trace();
+            let ptr = interp.memory_mut().alloc_bytes(&17u64.to_le_bytes(), 8);
+            let Outcome::Return(values) =
+                interp.call("f", &[Val::Ptr(ptr), Val::I64(n), Val::I8(mode)])
+            else {
+                panic!("expected a return");
+            };
+            (values, interp.load_trace().len())
+        });
+        assert_eq!(results[0].0, results[1].0);
+        assert_eq!(results[1].1, 1);
+    }
+    for blocked in [
+        source
+            .replace(" v4 = load.i64 v0\n", "")
+            .replace("guard:", "guard:\n v4 = load.i64 v0"),
+        source.replace("latch:", "latch:\n fence seq_cst"),
+        source.replace("latch:", "latch:\n store v2, v0"),
+        source.replace("v6 = load.i64 v0", "v6 = load.i64 align 8 v0"),
+    ] {
+        let (_, after) = checked(&blocked);
+        let f = &after.functions[0];
+        let head = f.blocks().nth(2).unwrap();
+        assert!(
+            f.block_insts(head)
+                .iter()
+                .any(|&i| matches!(f.inst_data(i), InstData::Load { .. })),
+            "{after}"
+        );
+    }
+}
+
+#[test]
 fn joins_seeded_and_unseeded_entries_and_written_and_unchanged_paths() {
     let (before, after) = checked(MULTIPATH);
     let fun = &after.functions[0];

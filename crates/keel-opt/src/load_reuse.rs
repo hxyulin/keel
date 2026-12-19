@@ -2,8 +2,9 @@
 //!
 //! A reachable non-entry block inherits completed predecessor states, retaining
 //! only identical values present on every incoming path. An unvisited
-//! predecessor cannot supply facts. The loop analysis can supply a header
-//! argument when a bounded region preserves the exact address and type. Siblings
+//! predecessor cannot supply facts. For bounded read-only loops, all
+//! backedges preserve the facts common to the external entries. Loops
+//! with stores can carry exact values in header arguments. Siblings
 //! receive separate snapshots. Existing block arguments are not translated.
 //!
 //! At most eight edges and 128 facts are carried, with no fixed point or path
@@ -19,7 +20,6 @@ pub(crate) use loops::{clear_hits, take_hits};
 use crate::memory_alias::AliasInfo;
 use crate::memory_forward::{Facts, ScanMode, scan_block};
 use crate::scratch::Scratch;
-use keel_ir::dominators::ControlFlowGraph;
 use keel_ir::{Block, EntityRef, Function, Inst, InstData, Value, ValueDef};
 
 pub(crate) static LOAD_REUSE: crate::BuiltinPass = crate::BuiltinPass::new(
@@ -66,11 +66,10 @@ pub(crate) fn merge_predecessor_facts<M: Clone>(
 
 fn incoming(
     func: &Function,
-    cfg: &ControlFlowGraph,
     block: Block,
+    preds: &[Block],
     exits: &[Option<(usize, Facts)>],
 ) -> (usize, Facts) {
-    let preds = cfg.preds(block);
     if Some(block) == func.entry_block() || preds.len() > MAX_PREDS {
         return (0, Facts::default());
     }
@@ -182,27 +181,21 @@ fn reuse(func: &mut Function, reused: Option<&mut Vec<Value>>, across_blocks: bo
     let mut reused = reused;
     let mut local_facts = Facts::default();
     for &block in analysis.dom.rpo() {
-        let (depth, mut facts) = if !across_blocks {
+        let mut state = if !across_blocks {
             (0, std::mem::take(&mut local_facts))
         } else {
-            incoming(func, cfg, block, &exits)
+            incoming(func, block, cfg.preds(block), &exits)
         };
-        let mut depth = depth;
-        if across_blocks
-            && loops::forward(
+        if across_blocks {
+            changed |= loops::forward(
                 func,
                 &analysis,
                 block,
                 &exits,
                 &aliases,
-                &mut facts,
+                &mut state,
                 reused.as_deref_mut(),
-            )
-        {
-            depth = 1;
-            changed = true;
-        }
-        if across_blocks {
+            );
             for &pred in cfg.preds(block) {
                 remaining[pred.index()] -= 1;
                 if remaining[pred.index()] == 0 {
@@ -210,6 +203,7 @@ fn reuse(func: &mut Function, reused: Option<&mut Vec<Value>>, across_blocks: bo
                 }
             }
         }
+        let (depth, mut facts) = state;
         let mut mode = ScanMode::RequireReadable(reused.as_deref_mut());
         changed |= scan_block(func, block, &aliases, &mut facts, &mut mode);
         if across_blocks {

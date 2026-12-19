@@ -1136,7 +1136,12 @@ branches alone rather than creating new long live ranges after scheduling.
 This late numbering is limited to 2,048 layout instructions and 8,192 value
 arena entries per function; memory forwarding itself keeps its existing bounds.
 
-For bounded natural loops, `load-reuse` can carry exact stored values in header
+For a bounded natural loop with no writes or memory barriers, every
+backedge preserves the values available on entry. The header can reuse
+values common to all external predecessors, with the same alignment and
+eight-edge limits as an ordinary merge. This adds no loads or parameters.
+
+For loops with writes, `load-reuse` can carry exact stored values in header
 parameters. A candidate load must use a loop-invariant address SSA value. All
 paths from the header to the load must preserve the field, and each backedge
 must supply the last exact same-type store or carry the incoming value
