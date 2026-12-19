@@ -137,6 +137,8 @@ pub(super) fn allocate_with_costs<'a>(
     }
     let slots = if options.compact_homes {
         assign_compact_spill_slots(func, &mut spills, &mut locs, &selection.hints)
+    } else if selection.group_spill_homes && spills.len() >= MIN_SPILL_COPIES {
+        group_spill_homes(func, &mut spills, &mut locs, weights)
     } else {
         assign_spill_slots(&mut spills, &mut locs)
     };
@@ -217,6 +219,100 @@ fn recover_dispatch_spills(
         mark(&mut occupied, iv, 1 << r);
         false
     });
+}
+
+// Skip the extra edge scan on light spills and the group search on sparse copies.
+const MIN_SPILL_COPIES: usize = 8;
+
+/// Give spilled block arguments and parameters a common home when their
+/// lifetimes do not intersect. Merge the busiest edges first. A group can
+/// include values on both sides of a loop, so check *all* members before
+/// joining two groups, including endpoints and holes.
+fn group_spill_homes(
+    func: &Function,
+    spills: &mut [&Interval],
+    locs: &mut [Vec<Option<Loc>>; 2],
+    weights: &[u32],
+) -> u32 {
+    spills.sort_unstable_by_key(|iv| (iv.start(), iv.value, iv.half));
+    let mut owner = vec![usize::MAX; func.num_values()];
+    for (i, iv) in spills.iter().enumerate() {
+        if iv.half == 0 && matches!(func.value_type(iv.value), Type::I32 | Type::I64 | Type::Ptr) {
+            owner[iv.value.index()] = i;
+        }
+    }
+    let mut copies = Vec::new();
+    for block in func.blocks() {
+        let Some(&end) = func.block_insts(block).last() else {
+            continue;
+        };
+        for edge in func.inst_data(end).branch_dests() {
+            let weight = weights[block.index()].min(weights[edge.block.index()]);
+            for (&param, &arg) in func.block_params(edge.block).iter().zip(&edge.args) {
+                let a = owner[param.index()];
+                let b = owner[func.resolve(arg).index()];
+                if a != b && a != usize::MAX && b != usize::MAX {
+                    copies.push((std::cmp::Reverse(weight), a.min(b), a.max(b)));
+                }
+            }
+        }
+    }
+    if copies.len() < MIN_SPILL_COPIES {
+        return assign_spill_slots(spills, locs);
+    }
+    copies.sort_unstable();
+    let mut members: Vec<Vec<usize>> = (0..spills.len()).map(|i| vec![i]).collect();
+    // Bound interference checks even for a long sequence of merges.
+    let mut budget = 1_048_576usize;
+    'pairs: for (_, a, b) in copies {
+        let a = owner[spills[a].value.index()];
+        let b = owner[spills[b].value.index()];
+        if a == b {
+            continue;
+        }
+        let (a, b) = (a.min(b), a.max(b));
+        for &i in &members[a] {
+            for &j in &members[b] {
+                let (left, right) = (spills[i], spills[j]);
+                let cost = left.ranges.len() + right.ranges.len();
+                if cost > budget {
+                    break 'pairs;
+                }
+                budget -= cost;
+                if left.intersects(right) {
+                    continue 'pairs;
+                }
+            }
+        }
+        for i in std::mem::take(&mut members[b]) {
+            owner[spills[i].value.index()] = a;
+            members[a].push(i);
+        }
+    }
+
+    // The lowest index starts first. Reserve the slot through the last
+    // member's end. Keep the ordinary width pools for ungrouped spills.
+    let mut count = 0;
+    for units in [1, 2, 4, 8] {
+        let mut slots = SpillSlots::default();
+        for group in &members {
+            let Some(&first) = group.first() else {
+                continue;
+            };
+            let iv = spills[first];
+            if iv.spill_units != units {
+                continue;
+            }
+            let end = group.iter().map(|&i| spills[i].end()).max().unwrap();
+            let slot = count + units * slots.assign(iv.start(), end);
+            for &i in group {
+                let iv = spills[i];
+                locs[iv.half][iv.value.index()] = Some(Loc::Stack(slot));
+            }
+        }
+        count += units * slots.count;
+    }
+    count
 }
 
 /// Rounds for a chain of pass-through parameters to follow one another.
@@ -511,6 +607,66 @@ pub(super) fn spill_costs_with_weights(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grouped_spills_check_all_members_and_prefer_the_hotter_edge() {
+        let module = keel_ir::parse(
+            "func @f(i64, i64, i64, i64, i128) {
+block0(v0: i64, v1: i64, v2: i64, v3: i64, v4: i128):
+    jump block1(v0, v1, v2, v3)
+block1(v5: i64, v6: i64, v7: i64, v8: i64):
+    jump block2(v5, v6, v7, v8)
+block2(v9: i64, v10: i64, v11: i64, v12: i64):
+    return
+}",
+        )
+        .unwrap();
+        let f = &module.functions[0];
+        let mut intervals = Vec::new();
+        for i in 0..13 {
+            let v = Value::new(i);
+            let ranges: &[(u32, u32)] = match i {
+                0 => &[(0, 1), (9, 12)],
+                1..=3 => &[(0, 1)],
+                4 => &[(0, 12)],
+                5..=8 => &[(2, 6)],
+                _ => &[(7, 9)],
+            };
+            push_intervals(
+                &mut intervals,
+                v,
+                f.value_type(v),
+                Ranges::from(ranges),
+                false,
+                0,
+                0,
+            );
+        }
+        for (weights, first) in [([8, 8, 1], true), ([1, 8, 8], false)] {
+            let mut spills = intervals.iter().rev().collect::<Vec<_>>();
+            let mut locs = [vec![None; 13], vec![None; 13]];
+            group_spill_homes(f, &mut spills, &mut locs, &weights);
+            let low = &locs[0];
+            // v5 fits in v0's hole. Only one edge can coalesce because
+            // v9 overlaps v0 at point 9.
+            assert_eq!(low[0] == low[5], first);
+            assert_eq!(low[5] == low[9], !first);
+            assert_ne!(low[0], low[9]);
+            for i in 1..4 {
+                assert_eq!(low[i], low[i + 5]);
+                assert_eq!(low[i], low[i + 9]);
+            }
+            // Both halves stay live and separate throughout both transfers.
+            for (i, iv) in spills.iter().enumerate() {
+                let home = locs[iv.half][iv.value.index()].unwrap();
+                for other in &spills[..i] {
+                    if iv.intersects(other) {
+                        assert_ne!(Some(home), locs[other.half][other.value.index()]);
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn recovery_respects_holes_both_halves_and_call_clobbers() {

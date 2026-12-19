@@ -254,6 +254,8 @@ pub struct Selection {
     pub(crate) large_dispatch_allocation: bool,
     /// Reduce spill traffic in x86 Bounded speed dispatch loops.
     pub(crate) dispatch_spill_optimizations: bool,
+    /// Coalesce noninterfering spilled values across block edges on x86.
+    pub(crate) group_spill_homes: bool,
     /// Repair repeated scalar spills within x86 Size's call-site allocation.
     pub(crate) compact_spill_repair: bool,
     /// Extra caller-saved registers available only to call-free spill segments.

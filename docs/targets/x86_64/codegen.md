@@ -60,6 +60,10 @@ roles and the frame layout. The rules that differ from AArch64:
   same byte to the handlers as an i32, `movzx` can define both in the
   handler register. The fetch reads the byte before advancing the cursor
   in place. Other uses of the key keep the usual edge copies.
+- Outside dense dispatch, Bounded speed allocation can give spilled block
+  arguments and parameters a shared stack slot. It considers edges in
+  deeper loops first. Every pair of lifetimes in the group must be
+  disjoint, and the slot stays reserved until the last member dies.
 - An RBP frame keeps fixed slots reachable when a dynamic allocation moves
   RSP. Outgoing arguments start at RSP. Eligible speed-preset functions
   use RSP for the whole frame.

@@ -1430,6 +1430,7 @@ impl<'a> FunctionCompiler<'a> {
         );
         covers.selection.dispatch_spill_optimizations =
             bounded_speed && !func.attrs.optnone && covers.selection.large_dispatch_allocation;
+        covers.selection.group_spill_homes = bounded_speed && !func.attrs.optnone;
         let add_rdx = compact_leaf && covers.selection.indexed_addresses.is_empty();
         let scalar_call_rdx = add_r10
             && present.call
