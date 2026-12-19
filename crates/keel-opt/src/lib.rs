@@ -1175,7 +1175,7 @@ const FULL_FIRST_LOOPS: [&str; 5] = [
 const FULL_ROUND: [&str; 13] =
     concat(&[&FULL_ROUND_MEMORY, &FULL_ROUND_CLEANUP, &["loop-vectorize"]]);
 
-const FULL_EPILOGUE: [&str; 41] = [
+const FULL_EPILOGUE: [&str; 42] = [
     "load-reuse",
     "stack-promote-large",
     "phi-simplify",
@@ -1219,6 +1219,7 @@ const FULL_EPILOGUE: [&str; 41] = [
     "thread-boolean-edges",
     "select-arms-fold",
     "loop-addresses",
+    "x86-size-local",
     "debug-load-reuse",
 ];
 

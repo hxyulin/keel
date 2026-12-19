@@ -1279,13 +1279,15 @@ Assembly with operands, other assembly, and frame observers still exclude the
 function from those rewrites. A separate overwrite check can remove stores
 whose bytes are covered by a later store in the entry block before the first
 assembly instruction. Cleanup removes empty countdowns when their iteration
-values have no users outside the loop. The late `x86-size-local` pass keeps
-long-lived loaded words on the outer add of wrapping sums, and gives short
+values have no users outside the loop.
+
+Full and Size both run `x86-size-local` before x86 instruction selection.
+It keeps long-lived loaded words on the outer add of wrapping sums and gives short
 read/write pairs separate addresses so selection can fold both offsets. It
 combines the extraction and scaling of single-use integer fields in 32 bits
 when the scaled value fits and the scale exceeds the x86 addressing range.
 
-The preceding `x86-interrupt-asm` pass recognizes operand-free `cli` and
+The `x86-interrupt-asm` pass recognizes operand-free `cli` and
 `sti` templates with at most a memory clobber. It expresses them with their
 existing IR instructions and preserves their memory barrier and fault
 behavior. Assembly sources that can introduce GNU macros keep the raw

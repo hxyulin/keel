@@ -129,7 +129,7 @@ block1:
 }
 
 #[test]
-fn x86_size_extracts_scaled_fields_in_i32_when_they_fit() {
+fn x86_extracts_scaled_fields_in_i32_when_they_fit() {
     let mut source = String::new();
     for (name, start, mask, scale) in [
         ("right", 7, 255, 4),
@@ -156,14 +156,19 @@ block0(v0: i32):
         ));
     }
     let original = keel_ir::parse(&source).unwrap();
-    let mut m = original.clone();
-    keel_opt::run_passes_for_target(&mut m, &["x86-size-local"], keel_opt::VectorTarget::X86Sse2)
-        .unwrap();
-    keel_ir::verify_module(&m).unwrap();
-    for (i, f) in m.functions.iter().enumerate() {
-        assert_eq!(f.to_string().contains("v7 = uext.i64"), i < 4, "{f}");
-        for x in [0, 0x1357_9bdf, 0x8000_0000, 0xffff_ffff] {
-            assert_eq!(execute(f, &[x]), execute(&original.functions[i], &[x]));
+    for passes in [&["x86-size-local"][..], keel_opt::DEFAULT_PIPELINE] {
+        let mut m = original.clone();
+        keel_opt::run_passes_for_target(&mut m, passes, keel_opt::VectorTarget::X86Sse2).unwrap();
+        keel_ir::verify_module(&m).unwrap();
+        for (i, f) in m.functions.iter().enumerate() {
+            let wide_shift = f.layout_insts().any(|(_, inst)| {
+                matches!(f.inst_data(inst), InstData::Binary { op: BinaryOp::Shl, .. })
+                    && f.value_type(f.first_result(inst)) == Type::I64
+            });
+            assert_eq!(wide_shift, i >= 4, "{f}");
+            for x in [0, 0x1357_9bdf, 0x8000_0000, 0xffff_ffff] {
+                assert_eq!(execute(f, &[x]), execute(&original.functions[i], &[x]));
+            }
         }
     }
 }
