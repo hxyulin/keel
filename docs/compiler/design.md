@@ -1057,7 +1057,7 @@ instruction, consumes adjacent instructions, and lowers the root with one
 target sequence. `crates/keel-codegen/src/cover.rs` is the registry: one
 `Cover` variant per pattern with a stable name, such as `x86-mask-test` or
 `compare-branch`. Selection-stage covers (the address modes, `zero-test`,
-`x86-division-remainder`, `x86-lea-mul3`, the x86 memory operands and the
+`x86-division-remainder`, `x86-lea-mul3`, `x86-scaled-shift-count`, the x86 memory operands and the
 AArch64 `ubfx` and multiply tuning) run inside `Selection::compute_with_uses`
 and also need tree selection. Backend-stage covers run afterwards in a fixed order in
 each target's `Covers::select`.

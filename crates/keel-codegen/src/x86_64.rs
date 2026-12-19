@@ -2340,7 +2340,11 @@ impl<'a> FunctionCompiler<'a> {
             self.def_done(result, d);
             return;
         }
-        let b = self.use_reg(matched.args[1], self.scratch1());
+        let b = if matched.args[0] == matched.args[1] {
+            a
+        } else {
+            self.use_reg(matched.args[1], self.scratch1())
+        };
         let d = self.def_reg(result);
         self.emit(
             Opcode::Lea,
@@ -2455,7 +2459,7 @@ impl<'a> FunctionCompiler<'a> {
                 self.emit(opcode, [asm_arg(xmm(d)), asm_arg(&at)]);
                 self.def_done(result, d);
             }
-            Some(Cover::X86LeaMul3) => {
+            Some(Cover::X86LeaMul3 | Cover::X86ScaledShiftCount) => {
                 let matched = self.selection.matches[&inst].clone();
                 self.selected(result, matched);
             }

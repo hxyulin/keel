@@ -1,4 +1,4 @@
-//! Bounded x86 multiply-add selection; native/oracle checks require a host lease.
+//! Bounded x86 LEA selection. Native oracle checks require a host lease.
 use keel_codegen::select::{Machine, Selection, Target as SelectTarget};
 use keel_codegen::{SelectionOptions, Target, compile_with_options};
 
@@ -31,6 +31,95 @@ fn selected(src: &str) -> bool {
         .values()
         .any(|m| matches!(m.machine, Machine::LeaMul3 { .. }))
 }
+fn shift_source(count_ty: &str, data_ty: &str, mask: u32) -> String {
+    format!(
+        "func @f({count_ty}, {data_ty}) -> {data_ty} cc(c) {{
+block0(v0: {count_ty}, v1: {data_ty}):
+ v2 = iconst.{count_ty} {mask}
+ v3 = and v0, v2
+ v4 = iconst.{count_ty} 1
+ v5 = shl v3, v4
+ v6 = ushr v1, v5
+ return v6
+}}"
+    )
+}
+
+#[test]
+fn doubled_shift_count_uses_the_data_width_and_requires_single_uses() {
+    let check = |src: &str, fused: bool| {
+        let module = crate::codegen::parse(src);
+        let text =
+            compile_with_options(&module, Target::X86_64LinuxGnu, SelectionOptions::ALL).unwrap();
+        assert_eq!(count(&text, "lea"), usize::from(fused), "{text}");
+        assert_eq!(count(&text, "and"), usize::from(!fused), "{text}");
+    };
+    check(&shift_source("i32", "i32", 15), true);
+    check(&shift_source("i32", "i64", 31), true);
+    check(&shift_source("i32", "i64", 15), false);
+    check(&shift_source("i64", "i64", 29), false);
+    let src = shift_source("i64", "i64", 31);
+    check(&src.replace("ushr", "rotr"), true);
+    for extra in ["v3", "v5"] {
+        check(
+            &src.replace("return v6", &format!("v7 = xor v6, {extra}\n return v7")),
+            false,
+        );
+    }
+}
+
+#[test]
+fn doubled_count_matches_c_with_registers_and_spills() {
+    use crate::codegen::{Case, EMPTY};
+    use keel_asm_ir::{
+        Item,
+        x86::{Opcode, Operand},
+    };
+    use keel_codegen::{SelectionTier, regalloc::AllocationTier};
+    let module = crate::codegen::parse(&shift_source("i32", "i64", 31));
+    for (label, pools) in [
+        ("shift-register", &keel_codegen::x86_64::REGISTERS),
+        ("shift-spill", &EMPTY),
+    ] {
+        let out = Case::x86(&module)
+            .selector(&SelectionTier::Full)
+            .allocator(&AllocationTier::Bounded)
+            .pools(pools)
+            .no_text_fallback()
+            .compile();
+        // Both terms must share a register even if x needs a reload.
+        assert!(
+            out.program.items.iter().any(
+                |item| matches!(item, Item::X86Instruction(i) if i.opcode == Opcode::Lea
+                && matches!(&i.operands[1], Operand::Memory(m)
+                    if m.base.is_some() && m.base == m.index && m.scale == 1))
+            ),
+            "{}",
+            out.text
+        );
+        keel_test_support::native_program!(label)
+            .file("shift.o", out.object)
+            .file(
+                "oracle.c",
+                r#"
+#include <stdint.h>
+extern uint64_t f(uint32_t, uint64_t);
+int main(void) {
+    const uint64_t data = UINT64_C(0xedcba98765432101);
+    const uint32_t counts[] = {0, 1, 15, 16, 31, 32, 33, UINT32_MAX};
+    for (unsigned i = 0; i < sizeof counts / sizeof *counts; ++i) {
+        uint32_t x = counts[i];
+        if (f(x, data) != (data >> ((x & 31) * 2))) return 1;
+    }
+    return 0;
+}
+"#,
+            )
+            .link(["oracle.c", "shift.o"])
+            .check();
+    }
+}
+
 #[test]
 fn exact_factors_widths_displacements_and_commutations() {
     for ty in ["i32", "i64"] {

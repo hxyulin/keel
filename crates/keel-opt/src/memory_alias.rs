@@ -1,7 +1,8 @@
 //! Function-local address facts, never IR/ABI metadata. Recompute after edits.
 //!
-//! Only literal i64 ptradd paths are recognized; checked signed accumulation
-//! rejects overflow. Addresses still wrap modulo 2^64 on both supported targets.
+//! Equal SSA base and index pairs share an opaque root. Literal i64 offsets
+//! accumulate with checked signed addition. Addresses still wrap modulo 2^64
+//! on both supported targets.
 //! Disjointness compares circular byte footprints, not ordered signed intervals:
 //! either footprint crossing address zero must still be checked for overlap.
 //! No null, alignment, notrap, or global-pointer inequality facts are inferred.
@@ -40,16 +41,15 @@ impl AliasInfo {
             }
         }
         let mut path = Vec::new();
-        // Only constant ptradd results can have a nontrivial address.
-        // Walk back through definitions since layout need not follow use
-        // order. Every other value already defaults to its own root.
+        let mut indexed = FxHashMap::default();
+        // Walk back through definitions since layout need not follow use order.
         for (_, inst) in func.layout_insts() {
             match func.inst_data(inst) {
                 InstData::Binary {
                     op: BinaryOp::Ptradd,
                     ..
                 } => {
-                    info.record(func, func.first_result(inst), &mut path);
+                    info.record(func, func.first_result(inst), &mut path, &mut indexed);
                 }
                 InstData::Load { flags, .. } if !flags.volatile => info.has_nonvolatile_load = true,
                 _ => {}
@@ -92,14 +92,19 @@ impl AliasInfo {
         info
     }
 
-    fn record(&mut self, func: &Function, value: Value, path: &mut Vec<(Value, i64)>) {
+    fn record(
+        &mut self,
+        func: &Function,
+        value: Value,
+        path: &mut Vec<(Value, i64)>,
+        indexed: &mut FxHashMap<[Value; 2], Value>,
+    ) {
         let mut v = func.resolve(value);
         path.clear();
         // Every value visited so far is on `path`; short paths are searched
         // directly, and only a long chain pays for a set.
         let mut seen = FxHashSet::default();
-        // A value outside the map is its own root at offset 0 (see
-        // `address`), so only constant offset paths are stored.
+        // Values outside the map are their own roots at offset zero.
         let mut base = loop {
             if let Some(&known) = self.addresses.get(&v) {
                 break known;
@@ -123,7 +128,18 @@ impl AliasInfo {
                     InstData::Binary {
                         op: BinaryOp::Ptradd,
                         args,
-                    } => constant_offset(func, args[1]).map(|n| (func.resolve(args[0]), n)),
+                    } => {
+                        if let Some(n) = constant_offset(func, args[1]) {
+                            Some((func.resolve(args[0]), n))
+                        } else {
+                            // Use the first result only as an identity, never as
+                            // an operand. It need not dominate the other adds.
+                            let root = *indexed.entry(args.map(|v| func.resolve(v))).or_insert(v);
+                            let addr = Address { root, offset: 0 };
+                            self.addresses.insert(v, addr);
+                            break addr;
+                        }
+                    }
                     _ => None,
                 },
                 _ => None,

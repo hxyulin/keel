@@ -49,6 +49,8 @@ covers! {
     X86DivisionRemainder = "x86-division-remainder", X86;
     /// `x * 3 + c` as one LEA.
     X86LeaMul3 = "x86-lea-mul3", X86;
+    /// Double a masked index with LEA when only shift counts read it.
+    X86ScaledShiftCount = "x86-scaled-shift-count", X86;
     /// An adjacent load encoded as an integer binary operation's memory RHS.
     X86BinaryMemory = "x86-binary-memory", X86;
     /// An adjacent load encoded as an integer compare's memory RHS.

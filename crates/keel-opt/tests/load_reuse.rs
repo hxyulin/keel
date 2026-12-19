@@ -141,6 +141,32 @@ block1:
 }
 
 #[test]
+fn repeated_indexed_reads_require_the_same_base_and_index() {
+    for (args, middle, expected) in [
+        ("v0, v2", "", 1),
+        ("v1, v2", "", 2),
+        ("v0, v3", "", 2),
+        // A different index can still point at the same byte.
+        ("v0, v2", "v8 = ptradd v0, v3\n store v4, v8", 2),
+    ] {
+        let source = format!(
+            "func @f(ptr, ptr, i64, i64, i8) -> i32 {{
+block0(v0: ptr, v1: ptr, v2: i64, v3: i64, v4: i8):
+ v5 = ptradd v0, v2
+ v6 = load.i32 v5
+ jump block1
+block1:
+ {middle}
+ v7 = ptradd {args}
+ v9 = load.i32 v7
+ return v9
+}}"
+        );
+        assert_eq!(loads(&optimize(&source)), expected, "{source}");
+    }
+}
+
+#[test]
 fn canonical_constant_paths_and_checked_overflow() {
     for (offset, expected) in [("-8", 1), ("9223372036854775807", 2)] {
         let src = format!(

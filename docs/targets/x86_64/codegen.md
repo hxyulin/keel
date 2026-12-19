@@ -430,6 +430,7 @@ is used only by that branch.
 |---|---|---|
 | `x86-division-remainder` | selection | `x - (x / y) * y` reads the division's remainder |
 | `x86-lea-mul3` | selection | `x * 3 + c` as one LEA (see below) |
+| `x86-scaled-shift-count` | selection | Double a masked shift or rotate count with one LEA |
 | `x86-binary-memory`, `x86-compare-memory` | selection | Adjacent load as the memory RHS (see [memory operand folding](#memory-operand-folding)) |
 | `x86-mask-test` | backend | single-use literal `and` in a zero comparison, branch or select |
 | `x86-select-compare` | backend | Single-use scalar compare re-emitted at its select (see [scalar compare and select](#scalar-compare-and-select)) |
@@ -439,6 +440,17 @@ is used only by that branch.
 | `x86-wide-extend` | backend | `i128` add, subtract, multiply or logic that reads a `uext` operand before its extension. A 64 by 64-bit product is one `mul`, or one `imul` for `sext` |
 | `x86-wide-extract` | backend | `trunc` of an `i128` right shift by a literal |
 | `x86-packed-low-load`, `x86-packed-wide-load`, `x86-signed-load` | backend | Widening loads |
+
+### Doubled shift and rotate counts
+
+When the next shift or rotate is the only user of `(x & mask) << 1`,
+`x86-scaled-shift-count` can emit `lea` for `x + x`. The hardware reads the
+low five count bits for i32 data and six for i64 data. Doubling supplies a
+zero bit, so the mask must preserve the low four or five bits of `x`,
+respectively. The shifted value determines this width even when the count
+has a different type. The masked value must also have a single use in the
+same block. Functions with debug locations, debug variables or opaque flag
+access keep the original sequence.
 
 ### LEA for multiply by three plus a constant
 

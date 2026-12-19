@@ -2359,6 +2359,7 @@ impl<'a> FunctionCompiler<'a> {
             ) => return false,
             Some(
                 cover @ (Cover::X86DivisionRemainder
+                | Cover::X86ScaledShiftCount
                 | Cover::X86LeaMul3
                 | Cover::X86MemoryIncrement
                 | Cover::X86BinaryMemory

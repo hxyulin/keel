@@ -1473,6 +1473,22 @@ impl Selection {
         }
         let facts = crate::value_bits::ValueBits::new(func);
         let opaque_flags = std::cell::OnceCell::new();
+        let observes_flags = || {
+            *opaque_flags.get_or_init(|| {
+                func.layout_insts().any(|(_, i)| {
+                    matches!(
+                        func.inst_data(i),
+                        InstData::InlineAsm { .. }
+                            | InstData::X86RflagsRegion { .. }
+                            | InstData::Intrinsic {
+                                id: keel_ir::Intrinsic::X86RflagsRead
+                                    | keel_ir::Intrinsic::X86RflagsSwap,
+                                ..
+                            }
+                    )
+                })
+            })
+        };
         // Reverse block/instruction order gives larger consumers first choice
         // without allocating another entry for every instruction. Block ownership
         // is already stored in Function; no Inst-to-Block hash table is needed.
@@ -1497,20 +1513,7 @@ impl Selection {
                     if switch.jump_table()
                         && let Some(bounds) = facts.unsigned_bounds(*arg)
                         && switch.bound(bounds, target == Target::X86)
-                        && !*opaque_flags.get_or_init(|| {
-                            func.layout_insts().any(|(_, i)| {
-                                matches!(
-                                    func.inst_data(i),
-                                    InstData::InlineAsm { .. }
-                                        | InstData::X86RflagsRegion { .. }
-                                        | InstData::Intrinsic {
-                                            id: keel_ir::Intrinsic::X86RflagsRead
-                                                | keel_ir::Intrinsic::X86RflagsSwap,
-                                            ..
-                                        }
-                                )
-                            })
-                        })
+                        && !observes_flags()
                     {
                         plan.claim(Cover::BoundedSwitch, inst);
                         plan.switch_bounds.insert(inst, bounds);
@@ -1731,6 +1734,27 @@ impl Selection {
                 };
                 let ty = func.value_type(func.resolve(args[0]));
                 if !matches!(ty, Type::I32 | Type::I64 | Type::Ptr) {
+                    continue;
+                }
+                if target == Target::X86
+                    && op == BinaryOp::Shl
+                    && plan.enabled(Cover::X86ScaledShiftCount)
+                    && crate::fold::iconst(func, args[1]) == Some(1)
+                    && let Some(&next) = func.block_insts(block).get(end + 1)
+                    && let Some((child, x)) = scaled_shift_count(func, &uses, inst, args[0], next)
+                    && plan.is_free(child)
+                    && !observes_flags()
+                {
+                    plan.claim(Cover::X86ScaledShiftCount, inst);
+                    plan.cover(child);
+                    plan.matches.insert(
+                        inst,
+                        Match {
+                            machine: Machine::Lea,
+                            args: vec![x, x],
+                            shift: 0,
+                        },
+                    );
                     continue;
                 }
                 // The measured x86 recurrence is x * 3 + 7. Keep this
@@ -2355,6 +2379,55 @@ impl Selection {
             }
         }
     }
+}
+
+/// Match ((x & mask) << 1) used only as a variable shift or rotate count.
+/// The hardware observes five or six low bits. Doubling supplies the low
+/// zero, so the mask need only preserve four or five bits of x.
+fn scaled_shift_count(
+    func: &Function,
+    uses: &[u8],
+    double: Inst,
+    masked: Value,
+    next: Inst,
+) -> Option<(Inst, Value)> {
+    let InstData::Binary {
+        op: BinaryOp::Shl | BinaryOp::Ushr | BinaryOp::Sshr | BinaryOp::Rotl | BinaryOp::Rotr,
+        args: [value, amount],
+    } = *func.inst_data(next)
+    else {
+        return None;
+    };
+    let count = func.first_result(double);
+    let masked = func.resolve(masked);
+    if func.resolve(amount) != count || uses[count.index()] != 1 || uses[masked.index()] != 1 {
+        return None;
+    }
+    // The IR permits a count of a different width from the shifted value.
+    let needed = match func.value_type(func.resolve(value)) {
+        Type::I32 => 15,
+        Type::I64 => 31,
+        _ => return None,
+    };
+    let ValueDef::Result(and, 0) = func.value_def(masked) else {
+        return None;
+    };
+    let InstData::Binary {
+        op: BinaryOp::And,
+        args: [x, mask],
+    } = *func.inst_data(and)
+    else {
+        return None;
+    };
+    if func.inst_block(and) != func.inst_block(double)
+        || crate::fold::iconst(func, mask)? & needed != needed
+        || crate::fold::iconst(func, x).is_some()
+        || !func.debug_vars.is_empty()
+        || func.first_inst_loc().is_some()
+    {
+        return None;
+    }
+    Some((and, func.resolve(x)))
 }
 
 /// Whether fusing `child` into `root` preserves debug line attribution:

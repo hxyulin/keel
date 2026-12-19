@@ -234,6 +234,26 @@ block1:
 }
 
 #[test]
+fn indexed_roots_preserve_adjacent_fields_and_invalidate_overlaps() {
+    for (offset, expected) in [(7, 1), (8, 0)] {
+        let source = format!(
+            "func @f(ptr, i64, i64, i8) -> i64 {{
+block0(v0: ptr, v1: i64, v2: i64, v3: i8):
+ v4 = ptradd v0, v1
+ store v2, v4
+ v5 = ptradd v0, v1
+ v6 = iconst.i64 {offset}
+ v7 = ptradd v5, v6
+ store v3, v7
+ v8 = load.i64 notrap v5
+ return v8
+}}"
+        );
+        assert_eq!(loads(&optimize(&source)), expected, "{offset}");
+    }
+}
+
+#[test]
 fn resolved_addresses_allow_forwarding_after_gvn() {
     let mut module = keel_ir::parse(
         "func @f(ptr, i64, i64) -> i64 {

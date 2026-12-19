@@ -1095,8 +1095,10 @@ Full after each `FULL_ROUND` `stack-forward`.
 ### memory-forward
 
 `memory-forward` removes a same-type ordinary load when a load or store in the
-same block already established its value. Constant i64 `ptradd` chains share
-a root and a checked signed byte offset; other derivations stay opaque.
+same block already established its value. Two dynamic `ptradd` instructions
+share an address root when their base and index resolve to the same SSA
+values. Different indices can still alias. The analysis accumulates constant
+i64 offsets from each root using checked signed addition.
 Stores invalidate overlapping byte footprints of any type, compared with
 circular modulo-2^64 distances because pointer arithmetic can wrap.
 Pointer-width stores invalidate all facts. Distinct roots disambiguate a write
