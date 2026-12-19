@@ -172,6 +172,7 @@ impl OperandTable {
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum MaskTestSource {
     Registers(Value, Value),
+    EqualBytes { word: Value, addr: Value },
     Register(Value),
     Memory { addr: Value, ty: Type },
 }

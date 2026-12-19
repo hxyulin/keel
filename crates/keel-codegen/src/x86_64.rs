@@ -1992,7 +1992,7 @@ impl<'a> FunctionCompiler<'a> {
                 if self.goal == crate::CodegenGoal::Size || func.attrs.x86_no_loop_alignment {
                     Default::default()
                 } else {
-                    crate::word_compare_loops::headers(func)
+                    crate::word_compare_loops::headers(func, &self.selection)
                 };
             self.emitted = vec![0; func.num_blocks()];
             for (i, &block) in order.iter().enumerate() {
@@ -5368,6 +5368,17 @@ impl<'a> FunctionCompiler<'a> {
             return false;
         };
         match source {
+            crate::select::MaskTestSource::EqualBytes { word, addr } => {
+                let a = self.use_reg(word, self.scratch0());
+                self.emit(Opcode::Movq, [asm_arg(xmm(FS0)), asm_arg(r64(a))]);
+                let at = self.mem(addr, self.scratch1(), Type::I64);
+                self.emit(Opcode::Movq, [asm_arg(xmm(FS1)), asm_arg(&at)]);
+                self.emit(Opcode::Pcmpeqb, [asm_arg(xmm(FS0)), asm_arg(xmm(FS1))]);
+                let bits = self.scratch0();
+                self.emit(Opcode::Pmovmskb, [asm_arg(r32(bits)), asm_arg(xmm(FS0))]);
+                // MOVQ zeroes both high halves, so ignore their matches.
+                self.emit(Opcode::Test, [asm_arg(gpr(bits, 8)), asm_arg(gpr(bits, 8))]);
+            }
             crate::select::MaskTestSource::Registers(lhs, rhs) => {
                 let a = self.use_reg(lhs, self.scratch0());
                 let b = self.use_reg(rhs, self.scratch1());

@@ -95,6 +95,97 @@ int main(void) {
 }
 
 #[test]
+fn byte_matches_keep_the_load_width_and_branch_arguments() {
+    let source = "func @matches(ptr, i64, i64, i64) -> i64 cc(c) {
+block0(v0: ptr, v1: i64, v2: i64, v3: i64):
+ v4 = iconst.i64 72340172838076673
+ v5 = iconst.i64 -9187201950435737472
+ jump block1
+block1:
+ v6 = load.i64 align 1 v0
+ v7 = xor v1, v6
+ v8 = bnot v7
+ v9 = isub v7, v4
+ v10 = and v9, v8
+ v11 = and v10, v5
+ brif v11, block2(v2), block2(v3)
+block2(v12: i64):
+ return v12
+}";
+    let emit = |src: &str, pools: &Pools, no_sse| {
+        let mut module = keel_ir::parse(src).unwrap();
+        module.functions[0].attrs.x86_no_sse = no_sse;
+        compile_module(
+            &module,
+            &SelectionTier::Full,
+            AllocationTier::Bounded,
+            pools,
+            Features::for_level(CpuLevel::V1),
+        )
+    };
+    let registers = &keel_codegen::x86_64::REGISTERS;
+    for (name, pools) in [("registers", registers), ("spills", &EMPTY)] {
+        let (text, object) = emit(source, pools, false);
+        assert!(
+            text.contains("\tpcmpeqb\t") && text.contains("\tpmovmskb\t"),
+            "{text}"
+        );
+        keel_test_support::native_program!(format!("match-bytes-{name}"))
+            .file("match.o", object)
+            .file(
+                "main.c",
+                r#"
+#include <stdint.h>
+#include <sys/mman.h>
+#include <unistd.h>
+extern uint64_t matches(const unsigned char *, uint64_t, uint64_t, uint64_t);
+int main(void) {
+    long n = sysconf(_SC_PAGESIZE);
+    if (n < 8) return 1;
+    unsigned char *m = mmap(0, 2*n, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0);
+    if (m == MAP_FAILED || mprotect(m+n, n, PROT_NONE)) return 2;
+    unsigned char *p = m+n-8;
+    const uint64_t word = UINT64_C(0x80ff7f000201fe03);
+    for (int lane = -1; lane < 8; ++lane) {
+        for (int i = 0; i < 8; ++i)
+            p[i] = (word >> (8*i)) ^ (i == lane ? 0 : 1);
+        if (matches(p, word, 42, 19) != (lane >= 0 ? 42 : 19)) return 3;
+    }
+    return 0;
+}
+"#,
+            )
+            .link(["main.c", "match.o"])
+            .check();
+    }
+    assert!(!emit(source, registers, true).0.contains("pcmpeqb"));
+    let loop_body = source
+        .replace("block2(v3)", "block1")
+        .replace(
+            "v8 = bnot v7\n v9 = isub v7, v4",
+            "v9 = isub v7, v4\n v8 = bnot v7",
+        )
+        .replace("and v9, v8", "and v8, v9");
+    let (text, _) = emit(&loop_body, registers, false);
+    assert!(
+        text.contains(".p2align\t5\n.Lmatches_block1:") && text.contains("\tpcmpeqb\t"),
+        "{text}"
+    );
+    for other in [
+        source.replace("block2(v2)", "block2(v7)"),
+        source.replace("block2(v3)", "block2(v11)"),
+        source.replace("72340172838076673", "72340172838076672"),
+        source.replace("-9187201950435737472", "-9187201950435737471"),
+        source.replace("load.i64 align", "load.i64 volatile align"),
+    ] {
+        assert!(
+            !emit(&other, registers, false).0.contains("pcmpeqb"),
+            "{other}"
+        );
+    }
+}
+
+#[test]
 fn size_tests_use_the_narrowest_exact_width() {
     use keel_test_support::native_program;
 

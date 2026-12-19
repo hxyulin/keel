@@ -689,6 +689,9 @@ impl Covers {
                 present.select,
                 |ty, mask, _| mask_test_type(ty, mask, goal).is_some(),
             );
+            if present.brif && !selection.binary_memory.is_empty() {
+                fold_byte_matches(facts, &mut selection);
+            }
         }
         if size_preset && present.inline_asm && present.brif && compare_branch && compact_asm_inputs
         {
@@ -776,6 +779,98 @@ impl Covers {
             literal_operands,
             wide_integers,
         }
+    }
+}
+
+/// For x = word XOR load64, (x - ONES) & !x & HIGHS is nonzero iff
+/// some byte matches. A borrow can mark extra lanes, so only a branch
+/// testing the whole mask may use the packed comparison.
+fn fold_byte_matches(facts: &crate::kinds::FunctionFacts<'_>, plan: &mut crate::select::Selection) {
+    use crate::select::MaskTestSource;
+    const HIGHS: i64 = i64::from_ne_bytes([0x80; 8]);
+    const ONES: i64 = i64::from_ne_bytes([1; 8]);
+    let func = facts.func;
+    if func.attrs.x86_no_sse
+        || func.attrs.optnone
+        || func.attrs.preserve_memory_faults
+        || func.attrs.interrupt
+        || func.attrs.naked
+        || facts.kinds.inline_asm
+        || facts.kinds.intrinsic
+    {
+        return;
+    }
+    let binary = |i, expected| match *func.inst_data(i) {
+        InstData::Binary { op, args } if op == expected => Some(args.map(|v| func.resolve(v))),
+        _ => None,
+    };
+    let candidates: Vec<_> = plan
+        .mask_tests
+        .iter()
+        .filter_map(|(&branch, &test)| match test {
+            (MaskTestSource::Registers(source, _), HIGHS) => Some((branch, source)),
+            _ => None,
+        })
+        .collect();
+    for (branch, source) in candidates {
+        // The existing covers own the adjacent load/XOR and final AND/branch.
+        // Consume only the three intervening register operations.
+        let [.., xor, a, b, and, outer, last] = *func.block_insts(func.inst_block(branch)) else {
+            continue;
+        };
+        if last != branch || !plan.covered(outer) || plan.covered(xor) {
+            continue;
+        }
+        let Some(&addr) = plan.binary_memory.get(&xor) else {
+            continue;
+        };
+        let Some([word, _]) = binary(xor, BinaryOp::Xor) else {
+            continue;
+        };
+        let (not, sub) = if matches!(func.inst_data(a), InstData::Unary { .. }) {
+            (a, b)
+        } else {
+            (b, a)
+        };
+        let InstData::Unary {
+            op: UnaryOp::Bnot,
+            arg,
+        } = *func.inst_data(not)
+        else {
+            continue;
+        };
+        let Some([x, ones]) = binary(sub, BinaryOp::Isub) else {
+            continue;
+        };
+        let Some(pair) = binary(and, BinaryOp::And) else {
+            continue;
+        };
+        let result = |i| func.first_result(i);
+        if source != result(and)
+            || func.resolve(arg) != result(xor)
+            || x != result(xor)
+            || iconst(func, ones) != Some(ONES)
+            || (pair != [result(sub), result(not)] && pair != [result(not), result(sub)])
+        {
+            continue;
+        }
+        // Machine use counts saturate at two. A third use needs the actual XOR.
+        if facts.raw_uses()[result(xor).index()] != 2
+            || [not, sub, and]
+                .into_iter()
+                .any(|i| !plan.is_free(i) || facts.machine_uses[result(i).index()] != 1)
+        {
+            continue;
+        }
+        // Transfer the selected address leaves and preserve both edges' arguments.
+        let mut operands = plan.operands(func, branch);
+        operands.splice(..2, plan.operands(func, xor));
+        plan.set_operands(branch, operands);
+        for i in [xor, not, sub, and] {
+            plan.cover(i);
+        }
+        plan.mask_tests
+            .insert(branch, (MaskTestSource::EqualBytes { word, addr }, 255));
     }
 }
 

@@ -216,7 +216,7 @@ pub(crate) fn unused_cas_flags(facts: &FunctionFacts<'_>) -> FxHashSet<Value> {
 /// Immutable facts shared by the target selectors for one function.
 /// Machine uses omit lifetime markers and saturate at two; raw uses
 /// include every operand and saturate at 255. Raw counts are only prepared
-/// when a vector-cover candidate requests them.
+/// when a cover needs exact counts.
 pub(crate) struct FunctionFacts<'a> {
     pub func: &'a Function,
     pub kinds: InstKinds,

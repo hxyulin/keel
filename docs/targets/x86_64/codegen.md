@@ -399,6 +399,15 @@ a named [cover](../../compiler/design.md) that `--isel all,-<name>` turns off:
   compare/branch/select fusion. A branch can also use a register-register
   TEST when a 64-bit mask does not fit an immediate and comes from another
   block. Shared AND results keep the AND.
+- **Byte matches.** For `x = word ^ load.i64(ptr)`, a branch on
+  `(x - 0x0101010101010101) & ~x & 0x8080808080808080` can use SSE2
+  `pcmpeqb` and `pmovmskb`. The load still reads eight bytes. Both `movq`
+  instructions zero the upper eight lanes, so the branch tests only the
+  low eight mask bits. Subtraction can propagate a borrow into a neighboring
+  byte. The two methods agree on whether any byte matches, but individual
+  mask bits can differ. Other uses of the intermediate results keep the
+  scalar sequence. Small call-free loops with this comparison follow the
+  same 32-byte header alignment policy as word-comparison loops.
 - **Signed loads.** An ordinary i8, i16 or i32 load followed by a sign extension
   to i32 or i64, with one use of the loaded value and identical source locations,
   becomes one `movsx` or `movsxd` with a memory operand. The address is read

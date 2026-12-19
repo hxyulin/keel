@@ -1,14 +1,18 @@
 //! Find small, call-free word-comparison loops to align on x86-64.
+use crate::select::{MaskTestSource, Selection};
 use keel_ir::dominators::{ControlFlowGraph, DominatorTree};
 use keel_ir::fxhash::FxHashSet;
 use keel_ir::{BinaryOp, Block, Function, InstData, Type, ValueDef};
 
-pub(crate) fn headers(f: &Function) -> FxHashSet<Block> {
+pub(crate) fn headers(f: &Function, selection: &Selection) -> FxHashSet<Block> {
     let mut headers = FxHashSet::default();
     if f.blocks().count() < 2 {
         return headers;
     }
-    let candidates: Vec<_> = f.blocks().filter(|&b| word_compare(f, b)).collect();
+    let candidates: Vec<_> = f
+        .blocks()
+        .filter(|&b| word_compare(f, b, selection))
+        .collect();
     if candidates.is_empty() {
         return headers;
     }
@@ -64,13 +68,19 @@ pub(crate) fn headers(f: &Function) -> FxHashSet<Block> {
     headers
 }
 
-fn word_compare(f: &Function, b: Block) -> bool {
+fn word_compare(f: &Function, b: Block, selection: &Selection) -> bool {
     let Some(&term) = f.block_insts(b).last() else {
         return false;
     };
     let InstData::Brif { cond, .. } = f.inst_data(term) else {
         return false;
     };
+    if matches!(
+        selection.mask_tests.get(&term),
+        Some((MaskTestSource::EqualBytes { .. }, _))
+    ) {
+        return true;
+    }
     let ValueDef::Result(i, _) = f.value_def(f.resolve(*cond)) else {
         return false;
     };
@@ -114,7 +124,7 @@ block3:
         keel_ir::verify_module(&module).unwrap();
         let func = &module.functions[0];
         assert_eq!(
-            headers(func),
+            headers(func, &Selection::default()),
             [func.blocks().nth(1).unwrap()].into_iter().collect()
         );
     }
@@ -163,7 +173,7 @@ exit:
         let source = "func @loop(ptr, ptr) -> i64 {\nblock0(v0: ptr, v1: ptr):\n jump block1\nblock1:\n v2 = load.i64 v0\n v3 = load.i64 v1\n v4 = xor v2, v3\n brif v4, block1, block2(v4)\nblock2(v5: i64):\n return v5\n}\n";
         let m = keel_ir::parse(source).unwrap();
         keel_ir::verify_module(&m).unwrap();
-        let h = headers(&m.functions[0]);
+        let h = headers(&m.functions[0], &Selection::default());
         assert_eq!(h.len(), 1);
         let pipeline = crate::CodegenPipeline {
             selector: &crate::SelectionTier::Full,
@@ -190,7 +200,7 @@ exit:
         ] {
             let m = keel_ir::parse(&body).unwrap();
             keel_ir::verify_module(&m).unwrap();
-            assert!(headers(&m.functions[0]).is_empty());
+            assert!(headers(&m.functions[0], &Selection::default()).is_empty());
         }
     }
 }
