@@ -851,7 +851,23 @@ pub(super) fn run_observed_policy_budgeted(
             }
             continue;
         }
-        let verdict = if balanced_retry {
+        // Expanding a widely shared non-leaf inside a recursive component
+        // duplicates its calls again in later rounds. Keep small helpers
+        // and explicit inlining or hotness hints on the ordinary path.
+        let verdict = if native_full
+            && target == crate::VectorTarget::X86Sse2
+            && cyclic[index]
+            && !requested
+            && !caller.attrs.hot
+            && !callee.attrs.hot
+            && !callee.attrs.inlinehint
+            && calls[callee_index] >= 8
+            && cost >= 24
+            && site.counts_as_call()
+            && direct_calls(callee).next().is_some()
+        {
+            Verdict::Reject("recursive_caller_shared_helper")
+        } else if balanced_retry {
             if wrapper_growth[index].0 + cost > LARGE_WRAPPER_GROWTH
                 || wrapper_growth[index].1 + stack_cost > LARGE_WRAPPER_STACK
                 || ledgers[index].stack + stack_cost > HARD_STACK

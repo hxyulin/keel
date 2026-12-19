@@ -965,6 +965,60 @@ block0(v0: ptr):
     assert_eq!(f.call_contract(call), Some(&contract));
 }
 #[test]
+fn x86_limits_repeated_expansion_in_recursive_callers() {
+    use keel_opt::VectorTarget::{Aarch64Neon, X86Sse2};
+    for (target, sites, size, attrs, nested, kept) in [
+        (X86Sse2, 8, 24, "", true, true),
+        (X86Sse2, 7, 24, "", true, false),
+        (X86Sse2, 8, 23, "", true, false),
+        (X86Sse2, 8, 24, "", false, false),
+        (X86Sse2, 8, 24, "inlinehint", true, false),
+        (X86Sse2, 8, 24, "alwaysinline", true, false),
+        (Aarch64Neon, 8, 24, "", true, false),
+    ] {
+        let adds = size - 1 - usize::from(nested);
+        let mut source = format!(
+            "decl @observe(i64)\nfunc @helper(i64) -> i64 {attrs} local {{\nblock0(v0: i64):\n"
+        );
+        for i in 0..adds {
+            source.push_str(&format!(" v{} = iadd v{i}, v0\n", i + 1));
+        }
+        if nested {
+            source.push_str(&format!(" call @observe(v{adds})\n"));
+        }
+        source.push_str(&format!(" return v{adds}\n}}\n"));
+        for (name, count) in [("rec", sites - 1), ("plain", 1)] {
+            source.push_str(&format!("func @{name}(i64) {{\nblock0(v0: i64):\n"));
+            for i in 1..=count {
+                source.push_str(&format!(" v{i} = call @helper(v0)\n"));
+            }
+            if name == "rec" {
+                source.push_str(" call @rec(v1)\n");
+            }
+            source.push_str(" return\n}\n");
+        }
+        let mut module = keel_ir::parse(&source).unwrap();
+        keel_opt::run_passes_for_target(&mut module, &["inline-cheap-reserve"], target).unwrap();
+        keel_ir::verify_module(&module).unwrap();
+        for caller in module.functions.iter().skip(1) {
+            let remaining = caller
+                .layout_insts()
+                .filter(|&(_, i)| match caller.inst_data(i) {
+                    InstData::Call { func, .. } => caller.callee(*func).name == "helper",
+                    _ => false,
+                })
+                .count();
+            let expected = if caller.name == "rec" && kept {
+                sites - 1
+            } else {
+                0
+            };
+            assert_eq!(remaining, expected, "{caller}");
+        }
+    }
+}
+
+#[test]
 fn recursive_callers_cap_inlined_stack() {
     let sites = |caller: &str, tail: &str| {
         let calls: String = (0..8)

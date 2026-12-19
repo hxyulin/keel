@@ -832,6 +832,13 @@ or assembly references. The helper must return multiple values or use an
 reuse its result slot. The ordinary size, growth and recursive stack limits
 still apply, and the inliner never expands a direct self-call.
 
+In per-file x86 builds, Full limits growth inside call cycles. A recursive
+caller keeps a call to a helper that has at least eight direct call sites
+in the module, costs at least 24 instructions and itself makes a direct call.
+This limit applies only when expansion would grow the caller. Hot callers,
+hot helpers and helpers with `inlinehint` or `alwaysinline` keep their
+ordinary rules.
+
 Full's `inline-cheap-reserve` has a separate allowance for cheap recursive
 wrappers in callers initially larger than 8,192 instructions. A wrapper must
 have at most eight acyclic blocks, a predicate, at most one direct slow call,
