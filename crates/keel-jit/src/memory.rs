@@ -120,6 +120,53 @@ impl Arena {
         Ok(())
     }
 
+    /// Only the serialized image loader advances low. Code allocations can
+    /// still advance high while an image is being installed.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn install_image(
+        &self,
+        base: usize,
+        size: usize,
+        install: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
+        self.claim_image(base, size)?;
+        let result =
+            protect(base, size, libc::PROT_READ | libc::PROT_WRITE).and_then(|()| install());
+        if result.is_err() {
+            discard(base, size)?;
+            self.cursors.lock().expect("arena lock").low = base;
+        }
+        result
+    }
+
+    /// Hold the high cursor while the slot table plans new chunks. No
+    /// pointer to these pages can escape until the callback succeeds.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn stage_code(
+        &self,
+        size: usize,
+        align: usize,
+        install: impl FnOnce(usize) -> Result<(), String>,
+    ) -> Result<(), String> {
+        if size == 0 {
+            return install(0);
+        }
+        let mut cursors = self.cursors.lock().expect("arena lock");
+        let start = cursors
+            .high
+            .checked_sub(size)
+            .map(|a| a & !(align - 1))
+            .filter(|&a| a >= cursors.low)
+            .ok_or("JIT arena is full for function entries")?;
+        protect(start, size, libc::PROT_READ | libc::PROT_WRITE)?;
+        if let Err(error) = install(start) {
+            discard(start, size)?;
+            return Err(error);
+        }
+        cursors.high = start;
+        Ok(())
+    }
+
     /// Allocate `size` bytes of executable memory aligned to `align`, a power
     /// of two no larger than 16 KiB. Blocks are never freed.
     ///
@@ -272,6 +319,20 @@ pub(crate) fn protect(address: usize, size: usize, flags: i32) -> Result<(), Str
     // SAFETY: callers supply whole pages of the reserved arena.
     if size != 0 && unsafe { libc::mprotect(address as *mut _, size, flags) } != 0 {
         return Err(os_error("JIT mprotect failed"));
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn discard(start: usize, size: usize) -> Result<(), String> {
+    if size == 0 {
+        return Ok(());
+    }
+    protect(start, size, libc::PROT_NONE)?;
+    // SAFETY: these private anonymous pages are unpublished. Discarding
+    // their contents restores zero-filled BSS for the next placement.
+    if unsafe { libc::madvise(start as *mut _, size, libc::MADV_DONTNEED) } != 0 {
+        return Err(os_error("discarding failed JIT allocation"));
     }
     Ok(())
 }

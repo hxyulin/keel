@@ -265,6 +265,18 @@ impl Functions {
         Ok(entry)
     }
 
+    #[cfg(target_os = "linux")]
+    pub(super) fn stage_entries(
+        &self,
+        entries: &[(&str, u64)],
+        install: impl FnOnce(&[u64]) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let jit = self.jit()?;
+        self.lock()
+            .slots
+            .stage(jit.arena(), &self.this, entries, install)
+    }
+
     fn jit(&self) -> Result<Arc<Jit>, String> {
         self.jit
             .upgrade()
@@ -277,6 +289,11 @@ impl Functions {
 }
 
 impl Hooks for Functions {
+    #[cfg(target_os = "linux")]
+    fn functions(&self) -> Option<&Self> {
+        Some(self)
+    }
+
     fn lookup(&self, name: &str) -> Option<u64> {
         self.lock().slots.get(name)
     }
@@ -381,14 +398,30 @@ std::arch::global_asm!(r"
     .text
     .globl keel_jit_lazy_entry
     keel_jit_lazy_entry:
+    .cfi_startproc
     push rax
+    .cfi_adjust_cfa_offset 8
+    .cfi_offset rax, -16
     push rdi
+    .cfi_adjust_cfa_offset 8
+    .cfi_offset rdi, -24
     push rsi
+    .cfi_adjust_cfa_offset 8
+    .cfi_offset rsi, -32
     push rdx
+    .cfi_adjust_cfa_offset 8
+    .cfi_offset rdx, -40
     push rcx
+    .cfi_adjust_cfa_offset 8
+    .cfi_offset rcx, -48
     push r8
+    .cfi_adjust_cfa_offset 8
+    .cfi_offset r8, -56
     push r9
+    .cfi_adjust_cfa_offset 8
+    .cfi_offset r9, -64
     sub rsp, 128
+    .cfi_adjust_cfa_offset 128
     movdqu [rsp+0], xmm0
     movdqu [rsp+16], xmm1
     movdqu [rsp+32], xmm2
@@ -411,14 +444,30 @@ std::arch::global_asm!(r"
     movdqu xmm6, [rsp+96]
     movdqu xmm7, [rsp+112]
     add rsp, 128
+    .cfi_adjust_cfa_offset -128
     pop r9
+    .cfi_restore r9
+    .cfi_adjust_cfa_offset -8
     pop r8
+    .cfi_restore r8
+    .cfi_adjust_cfa_offset -8
     pop rcx
+    .cfi_restore rcx
+    .cfi_adjust_cfa_offset -8
     pop rdx
+    .cfi_restore rdx
+    .cfi_adjust_cfa_offset -8
     pop rsi
+    .cfi_restore rsi
+    .cfi_adjust_cfa_offset -8
     pop rdi
+    .cfi_restore rdi
+    .cfi_adjust_cfa_offset -8
     pop rax
+    .cfi_restore rax
+    .cfi_adjust_cfa_offset -8
     jmp r11
+    .cfi_endproc
 ",chunk=const crate::slots::CHUNK);
 
 #[cfg(test)]

@@ -17,12 +17,23 @@ supplied arguments and the process environment to the entry point.
 
 `keel_link::elf::relocatable::link_jit` selects archive members and merges
 ELF units. The loader places allocated sections in an anonymous arena
-reserved with `PROT_NONE`. It makes the claimed pages writable, applies
+reserved with `PROT_NONE`. The 2 GiB limit keeps RIP-relative references in range. It makes the claimed pages writable, applies
 RELA relocations, then seals code and branch stubs RX, constants and TLS
 templates read-only, and mutable data RW. Out-of-range PLT calls use nearby
-indirect jumps. GOT entries hold resolved addresses. The loader registers
+indirect jumps. GOT entries, branch targets and TLS descriptors occupy
+read-only pages separate from executable stubs. The loader registers
 each terminated `.eh_frame` table with `__register_frame` and runs
 `.init_array` functions in priority order after releasing the load lock.
+
+The loader expects GNU `libgcc_s` semantics for `__register_frame`. One
+call registers every FDE in a terminated table. LLVM `libunwind` variants
+that expect one FDE per call are unsupported.
+
+The built-in function table stages new entries until the image is sealed.
+On failure the loader discards provisional pages and restores the arena
+reservation. Custom hooks own any side effects of their callbacks.
+If either definition of a name is weak, the first published definition
+wins across images, as on macOS.
 
 Compile external objects with `-fPIC`. The loader supports general-dynamic
 and local-dynamic TLS for JIT definitions. Its `__tls_get_addr` replacement
@@ -34,8 +45,8 @@ In `Calls::Slots` mode, a 24-byte x86-64 entry jumps through a writable word
 at the same offset in a separate 16 KiB chunk. Replacement updates that
 word atomically. Linux uses stable entries for both compile options. On
 first call the lazy path passes its address in r11. The thunk preserves
-the SysV integer arguments, RAX and XMM0–XMM7. Wide vector arguments are
-unsupported on this path.
+the SysV integer arguments, RAX and XMM0–XMM7. The thunk does not save the upper
+parts of YMM or ZMM registers. Lazy calls cannot pass arguments in those lanes.
 
 ## Loading a Mach-O image on macOS
 

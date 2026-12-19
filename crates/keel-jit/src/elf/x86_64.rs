@@ -14,6 +14,11 @@ fn write<const N: usize>(field: &mut [u8], value: [u8; N]) -> Result<(), String>
     Ok(())
 }
 
+pub(super) const STUB: usize = 8;
+pub(super) fn branch(kind: u32) -> bool {
+    kind == R_X86_64_PLT32
+}
+
 pub(super) fn relocate(
     field: &mut [u8],
     place: usize,
@@ -21,10 +26,10 @@ pub(super) fn relocate(
     addend: i64,
     target: &Target,
     record: &mut [u8; RECORD],
-    frame: bool,
+    stub: usize,
 ) -> Result<(), String> {
     let aux = record.as_ptr() as usize;
-    let s = if frame { target.body } else { target.address };
+    let s = target.address;
     let value = i128::from(s) + i128::from(addend);
     let relative = |address: usize| address as i128 + i128::from(addend) - place as i128;
     let result = match kind {
@@ -46,10 +51,15 @@ pub(super) fn relocate(
             if i32::try_from(direct).is_ok() {
                 direct
             } else {
-                // jmp qword ptr [rip+2], followed by the absolute destination.
-                record[..6].copy_from_slice(&[0xff, 0x25, 2, 0, 0, 0]);
-                record[8..16].copy_from_slice(&s.to_le_bytes());
-                relative(aux)
+                // Keep the absolute target in the read-only GOT.
+                record[..8].copy_from_slice(&s.to_le_bytes());
+                let displacement = i32::try_from(aux as i128 - stub as i128 - 6)
+                    .map_err(|_| "PLT stub out of range")?;
+                // SAFETY: the caller reserved a writable stub for every PLT32.
+                let code = unsafe { &mut *(stub as *mut [u8; STUB]) };
+                code[..2].copy_from_slice(&[0xff, 0x25]);
+                code[2..6].copy_from_slice(&displacement.to_le_bytes());
+                relative(stub)
             }
         }
         R_X86_64_GOTPCREL | R_X86_64_GOTPCRELX | R_X86_64_REX_GOTPCRELX => {

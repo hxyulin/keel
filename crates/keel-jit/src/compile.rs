@@ -59,6 +59,9 @@ pub fn module(module: &keel_ir::Module, options: &CompileOptions) -> Result<Obje
         .program(&module)
         .map_err(|e| e.to_string())?;
     drop(module);
+    #[cfg(target_os = "linux")]
+    let mut assembler = keel_asm::ObjectAssembler::for_target(target).map_err(|e| e.to_string())?;
+    #[cfg(target_os = "macos")]
     // Every Apple arm64 CPU has FEAT_SHA256.
     let mut assembler = keel_asm::ObjectAssembler::with_features(
         target,

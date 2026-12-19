@@ -359,6 +359,8 @@ fn thread_locals_are_per_thread() {
     let check = move || {
         assert_eq!(initialized() % 32, 0);
         assert_eq!(zeroed() % 32, 0);
+        #[cfg(target_os = "linux")]
+        assert_eq!(initialized().abs_diff(zeroed()), 32);
         assert_eq!(bump(), 8);
         assert_eq!(bump(), 11);
     };
@@ -736,6 +738,11 @@ fn elf_initializers_and_permissions() {
         .load(vec![elf(r#"
 .text
 .globl read_value
+.globl got_address, tls_address
+got_address: lea rax, [rip + value@GOTPCREL]
+ret
+tls_address: lea rax, [rip + counter@TLSGD]
+ret
 read_value: mov eax, dword ptr [rip + value]
 ret
 first: mov dword ptr [rip + value], 40
@@ -745,6 +752,8 @@ ret
 .data
 .globl value
 value: .long 0
+.section .tdata,"awT",@progbits
+counter: .long 1
 .section .init_array,"aw",@init_array
 .quad second
 .section .init_array.101,"aw",@init_array
@@ -755,8 +764,14 @@ value: .long 0
     let read: extern "C" fn() -> i32 = function(&jit, "read_value");
     assert_eq!(read(), 42);
     let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
-    for (name, expected) in [("read_value", "r-xp"), ("value", "rw-p")] {
-        let address = jit.lookup(name).unwrap();
+    let got: extern "C" fn() -> u64 = function(&jit, "got_address");
+    let tls: extern "C" fn() -> u64 = function(&jit, "tls_address");
+    for (address, expected) in [
+        (got(), "r--p"),
+        (tls(), "r--p"),
+        (jit.lookup("read_value").unwrap(), "r-xp"),
+        (jit.lookup("value").unwrap(), "rw-p"),
+    ] {
         let permissions = maps.lines().find_map(|line| {
             let mut words = line.split_whitespace();
             let (lo, hi) = words.next()?.split_once('-')?;
@@ -872,4 +887,82 @@ fn clang_pic_object_runs_constructor_and_dynamic_tls() {
     assert_eq!(bump(), 42);
     assert_eq!(bump(), 43);
     assert_eq!(std::thread::spawn(move || bump()).join().unwrap(), 42);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn elf_failed_placement_releases_pages_and_staged_entries() {
+    let (jit, functions) = slots(CompileOptions::default());
+    let base = jit.arena().start();
+    for (suffix, reason) in [
+        (
+            ".section .init_array,\"aw\",@init_array\n.quad 1\n",
+            "initializer",
+        ),
+        (".data\n.long retry\n", "relocation"),
+    ] {
+        let code = format!(".text\n.globl retry\n.type retry,@function\nretry: ret\n{suffix}");
+        let error = jit.load(vec![elf(&code)]).unwrap_err();
+        assert!(error.contains(reason), "{error}");
+        assert!(jit.symbol("retry").is_none());
+        assert!(functions.entry("retry").is_none());
+        assert!(jit.image_range(keel_jit::ImageId(0)).is_none());
+        let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
+        for line in maps.lines() {
+            let mut words = line.split_whitespace();
+            let (lo, hi) = words.next().unwrap().split_once('-').unwrap();
+            if usize::from_str_radix(lo, 16).unwrap() < base + jit.options().arena_size
+                && usize::from_str_radix(hi, 16).unwrap() > base
+            {
+                assert_eq!(words.next(), Some("---p"), "{line}");
+            }
+        }
+    }
+    let id = jit
+        .load(vec![unit("retry.c", "int retry(void){return 42;}")])
+        .unwrap();
+    assert_eq!(jit.image_range(id).unwrap().0, base);
+    let retry: extern "C" fn() -> i32 = entry(&functions, "retry");
+    assert_eq!(retry(), 42);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn elf_arena_limits_and_missing_entries_are_errors() {
+    assert!(
+        Jit::new(Options {
+            arena_size: (2 << 30) + 1,
+            ..Default::default()
+        })
+        .unwrap_err()
+        .contains("2 GiB")
+    );
+    let jit = Arc::new(
+        Jit::new(Options {
+            arena_size: 32 * 1024,
+            calls: Calls::Slots,
+        })
+        .unwrap(),
+    );
+    let functions = Functions::attach(&jit, CompileOptions::default()).unwrap();
+    let load = || jit.load(vec![unit("f.c", "int f(void){return 1;}")]);
+    assert!(load().unwrap_err().contains("arena is full"));
+    assert!(functions.entry("f").is_none());
+    struct Refuse;
+    impl keel_jit::Hooks for Refuse {}
+    jit.set_hooks(Arc::new(Refuse));
+    assert!(load().unwrap_err().contains("cannot allocate JIT entry"));
+    assert!(jit.symbol("f").is_none());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn elf_first_weak_definition_survives_later_strong_definition() {
+    let jit = small_jit();
+    jit.load(vec![elf(".text\n.weak choice\nchoice: mov eax, 1\nret\n")])
+        .unwrap();
+    jit.load(vec![unit("strong.c", "int choice(void){return 2;}")])
+        .unwrap();
+    let choice: extern "C" fn() -> i32 = function(&jit, "choice");
+    assert_eq!(choice(), 1);
 }

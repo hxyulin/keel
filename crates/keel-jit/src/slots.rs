@@ -106,6 +106,13 @@ impl Slots {
 
     fn allocate_chunk(&mut self, arena: &Arena, table: &Weak<Functions>) -> Result<(), String> {
         let chunk = arena.alloc_code(CHUNK + DATA_OFFSET, CHUNK)?.address;
+        #[cfg(target_os = "linux")]
+        Self::prepare_code(chunk)?;
+        self.add_chunk(chunk, table);
+        Ok(())
+    }
+
+    fn add_chunk(&mut self, chunk: usize, table: &Weak<Functions>) {
         let data = chunk + DATA_OFFSET;
         assert_eq!(chunk % CHUNK, 0, "entry chunks must be 16 KiB aligned");
         let _write = WriteScope::new();
@@ -124,26 +131,90 @@ impl Slots {
             });
         // SAFETY: these two words precede the owner and all entries.
         unsafe { (data as *mut [u64; 2]).write([self.thunk, owner as *const Owner as u64]) };
-        #[cfg(target_os = "linux")]
-        {
-            // Prepare all immutable entries before publishing any slot.
-            for index in 0..PER_CHUNK {
-                let offset = HEADER + index * ENTRY;
-                let mut code = [0x90u8; ENTRY];
-                // jmp [rip + slot]
-                code[..2].copy_from_slice(&[0xff, 0x25]);
-                code[2..6].copy_from_slice(&((SLOT - 6) as i32).to_le_bytes());
-                // lea r11, [rip - 7] (lazy address), jmp [rip + thunk]
-                code[8..17]
-                    .copy_from_slice(&[0x4c, 0x8d, 0x1d, 0xf9, 0xff, 0xff, 0xff, 0xff, 0x25]);
-                code[17..21].copy_from_slice(&((CHUNK - offset - 21) as i32).to_le_bytes());
-                // SAFETY: each entry fits in the fresh writable code chunk.
-                unsafe { ((chunk + offset) as *mut [u8; ENTRY]).write(code) };
-            }
-            crate::memory::protect(chunk, CHUNK, libc::PROT_READ | libc::PROT_EXEC)?;
-        }
         self.chunks.push(chunk);
+    }
+
+    #[cfg(target_os = "linux")]
+    fn prepare_code(chunk: usize) -> Result<(), String> {
+        // Prepare all immutable entries before publishing any slot.
+        for index in 0..PER_CHUNK {
+            let offset = HEADER + index * ENTRY;
+            let mut code = [0x90u8; ENTRY];
+            // jmp [rip + slot]
+            code[..2].copy_from_slice(&[0xff, 0x25]);
+            code[2..6].copy_from_slice(&((SLOT - 6) as i32).to_le_bytes());
+            // lea r11, [rip - 7] (lazy address), jmp [rip + thunk]
+            code[8..17].copy_from_slice(&[0x4c, 0x8d, 0x1d, 0xf9, 0xff, 0xff, 0xff, 0xff, 0x25]);
+            code[17..21].copy_from_slice(&((CHUNK - offset - 21) as i32).to_le_bytes());
+            // SAFETY: each entry fits in the fresh writable code chunk.
+            unsafe { ((chunk + offset) as *mut [u8; ENTRY]).write(code) };
+        }
+        crate::memory::protect(chunk, CHUNK, libc::PROT_READ | libc::PROT_EXEC)?;
         Ok(())
+    }
+
+    /// Plan missing entries without publishing names or changing existing
+    /// slots. The caller holds the table lock across placement and sealing.
+    #[cfg(target_os = "linux")]
+    pub(super) fn stage(
+        &mut self,
+        arena: &Arena,
+        table: &Weak<Functions>,
+        entries: &[(&str, u64)],
+        install: impl FnOnce(&[u64]) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let missing = entries
+            .iter()
+            .filter(|(name, _)| !self.by_name.contains_key(*name))
+            .count();
+        let first = self.names.len() + OWNER_ENTRIES;
+        let extra = if missing == 0 {
+            0
+        } else {
+            (first + missing).div_ceil(PER_CHUNK) - self.chunks.len()
+        };
+        let stride = CHUNK + DATA_OFFSET;
+        arena.stage_code(extra * stride, CHUNK, |start| {
+            let chunks: Vec<_> = (0..extra).rev().map(|i| start + i * stride).collect();
+            for &chunk in &chunks {
+                Self::prepare_code(chunk)?;
+            }
+            let mut next = first;
+            let addresses: Vec<_> = entries
+                .iter()
+                .map(|(name, _)| {
+                    self.get(name).unwrap_or_else(|| {
+                        let index = next;
+                        next += 1;
+                        let n = index / PER_CHUNK;
+                        let chunk = self
+                            .chunks
+                            .get(n)
+                            .copied()
+                            .unwrap_or_else(|| chunks[n - self.chunks.len()]);
+                        (chunk + HEADER + index % PER_CHUNK * ENTRY) as u64
+                    })
+                })
+                .collect();
+            install(&addresses)?;
+            for chunk in chunks {
+                self.add_chunk(chunk, table);
+            }
+            for (&(name, body), address) in entries.iter().zip(addresses) {
+                if !self.by_name.contains_key(name) {
+                    // SAFETY: the planned slot is fresh and remains writable.
+                    unsafe { slot(address) }.store(body, Ordering::Release);
+                    self.record(name, address);
+                }
+            }
+            Ok(())
+        })
+    }
+
+    fn record(&mut self, name: &str, entry: u64) {
+        let name: Arc<str> = name.into();
+        self.by_name.insert(name.clone(), entry);
+        self.names.push(name);
     }
 
     pub fn entry(
@@ -191,9 +262,7 @@ impl Slots {
             }
             crate::memory::invalidate_icache(at, ENTRY);
         }
-        let name: Arc<str> = name.into();
-        self.by_name.insert(name.clone(), entry);
-        self.names.push(name);
+        self.record(name, entry);
         Ok(entry)
     }
 

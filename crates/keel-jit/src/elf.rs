@@ -1,6 +1,8 @@
 //! Final placement of the ELF relocatable output from keel-link.
 use super::*;
-mod x86_64;
+#[cfg(target_arch = "x86_64")]
+#[path = "elf/x86_64.rs"]
+mod arch;
 use crate::memory::{PAGE, protect};
 use libc::{PROT_EXEC, PROT_READ, PROT_WRITE};
 use object::elf::*;
@@ -116,7 +118,11 @@ fn layout(file: &object::File<'_>, base: usize) -> Result<Layout, String> {
                 &mut end,
                 size.checked_add(if frame { 4 } else { 0 })
                     .ok_or("section overflow")?,
-                align.max(PAGE),
+                if tls && tls_start != 0 {
+                    align
+                } else {
+                    align.max(PAGE)
+                },
             )?;
             if tls && tls_start == 0 {
                 tls_start = address;
@@ -172,6 +178,7 @@ fn relocate(
     file: &object::File<'_>,
     sections: &HashMap<object::SectionIndex, Section>,
     table: usize,
+    mut stubs: usize,
     targets: &HashMap<object::SymbolIndex, Target>,
 ) -> Result<(), String> {
     let mut next = table;
@@ -204,10 +211,23 @@ fn relocate(
             let field = bytes.get_mut(offset..).ok_or("invalid relocation offset")?;
             let place = dest.address + offset;
             let aux = next;
-            next += x86_64::RECORD;
+            next += arch::RECORD;
             // SAFETY: one 32-byte aligned record was reserved per relocation.
-            let record = unsafe { &mut *(aux as *mut [u8; x86_64::RECORD]) };
-            x86_64::relocate(field, place, kind, r.addend(), target, record, dest.frame)?;
+            let record = unsafe { &mut *(aux as *mut [u8; arch::RECORD]) };
+            let body;
+            let target = if dest.frame {
+                body = Target {
+                    address: target.body,
+                    ..Default::default()
+                };
+                &body
+            } else {
+                target
+            };
+            arch::relocate(field, place, kind, r.addend(), target, record, stubs)?;
+            if arch::branch(kind) {
+                stubs += arch::STUB;
+            }
         }
     }
     Ok(())
@@ -259,7 +279,7 @@ impl Jit {
         };
         let linked = keel_link::elf::relocatable::link_jit(
             &inputs,
-            x86_64::MACHINE,
+            arch::MACHINE,
             if executable { "main" } else { "" },
             &available,
         )
@@ -273,12 +293,15 @@ impl Jit {
             mut end,
         } = layout(&file, base)?;
         let mut targets = HashMap::new();
+        let mut entries = Vec::new();
+        let mut indices = Vec::new();
         let mut redirected = Vec::new();
         let mut definitions = HashMap::new();
         let mut tls_defs = HashMap::new();
         reserve(&mut end, 0, PAGE)?;
         // Debug-only references and file symbols need no runtime address.
         let mut count = 0usize;
+        let mut branches = 0;
         let mut required = std::collections::HashSet::new();
         for section in file
             .sections()
@@ -286,6 +309,11 @@ impl Jit {
         {
             for (_, relocation) in section.relocations() {
                 count += 1;
+                if let object::RelocationFlags::Elf { r_type } = relocation.flags()
+                    && arch::branch(r_type)
+                {
+                    branches += 1;
+                }
                 if let object::RelocationTarget::Symbol(index) = relocation.target() {
                     required.insert(index);
                 }
@@ -300,15 +328,16 @@ impl Jit {
             let mut code = symbol.kind() == SymbolKind::Text;
             let body = match symbol.section() {
                 SymbolSection::Undefined => {
-                    if let Some(tls) = state.tls.get(name) {
+                    if let Some((tls, _)) = state.tls.get(name) {
                         target.tls = Some(*tls);
                         0
                     } else if let Some(prior) = published.get(name) {
                         code = prior.code;
-                        slots
-                            .filter(|_| code)
-                            .and_then(|h| h.prior_entry(name, prior.address))
-                            .unwrap_or(prior.address)
+                        if code && slots.is_some() {
+                            entries.push((name, prior.address));
+                            indices.push(symbol.index());
+                        }
+                        prior.address
                     } else if name == "__tls_get_addr" {
                         tls_address as *const () as u64
                     } else if let Some(address) = lookup(name).or_else(|| dlsym(name)) {
@@ -348,7 +377,11 @@ impl Jit {
             if !symbol.is_undefined() && symbol.is_global() && !name.is_empty() {
                 let old = published.get(name);
                 let duplicate = old.is_some() || state.tls.contains_key(name);
-                if !(duplicate && symbol.is_weak()) {
+                if !(duplicate
+                    && (symbol.is_weak()
+                        || old.is_some_and(|s| s.weak)
+                        || state.tls.get(name).is_some_and(|(_, weak)| *weak)))
+                {
                     if duplicate
                         && !(code
                             && self.options.calls == Calls::Slots
@@ -357,7 +390,7 @@ impl Jit {
                         return Err(format!("duplicate definition `{name}`"));
                     }
                     if let Some(tls) = target.tls {
-                        tls_defs.insert(name.to_owned(), tls);
+                        tls_defs.insert(name.to_owned(), (tls, symbol.is_weak()));
                     } else if !executable || name == "main" {
                         definitions.insert(
                             name.to_owned(),
@@ -367,8 +400,9 @@ impl Jit {
                                 weak: symbol.is_weak(),
                             },
                         );
-                        if code && let Some(entry) = slots.and_then(|h| h.entry(name)) {
-                            target.address = entry;
+                        if code && slots.is_some() {
+                            entries.push((name, body));
+                            indices.push(symbol.index());
                             redirected.push((name, body));
                         }
                     }
@@ -386,46 +420,94 @@ impl Jit {
         let table = reserve(
             &mut end,
             count
-                .checked_mul(x86_64::RECORD)
+                .checked_mul(arch::RECORD)
                 .ok_or("ELF table overflow")?,
             PAGE,
         )?;
+        let stubs = reserve(&mut end, branches * arch::STUB, PAGE)?;
         reserve(&mut end, 0, PAGE)?;
         let size = end - base;
-        self.arena.claim_image(base, size)?;
-        protect(base, size, PROT_READ | PROT_WRITE)?;
-        relocate(&file, &sections, table, &targets)?;
         let mut initializers = Vec::new();
+        let functions = slots.and_then(Hooks::functions);
         arrays.sort_by_key(|a| a.0);
-        for (_, address, size) in arrays {
-            for offset in (0..size).step_by(8) {
-                // SAFETY: initializer section length was checked above.
-                let function = unsafe { ((address + offset) as *const usize).read_unaligned() };
-                if !sections.values().any(|s| {
-                    s.protection & PROT_EXEC != 0
-                        && (s.address..s.address + s.size).contains(&function)
-                }) {
-                    return Err("invalid ELF initializer".into());
+        self.arena.install_image(base, size, || {
+            let mut finish = |addresses: &[u64], seal: bool| -> Result<(), String> {
+                for ((&index, &address), &(name, _)) in indices.iter().zip(addresses).zip(&entries)
+                {
+                    let target = targets.get_mut(&index).expect("planned function");
+                    target.address = address;
+                    if options.replaceable {
+                        target.slot = if functions.is_some() {
+                            Some(address + crate::slots::SLOT as u64)
+                        } else {
+                            slots.and_then(|h| h.slot(name))
+                        };
+                    }
                 }
-                initializers.push(function);
+                relocate(&file, &sections, table, stubs, &targets)?;
+                initializers.clear();
+
+                for &(_, address, size) in &arrays {
+                    for offset in (0..size).step_by(8) {
+                        // SAFETY: initializer section length was checked above.
+                        let function =
+                            unsafe { ((address + offset) as *const usize).read_unaligned() };
+                        if !sections.values().any(|s| {
+                            s.protection & PROT_EXEC != 0
+                                && (s.address..s.address + s.size).contains(&function)
+                        }) {
+                            return Err("invalid ELF initializer".into());
+                        }
+                        initializers.push(function);
+                    }
+                }
+                if !seal {
+                    return Ok(());
+                }
+                for section in sections.values().filter(|section| !section.tls) {
+                    protect(
+                        section.address,
+                        section.size + if section.frame { 4 } else { 0 },
+                        section.protection,
+                    )?;
+                }
+                protect(template.start, template.size, PROT_READ)?;
+                protect(table, stubs - table, PROT_READ)?;
+                protect(stubs, end - stubs, PROT_READ | PROT_EXEC)?;
+                unsafe extern "C" {
+                    fn __register_frame(begin: *const u8);
+                }
+                for frame in sections.values().filter(|s| s.frame && s.size != 0) {
+                    // SAFETY: the relocated frame table has an extra zero terminator and
+                    // remains mapped for the lifetime of the process.
+                    unsafe { __register_frame(frame.address as *const u8) };
+                }
+
+                Ok(())
+            };
+            match (functions, slots) {
+                (_, None) => finish(&[], true),
+                (Some(table), _) => {
+                    table.stage_entries(&entries, |addresses| finish(addresses, true))
+                }
+                (None, Some(h)) => {
+                    // Validate the image before invoking external entry providers.
+                    finish(&[], false)?;
+                    let addresses = entries
+                        .iter()
+                        .map(|&(name, body)| {
+                            if definitions.contains_key(name) {
+                                h.entry(name)
+                            } else {
+                                h.prior_entry(name, body)
+                            }
+                            .ok_or_else(|| format!("cannot allocate JIT entry for `{name}`"))
+                        })
+                        .collect::<Result<Vec<_>, _>>()?;
+                    finish(&addresses, true)
+                }
             }
-        }
-        for section in sections.values() {
-            protect(
-                section.address,
-                section.size + if section.frame { 4 } else { 0 },
-                section.protection,
-            )?;
-        }
-        protect(table, end - table, PROT_READ | PROT_EXEC)?;
-        unsafe extern "C" {
-            fn __register_frame(begin: *const u8);
-        }
-        for frame in sections.values().filter(|s| s.frame && s.size != 0) {
-            // SAFETY: the relocated frame table has an extra zero terminator and
-            // remains mapped for the lifetime of the process.
-            unsafe { __register_frame(frame.address as *const u8) };
-        }
+        })?;
         if let Some(h) = slots {
             for (name, body) in redirected {
                 h.define(name, body);

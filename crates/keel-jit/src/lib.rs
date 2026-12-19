@@ -50,8 +50,8 @@ pub enum Calls {
 #[derive(Clone, Debug)]
 pub struct Options {
     pub calls: Calls,
-    /// Bytes of address space for images and code blocks. At most 4 GiB,
-    /// so that ADRP reaches across the whole arena.
+    /// Bytes of address space for images and code blocks. At most 2 GiB on x86-64
+    /// for RIP-relative addressing and 4 GiB on arm64 for ADRP.
     pub arena_size: usize,
 }
 
@@ -67,6 +67,13 @@ impl Default for Options {
 /// Callbacks for replaceable and lazily compiled functions. Names are
 /// native symbol names, including the C underscore on Mach-O.
 pub trait Hooks: Send + Sync {
+    /// Allow the ELF loader to stage built-in entries under the table lock.
+    #[cfg(target_os = "linux")]
+    #[doc(hidden)]
+    fn functions(&self) -> Option<&lazy::Functions> {
+        None
+    }
+
     /// The address of a name that no image defines, such as a function the
     /// frontend declared but has not compiled. Asked before archives and
     /// system libraries.
@@ -151,7 +158,7 @@ pub struct ImageId(pub usize);
 #[derive(Default)]
 struct State {
     #[cfg(target_os = "linux")]
-    tls: HashMap<String, elf::Tls>,
+    tls: HashMap<String, (elf::Tls, bool)>,
     archives: Vec<(String, Arc<[u8]>)>,
     /// `(base, size)` of each image, by [`ImageId`].
     images: Vec<(usize, usize)>,
@@ -205,6 +212,11 @@ impl Jit {
     /// # Errors
     /// Returns an error if the arena cannot be mapped.
     pub fn new(options: Options) -> Result<Self, String> {
+        #[cfg(target_arch = "x86_64")]
+        if options.arena_size > 2 << 30 {
+            return Err("x86-64 JIT arena must be at most 2 GiB".into());
+        }
+        #[cfg(target_arch = "aarch64")]
         if options.arena_size > 4 << 30 {
             return Err("JIT arena must be at most 4 GiB".into());
         }
