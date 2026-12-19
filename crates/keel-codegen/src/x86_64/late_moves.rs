@@ -250,7 +250,7 @@ pub(super) fn fold_loads(
                 (consumer.opcode, consumer.operands.as_slice()),
                 (Opcode::Cmp, [Operand::Register(_), Operand::Immediate(_)])
             )
-            && flags_may_reach_branch(following)
+            && flags_may_be_read(following, true)
         {
             // A CMP with both a memory operand and an immediate loses
             // compare/branch fusion on Intel and cost more on Zen 5.
@@ -316,7 +316,7 @@ pub(super) fn fold_loads(
     remove_marked(program, removed.into_iter());
 }
 
-fn flags_may_reach_branch(items: &[Item]) -> bool {
+fn flags_may_be_read(items: &[Item], branch_only: bool) -> bool {
     for item in items {
         match item {
             Item::Label(_) | Item::Directive(Directive::Cfi(_)) => continue,
@@ -327,9 +327,8 @@ fn flags_may_reach_branch(items: &[Item]) -> bool {
                 | Opcode::Movsx
                 | Opcode::Movsxd
                 | Opcode::Movzx
-                | Opcode::Lea
-                | Opcode::Setcc(_)
-                | Opcode::Cmovcc(_) => continue,
+                | Opcode::Lea => continue,
+                Opcode::Setcc(_) | Opcode::Cmovcc(_) if branch_only => continue,
                 Opcode::Add
                 | Opcode::Sub
                 | Opcode::And
@@ -545,27 +544,83 @@ fn read_bits(arg: &Operand) -> u64 {
     }
 }
 
+/// Find an exact low-byte or low-word mask whose flags die unused.
+/// Table lookups can shift the other input before masking the index.
+fn low_mask(items: &[Item], dest: Register) -> Option<(usize, u16)> {
+    let mut next = items.iter().enumerate().filter(|(_, item)| !comment(item));
+    let mut candidate = next.next()?;
+    if let Item::X86Instruction(inst) = candidate.1
+        && !inst.lock
+        && matches!(inst.opcode, Opcode::Shr | Opcode::Shl | Opcode::Sar)
+        && let [Operand::Register(r), Operand::Immediate(_)] = inst.operands.as_slice()
+        && register_mask(*r) != register_mask(dest)
+    {
+        candidate = next.next()?;
+    }
+    let (index, Item::X86Instruction(inst)) = candidate else {
+        return None;
+    };
+    let [Operand::Register(r), Operand::Immediate(imm)] = inst.operands.as_slice() else {
+        return None;
+    };
+    if inst.opcode != Opcode::And
+        || inst.lock
+        || *r != dest
+        || imm.modifier != Modifier::None
+        || imm.expression.add.is_some()
+        || imm.expression.subtract.is_some()
+    {
+        return None;
+    }
+    let width = match imm.expression.constant {
+        255 => 8,
+        65535 => 16,
+        _ => return None,
+    };
+    (!flags_may_be_read(&items[index + 1..], false)).then_some((index, width))
+}
+
 /// Shorten copies and zero extensions when the source is already narrow.
 pub(super) fn shorten_zero_extended(program: &mut Program) {
     // Numbers of potentially nonzero low bits. Unknown writes and control
     // flow end the straight-line proof.
     let mut bits = [64; 32];
-    program.items.retain_mut(|item| {
-        if comment(item) {
-            return true;
+    let mut removed = Vec::new();
+    for index in 0..program.items.len() {
+        let (item, following) = program.items[index..].split_first_mut().unwrap();
+        if comment(item) || removed.last() == Some(&index) {
+            continue;
         }
         let Item::X86Instruction(inst) = item else {
             bits.fill(64);
-            return true;
+            continue;
         };
         let Some((dest, _)) = effects(inst).filter(|_| !inst.lock) else {
             bits.fill(64);
-            return true;
+            continue;
         };
         let Some(dest) = dest else {
-            return true;
+            continue;
         };
         let target = register_mask(dest).trailing_zeros() as usize;
+        // A partial write preserves the known zeros above the mask. Keep
+        // full-register zero idioms and never change the width of a load.
+        if matches!(inst.opcode, Opcode::Xor | Opcode::Or)
+            && matches!(dest.width, 32 | 64)
+            && bits[target] <= 16
+            && let [Operand::Register(dst), Operand::Register(src)] = inst.operands.as_mut_slice()
+            && src.class == RegisterClass::Gpr
+            && src.width == dest.width
+            && *src != dest
+            && let Some((offset, width)) = low_mask(following, dest)
+            && bits[target] <= width
+        {
+            dst.width = width;
+            src.width = width;
+            removed.push(index + 1 + offset);
+            bits[target] = width;
+            continue;
+        }
         let source = inst.operands.get(1);
         let width = match (inst.opcode, source) {
             (Opcode::Mov | Opcode::Movabs, Some(Operand::Immediate(addr)))
@@ -590,7 +645,8 @@ pub(super) fn shorten_zero_extended(program: &mut Program) {
                 let available = bits[register_mask(src).trailing_zeros() as usize];
                 if !src.high_byte && available <= src.width && dest.width >= 32 {
                     if dest.number == src.number {
-                        return false;
+                        removed.push(index);
+                        continue;
                     }
                     inst.opcode = Opcode::Mov;
                     inst.operands[0] = Operand::Register(Register { width: 32, ..dest });
@@ -617,8 +673,8 @@ pub(super) fn shorten_zero_extended(program: &mut Program) {
             let written_bits = if dest.high_byte { 16 } else { dest.width };
             written_bits.max(bits[target])
         };
-        true
-    });
+    }
+    remove_marked(program, removed.into_iter());
 }
 
 fn live_after(items: &[Item], return_gprs: u32, call_inputs: &[Option<u64>]) -> Vec<u64> {
@@ -1394,6 +1450,43 @@ mod tests {
                 true,
             );
             assert_eq!(program, initial, "{input}");
+        }
+    }
+
+    #[test]
+    fn low_masks_require_zero_upper_bits_and_dead_flags() {
+        for (input, expected) in [
+            (
+                "movzx r9d, byte ptr [rsi]\nxor r9, rdi\nshr rdi, 8\nand r9, 255\nmov eax, dword ptr [rdx + r9 * 4]\nxor eax, edi",
+                "movzx r9d, byte ptr [rsi]\nxor r9b, dil\nshr rdi, 8\nmov eax, dword ptr [rdx + r9 * 4]\nxor eax, edi",
+            ),
+            (
+                "movzx eax, word ptr [rdi]\nor eax, esi\nand eax, 65535\nret",
+                "movzx eax, word ptr [rdi]\nor ax, si\nret",
+            ),
+        ] {
+            let mut program = parse_program(input).unwrap();
+            shorten_zero_extended(&mut program);
+            assert_eq!(program, parse_program(expected).unwrap());
+        }
+
+        let masked = "movzx eax, byte ptr [rdi]\nxor eax, esi\nand eax, 255\nret";
+        for input in [
+            masked.replace("byte ptr", "word ptr"),
+            masked.replace("xor", "mov ah, 1\nxor"),
+            masked.replace("xor", ".Ljoin:\nxor"),
+            masked.replace("esi", "dword ptr [rsi]"),
+            masked.replace("255", "127"),
+            masked.replace("and", "shr eax, 1\nand"),
+            masked.replace("and", "shr edx, cl\nand"),
+            masked.replace("ret", "sets dl\nret"),
+            masked.replace("ret", "cmovs edx, esi\nret"),
+            masked.replace("ret", "jne .Ldone\n.Ldone:\nret"),
+        ] {
+            let original = parse_program(&input).unwrap();
+            let mut program = original.clone();
+            shorten_zero_extended(&mut program);
+            assert_eq!(program, original, "{input}");
         }
     }
 

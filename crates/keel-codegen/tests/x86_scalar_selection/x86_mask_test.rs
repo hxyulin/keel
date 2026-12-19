@@ -1,4 +1,4 @@
-//! Literal i32 AND/zero tests: register-only, ZF-only, allocation-visible leaves.
+//! Literal masks, zero tests and allocation-visible leaves.
 use crate::codegen::{Case, EMPTY};
 use keel_asm_ir::x86::{CpuLevel, Features, Register};
 use keel_codegen::{
@@ -376,6 +376,56 @@ fn tests(text: &str) -> Vec<&str> {
         })
         .collect()
 }
+#[test]
+fn masked_xor_preserves_zero_extension_across_an_independent_shift() {
+    let source = "func @mix(ptr, i64) -> i64 cc(c) {
+block0(v0: ptr, v1: i64):
+ v2 = load.i8 v0
+ v3 = uext.i64 v2
+ v4 = xor v1, v3
+ v5 = iconst.i64 8
+ v6 = ushr v1, v5
+ v7 = iconst.i64 255
+ v8 = and v4, v7
+ v9 = xor v6, v8
+ return v9
+}";
+    let (text, object) = compile(
+        source,
+        &SelectionTier::Full,
+        AllocationTier::Bounded,
+        &keel_codegen::x86_64::REGISTERS,
+        Features::for_level(CpuLevel::V1),
+    );
+    let xor_width = text.lines().find_map(|line| {
+        let (reg, _) = line.trim_start().strip_prefix("xor")?.split_once(',')?;
+        Some(Register::parse(reg.trim())?.width)
+    });
+    assert_eq!(xor_width, Some(8), "{text}");
+    assert!(!text.contains("\tand\t"), "{text}");
+    keel_test_support::native_program!("masked-xor")
+        .file("mix.o", object)
+        .file(
+            "main.c",
+            r#"
+#include <stdint.h>
+extern uint64_t mix(const uint8_t *, uint64_t);
+int main(void) {
+    const uint64_t inputs[] = {0, 255, 256, UINT64_MAX, UINT64_C(0x8000000000000080)};
+    const uint8_t bytes[] = {0, 1, 127, 128, 255};
+    for (unsigned i = 0; i < sizeof inputs / sizeof *inputs; i++)
+        for (unsigned j = 0; j < sizeof bytes; j++) {
+            uint64_t x = inputs[i];
+            if (mix(&bytes[j], x) != ((x >> 8) ^ (uint8_t)(x ^ bytes[j]))) return 1;
+        }
+    return 0;
+}
+"#,
+        )
+        .link(["main.c", "mix.o"])
+        .check();
+}
+
 #[test]
 fn masks_consumers_live_sources_and_all_pipelines() {
     for mask in MASKS {

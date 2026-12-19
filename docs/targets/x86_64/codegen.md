@@ -683,6 +683,10 @@ addition to the Size IR pipeline:
   convention stay live at return. A register copy can use a 32-bit encoding
   when its upper bits are dead or its source already has zeros there.
   A known zero extension also lets Keel remove a repeated extension.
+  When a register already fits in a byte or word, a register XOR or OR
+  followed by a mask to that width can write just the low byte or word.
+  The upper bits stay zero. The mask's flags must be dead. An intervening
+  immediate shift may update a different register, as in a table lookup.
   The original register can supply reads through a 32-bit copy when they
   use only its low bits, or when an earlier write already cleared its high bits.
   A load into a dead temporary can also supply a nearby instruction's
