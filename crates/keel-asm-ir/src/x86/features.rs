@@ -78,7 +78,7 @@ mod tests {
         );
         assert_eq!(v3.names().count(), 17);
         assert!(v3.validate().is_ok());
-        assert_eq!(Features::all_known().names().count(), 42);
+        assert_eq!(Features::all_known().names().count(), 48);
         assert!(Features::all_known().validate().is_ok());
         for invalid in ["legacy", "v4", "V1", ""] {
             assert!(CpuLevel::parse(invalid).is_err());
@@ -185,9 +185,15 @@ mod tests {
             "avx512dq",
             "avx512bw",
             "avx512cd",
+            "avx_vnni",
+            "avx_vnni_int8",
+            "avx_vnni_int16",
+            "avx512_vnni",
+            "avx512_bf16",
+            "avx512_fp16",
         ];
         let all = Features::all_known();
-        assert_eq!(all.fingerprint(), (1 << 42) - 1);
+        assert_eq!(all.fingerprint(), (1 << 48) - 1);
         for (bit, name) in names.iter().enumerate() {
             let mut missing = all;
             assert!(missing.set_feature(name, false));

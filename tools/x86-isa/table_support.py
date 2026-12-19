@@ -98,7 +98,7 @@ EVEX_TUPLES = {
     'hv': 'Hv',
     'fvm': 'Fvm',
     'hvm': 'Hvm',
-    'qvm': 'Qvm',
+    'quarter': 'Quarter', 'qvm': 'Qvm',
     'ovm': 'Ovm',
     't1s': 'T1s',
     't1f': 'T1f',

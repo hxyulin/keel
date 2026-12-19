@@ -14,10 +14,10 @@ class EvexTests(unittest.TestCase):
         self.rows = evex.load(ROOT)
 
     def test_import_scope_and_smoke_cases(self):
-        self.assertEqual(len(self.rows), 2762)
-        self.assertEqual(sum(r['encoding'] == 'evex' for r in self.rows), 2695)
-        self.assertEqual(len({r['mnemonic'] for r in self.rows}), 539)
-        self.assertEqual(len(assembly_smoke.evex_sources(ROOT).splitlines()) - 1, 3385)
+        self.assertEqual(len(self.rows), 3376)
+        self.assertEqual(sum(r['encoding'] == 'evex' for r in self.rows), 3309)
+        self.assertEqual(len({r['mnemonic'] for r in self.rows}), 652)
+        self.assertEqual(len(assembly_smoke.evex_sources(ROOT).splitlines()) - 1, 4200)
         self.assertEqual(json.loads((ROOT / 'evex-source.json').read_text())['commit'],
                          json.loads((ROOT / 'zydis-source.json').read_text())['commit'])
 

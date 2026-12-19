@@ -246,5 +246,47 @@
       "avx512f"
     ],
     "doc": "AVX-512 conflict detection and vector leading-zero counts; execution requires foundation vector state."
+  },
+  {
+    "field": "avx_vnni",
+    "bit": 42,
+    "requires": [
+      "avx"
+    ]
+  },
+  {
+    "field": "avx_vnni_int8",
+    "bit": 43,
+    "requires": [
+      "avx"
+    ]
+  },
+  {
+    "field": "avx_vnni_int16",
+    "bit": 44,
+    "requires": [
+      "avx"
+    ]
+  },
+  {
+    "field": "avx512_vnni",
+    "bit": 45,
+    "requires": [
+      "avx512f"
+    ]
+  },
+  {
+    "field": "avx512_bf16",
+    "bit": 46,
+    "requires": [
+      "avx512f"
+    ]
+  },
+  {
+    "field": "avx512_fp16",
+    "bit": 47,
+    "requires": [
+      "avx512f"
+    ]
   }
 ]

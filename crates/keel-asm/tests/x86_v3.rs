@@ -234,6 +234,9 @@ fn differential_syntax(cases: Vec<String>, label: &str, att_syntax: bool) {
             );
             let mut oracle = format!("{syntax}\n");
             for s in gnu.lines() {
+                if s.starts_with("vpdp") {
+                    oracle.push_str("{vex} ");
+                }
                 if s.starts_with("vpcmpistriq ")
                     || tool == "clang"
                         && (s.starts_with("vpcmpestriq ") || s.starts_with("vpcmpestrmq "))

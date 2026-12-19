@@ -368,6 +368,23 @@ pub(super) fn validate(
                 return Err(format!("{id} requires CX16"));
             }
         }
+        F::Ml => {
+            let code = id.x86_ml_opcode().unwrap();
+            let info = id.info();
+            if !resolved_args_match(func, args, info.params) {
+                return Err(format!("invalid operands for {id}"));
+            }
+            let mut required = code.required_features();
+            if matches!(code, Opcode::Evex(_)) && info.params[0].bytes() != Some(64) {
+                required.avx512vl = true;
+            }
+            if !f.contains(required) {
+                return Err(format!(
+                    "{id} requires {}",
+                    required.names().collect::<Vec<_>>().join(",")
+                ));
+            }
+        }
         F::F16c => {
             if !(f.avx && f.f16c || f.avx512f && f.avx512vl) {
                 return Err(
@@ -606,6 +623,24 @@ impl FunctionCompiler<'_> {
             F::Crc32 => self.native_crc32(args, result),
             F::Cx16 => self.native_cx16(args, result),
             F::DescriptorQuery => self.native_descriptor_query(id, args, result),
+            F::Ml => {
+                let code = id.x86_ml_opcode().unwrap();
+                let ty = id.info().returns[0];
+                let dst = asm_arg(simd(FS0, ty));
+                if args.len() == 3 {
+                    self.avx512_stage_vector(args[0], FS0);
+                }
+                let sources = &args[args.len().saturating_sub(2)..];
+                self.avx512_stage_vector(sources[0], FS1);
+                let a = asm_arg(simd(FS1, self.ty(sources[0])));
+                if let Some(&arg) = sources.get(1) {
+                    self.avx512_stage_vector(arg, FS2);
+                    self.emit(code, [dst, a, asm_arg(simd(FS2, self.ty(arg)))]);
+                } else {
+                    self.emit(code, [dst, a]);
+                }
+                self.def_vector_from_fs0(result, ty);
+            }
             F::F16c => self.native_f16c(id, args, result),
             F::FlagsState => self.native_flags_state(id, args, result),
             F::FpCompare => self.native_fp_compare(id, args, result),

@@ -179,10 +179,11 @@ fn exposed_forms_match_clang_and_gnu_and_format_roundtrip() {
                     }
                 }
             } else {
-                let widths = if matches!(
-                    name,
-                    "vaesenc" | "vaesenclast" | "vaesdec" | "vaesdeclast" | "vpclmulqdq"
-                ) {
+                let widths = if name.starts_with("vpdp")
+                    || matches!(
+                        name,
+                        "vaesenc" | "vaesenclast" | "vaesdec" | "vaesdeclast" | "vpclmulqdq"
+                    ) {
                     vec!["xmm", "ymm"]
                 } else {
                     vec!["xmm"]
@@ -195,10 +196,15 @@ fn exposed_forms_match_clang_and_gnu_and_format_roundtrip() {
                         format!("{width} ptr [rip+32]"),
                     ];
                     for src in sources {
-                        let middle = if matches!(
-                            name,
-                            "vaesenc" | "vaesenclast" | "vaesdec" | "vaesdeclast" | "vpclmulqdq"
-                        ) {
+                        let middle = if name.starts_with("vpdp")
+                            || matches!(
+                                name,
+                                "vaesenc"
+                                    | "vaesenclast"
+                                    | "vaesdec"
+                                    | "vaesdeclast"
+                                    | "vpclmulqdq"
+                            ) {
                             format!(",{class}8")
                         } else {
                             String::new()
@@ -228,6 +234,8 @@ fn exposed_forms_match_clang_and_gnu_and_format_roundtrip() {
     let dir = std::env::temp_dir().join(format!("keel-extension-oracles-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     let input = dir.join("input.s");
+    // Clang defaults to EVEX for the mnemonics shared with AVX-512 VNNI.
+    let source = source.replace("\nvpdp", "\n{vex} vpdp");
     fs::write(&input, format!(".intel_syntax noprefix\n.text\n{source}\n")).unwrap();
     let mut tools = vec![("clang", {
         let mut c = Command::new("clang");

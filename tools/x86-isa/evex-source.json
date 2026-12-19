@@ -4,6 +4,6 @@
   "path": "datafiles/instructions.json",
   "url": "https://raw.githubusercontent.com/zyantific/zydis-db/eaf92a02dca616b90c12b2ebc338d87ed943c84f/datafiles/instructions.json",
   "upstream_sha256": "43a234ab7e3559b992c0ebad606279b750f2eb7c322c15e96bdfb6c3fd3f73c6",
-  "subset_sha256": "83468c94246a1f6f8da1952d8e2fe5a54fd1be6ebf39d695fb9750f6bf161c03",
-  "selection": "EVEX AVX512F_*, AVX512DQ_*, AVX512BW_*, AVX512CD_* and AVX512_VPCLMULQDQ_512; VEX mask-register *_KOP forms of those four families; explicit !64 mode excluded; upstream comment removed; all other keys preserved"
+  "subset_sha256": "db4f84d73cf41b639051364f05f67db147a154fe5828ae3b8e9ddee1da6e8b3b",
+  "selection": "EVEX AVX512F_*, AVX512DQ_*, AVX512BW_*, AVX512CD_*, AVX512_VNNI_*, AVX512_BF16_*, AVX512_FP16_* and AVX512_VPCLMULQDQ_512; VEX mask-register *_KOP forms of those four families; explicit !64 mode excluded; upstream comment removed; all other keys preserved"
 }

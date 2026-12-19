@@ -3802,10 +3802,78 @@ pub enum Intrinsic {
     Aarch64Sha256su0 = 2237,
     #[doc = "AArch64 SHA256SU1: second SHA-256 message schedule update."]
     Aarch64Sha256su1 = 2238,
+    X86AvxVpdpbssd128 = 2239,
+    X86AvxVpdpbssd256 = 2240,
+    X86AvxVpdpbssds128 = 2241,
+    X86AvxVpdpbssds256 = 2242,
+    X86AvxVpdpbsud128 = 2243,
+    X86AvxVpdpbsud256 = 2244,
+    X86AvxVpdpbsuds128 = 2245,
+    X86AvxVpdpbsuds256 = 2246,
+    X86AvxVpdpbusd128 = 2247,
+    X86Avx512Vpdpbusd128 = 2248,
+    X86AvxVpdpbusd256 = 2249,
+    X86Avx512Vpdpbusd256 = 2250,
+    X86Avx512Vpdpbusd512 = 2251,
+    X86AvxVpdpbusds128 = 2252,
+    X86Avx512Vpdpbusds128 = 2253,
+    X86AvxVpdpbusds256 = 2254,
+    X86Avx512Vpdpbusds256 = 2255,
+    X86Avx512Vpdpbusds512 = 2256,
+    X86AvxVpdpbuud128 = 2257,
+    X86AvxVpdpbuud256 = 2258,
+    X86AvxVpdpbuuds128 = 2259,
+    X86AvxVpdpbuuds256 = 2260,
+    X86AvxVpdpwssd128 = 2261,
+    X86Avx512Vpdpwssd128 = 2262,
+    X86AvxVpdpwssd256 = 2263,
+    X86Avx512Vpdpwssd256 = 2264,
+    X86Avx512Vpdpwssd512 = 2265,
+    X86AvxVpdpwssds128 = 2266,
+    X86Avx512Vpdpwssds128 = 2267,
+    X86AvxVpdpwssds256 = 2268,
+    X86Avx512Vpdpwssds256 = 2269,
+    X86Avx512Vpdpwssds512 = 2270,
+    X86AvxVpdpwsud128 = 2271,
+    X86AvxVpdpwsud256 = 2272,
+    X86AvxVpdpwsuds128 = 2273,
+    X86AvxVpdpwsuds256 = 2274,
+    X86AvxVpdpwusd128 = 2275,
+    X86AvxVpdpwusd256 = 2276,
+    X86AvxVpdpwusds128 = 2277,
+    X86AvxVpdpwusds256 = 2278,
+    X86AvxVpdpwuud128 = 2279,
+    X86AvxVpdpwuud256 = 2280,
+    X86AvxVpdpwuuds128 = 2281,
+    X86AvxVpdpwuuds256 = 2282,
+    X86Avx512Vdpbf16ps128 = 2283,
+    X86Avx512Vcvtneps2bf16128 = 2284,
+    X86Avx512Vaddph128 = 2285,
+    X86Avx512Vsubph128 = 2286,
+    X86Avx512Vmulph128 = 2287,
+    X86Avx512Vdivph128 = 2288,
+    X86Avx512Vminph128 = 2289,
+    X86Avx512Vmaxph128 = 2290,
+    X86Avx512Vdpbf16ps256 = 2291,
+    X86Avx512Vcvtneps2bf16256 = 2292,
+    X86Avx512Vaddph256 = 2293,
+    X86Avx512Vsubph256 = 2294,
+    X86Avx512Vmulph256 = 2295,
+    X86Avx512Vdivph256 = 2296,
+    X86Avx512Vminph256 = 2297,
+    X86Avx512Vmaxph256 = 2298,
+    X86Avx512Vdpbf16ps512 = 2299,
+    X86Avx512Vcvtneps2bf16512 = 2300,
+    X86Avx512Vaddph512 = 2301,
+    X86Avx512Vsubph512 = 2302,
+    X86Avx512Vmulph512 = 2303,
+    X86Avx512Vdivph512 = 2304,
+    X86Avx512Vminph512 = 2305,
+    X86Avx512Vmaxph512 = 2306,
 }
 
 impl Intrinsic {
-    pub const ALL: [Intrinsic; 2239] = [
+    pub const ALL: [Intrinsic; 2307] = [
         Intrinsic::X86Sse41Blendvps128,
         Intrinsic::X86Sse41Blendvpd128,
         Intrinsic::X86Sse41Pblendvb128,
@@ -6045,6 +6113,74 @@ impl Intrinsic {
         Intrinsic::Aarch64Sha256h2,
         Intrinsic::Aarch64Sha256su0,
         Intrinsic::Aarch64Sha256su1,
+        Intrinsic::X86AvxVpdpbssd128,
+        Intrinsic::X86AvxVpdpbssd256,
+        Intrinsic::X86AvxVpdpbssds128,
+        Intrinsic::X86AvxVpdpbssds256,
+        Intrinsic::X86AvxVpdpbsud128,
+        Intrinsic::X86AvxVpdpbsud256,
+        Intrinsic::X86AvxVpdpbsuds128,
+        Intrinsic::X86AvxVpdpbsuds256,
+        Intrinsic::X86AvxVpdpbusd128,
+        Intrinsic::X86Avx512Vpdpbusd128,
+        Intrinsic::X86AvxVpdpbusd256,
+        Intrinsic::X86Avx512Vpdpbusd256,
+        Intrinsic::X86Avx512Vpdpbusd512,
+        Intrinsic::X86AvxVpdpbusds128,
+        Intrinsic::X86Avx512Vpdpbusds128,
+        Intrinsic::X86AvxVpdpbusds256,
+        Intrinsic::X86Avx512Vpdpbusds256,
+        Intrinsic::X86Avx512Vpdpbusds512,
+        Intrinsic::X86AvxVpdpbuud128,
+        Intrinsic::X86AvxVpdpbuud256,
+        Intrinsic::X86AvxVpdpbuuds128,
+        Intrinsic::X86AvxVpdpbuuds256,
+        Intrinsic::X86AvxVpdpwssd128,
+        Intrinsic::X86Avx512Vpdpwssd128,
+        Intrinsic::X86AvxVpdpwssd256,
+        Intrinsic::X86Avx512Vpdpwssd256,
+        Intrinsic::X86Avx512Vpdpwssd512,
+        Intrinsic::X86AvxVpdpwssds128,
+        Intrinsic::X86Avx512Vpdpwssds128,
+        Intrinsic::X86AvxVpdpwssds256,
+        Intrinsic::X86Avx512Vpdpwssds256,
+        Intrinsic::X86Avx512Vpdpwssds512,
+        Intrinsic::X86AvxVpdpwsud128,
+        Intrinsic::X86AvxVpdpwsud256,
+        Intrinsic::X86AvxVpdpwsuds128,
+        Intrinsic::X86AvxVpdpwsuds256,
+        Intrinsic::X86AvxVpdpwusd128,
+        Intrinsic::X86AvxVpdpwusd256,
+        Intrinsic::X86AvxVpdpwusds128,
+        Intrinsic::X86AvxVpdpwusds256,
+        Intrinsic::X86AvxVpdpwuud128,
+        Intrinsic::X86AvxVpdpwuud256,
+        Intrinsic::X86AvxVpdpwuuds128,
+        Intrinsic::X86AvxVpdpwuuds256,
+        Intrinsic::X86Avx512Vdpbf16ps128,
+        Intrinsic::X86Avx512Vcvtneps2bf16128,
+        Intrinsic::X86Avx512Vaddph128,
+        Intrinsic::X86Avx512Vsubph128,
+        Intrinsic::X86Avx512Vmulph128,
+        Intrinsic::X86Avx512Vdivph128,
+        Intrinsic::X86Avx512Vminph128,
+        Intrinsic::X86Avx512Vmaxph128,
+        Intrinsic::X86Avx512Vdpbf16ps256,
+        Intrinsic::X86Avx512Vcvtneps2bf16256,
+        Intrinsic::X86Avx512Vaddph256,
+        Intrinsic::X86Avx512Vsubph256,
+        Intrinsic::X86Avx512Vmulph256,
+        Intrinsic::X86Avx512Vdivph256,
+        Intrinsic::X86Avx512Vminph256,
+        Intrinsic::X86Avx512Vmaxph256,
+        Intrinsic::X86Avx512Vdpbf16ps512,
+        Intrinsic::X86Avx512Vcvtneps2bf16512,
+        Intrinsic::X86Avx512Vaddph512,
+        Intrinsic::X86Avx512Vsubph512,
+        Intrinsic::X86Avx512Vmulph512,
+        Intrinsic::X86Avx512Vdivph512,
+        Intrinsic::X86Avx512Vminph512,
+        Intrinsic::X86Avx512Vmaxph512,
     ];
 }
 
@@ -6133,6 +6269,7 @@ macro_rules! x86_intrinsics {
             | $crate::x86_intrinsics!(avx512_vl_narrow)
             | $crate::x86_intrinsics!(avx512_vl_widen)
             | $crate::x86_intrinsics!(avx512_vl_lane)
+            | $crate::x86_intrinsics!(ml)
     };
     (sign_blend) => {
         $crate::Intrinsic::X86Sse41Blendvps128
@@ -8512,6 +8649,76 @@ macro_rules! x86_intrinsics {
             | $crate::Intrinsic::X86Avx512VlExtractf32x4256
             | $crate::Intrinsic::X86Avx512VlInsertf32x4256
     };
+    (ml) => {
+        $crate::Intrinsic::X86AvxVpdpbssd128
+            | $crate::Intrinsic::X86AvxVpdpbssd256
+            | $crate::Intrinsic::X86AvxVpdpbssds128
+            | $crate::Intrinsic::X86AvxVpdpbssds256
+            | $crate::Intrinsic::X86AvxVpdpbsud128
+            | $crate::Intrinsic::X86AvxVpdpbsud256
+            | $crate::Intrinsic::X86AvxVpdpbsuds128
+            | $crate::Intrinsic::X86AvxVpdpbsuds256
+            | $crate::Intrinsic::X86AvxVpdpbusd128
+            | $crate::Intrinsic::X86Avx512Vpdpbusd128
+            | $crate::Intrinsic::X86AvxVpdpbusd256
+            | $crate::Intrinsic::X86Avx512Vpdpbusd256
+            | $crate::Intrinsic::X86Avx512Vpdpbusd512
+            | $crate::Intrinsic::X86AvxVpdpbusds128
+            | $crate::Intrinsic::X86Avx512Vpdpbusds128
+            | $crate::Intrinsic::X86AvxVpdpbusds256
+            | $crate::Intrinsic::X86Avx512Vpdpbusds256
+            | $crate::Intrinsic::X86Avx512Vpdpbusds512
+            | $crate::Intrinsic::X86AvxVpdpbuud128
+            | $crate::Intrinsic::X86AvxVpdpbuud256
+            | $crate::Intrinsic::X86AvxVpdpbuuds128
+            | $crate::Intrinsic::X86AvxVpdpbuuds256
+            | $crate::Intrinsic::X86AvxVpdpwssd128
+            | $crate::Intrinsic::X86Avx512Vpdpwssd128
+            | $crate::Intrinsic::X86AvxVpdpwssd256
+            | $crate::Intrinsic::X86Avx512Vpdpwssd256
+            | $crate::Intrinsic::X86Avx512Vpdpwssd512
+            | $crate::Intrinsic::X86AvxVpdpwssds128
+            | $crate::Intrinsic::X86Avx512Vpdpwssds128
+            | $crate::Intrinsic::X86AvxVpdpwssds256
+            | $crate::Intrinsic::X86Avx512Vpdpwssds256
+            | $crate::Intrinsic::X86Avx512Vpdpwssds512
+            | $crate::Intrinsic::X86AvxVpdpwsud128
+            | $crate::Intrinsic::X86AvxVpdpwsud256
+            | $crate::Intrinsic::X86AvxVpdpwsuds128
+            | $crate::Intrinsic::X86AvxVpdpwsuds256
+            | $crate::Intrinsic::X86AvxVpdpwusd128
+            | $crate::Intrinsic::X86AvxVpdpwusd256
+            | $crate::Intrinsic::X86AvxVpdpwusds128
+            | $crate::Intrinsic::X86AvxVpdpwusds256
+            | $crate::Intrinsic::X86AvxVpdpwuud128
+            | $crate::Intrinsic::X86AvxVpdpwuud256
+            | $crate::Intrinsic::X86AvxVpdpwuuds128
+            | $crate::Intrinsic::X86AvxVpdpwuuds256
+            | $crate::Intrinsic::X86Avx512Vdpbf16ps128
+            | $crate::Intrinsic::X86Avx512Vcvtneps2bf16128
+            | $crate::Intrinsic::X86Avx512Vaddph128
+            | $crate::Intrinsic::X86Avx512Vsubph128
+            | $crate::Intrinsic::X86Avx512Vmulph128
+            | $crate::Intrinsic::X86Avx512Vdivph128
+            | $crate::Intrinsic::X86Avx512Vminph128
+            | $crate::Intrinsic::X86Avx512Vmaxph128
+            | $crate::Intrinsic::X86Avx512Vdpbf16ps256
+            | $crate::Intrinsic::X86Avx512Vcvtneps2bf16256
+            | $crate::Intrinsic::X86Avx512Vaddph256
+            | $crate::Intrinsic::X86Avx512Vsubph256
+            | $crate::Intrinsic::X86Avx512Vmulph256
+            | $crate::Intrinsic::X86Avx512Vdivph256
+            | $crate::Intrinsic::X86Avx512Vminph256
+            | $crate::Intrinsic::X86Avx512Vmaxph256
+            | $crate::Intrinsic::X86Avx512Vdpbf16ps512
+            | $crate::Intrinsic::X86Avx512Vcvtneps2bf16512
+            | $crate::Intrinsic::X86Avx512Vaddph512
+            | $crate::Intrinsic::X86Avx512Vsubph512
+            | $crate::Intrinsic::X86Avx512Vmulph512
+            | $crate::Intrinsic::X86Avx512Vdivph512
+            | $crate::Intrinsic::X86Avx512Vminph512
+            | $crate::Intrinsic::X86Avx512Vmaxph512
+    };
 }
 
 /// The backend module group that validates and lowers an x86 intrinsic.
@@ -8572,6 +8779,7 @@ pub enum X86Family {
     LegacyRawFpConvert,
     LegacyX87Image,
     MaskedMem,
+    Ml,
     MmxValueConvert,
     MxcsrAccess,
     OwnedX87Stack,
@@ -8625,7 +8833,7 @@ use X86Family as F;
 
 /// Indexed by intrinsic ID.
 #[rustfmt::skip]
-static FACTS: [Facts; 2239] = [
+static FACTS: [Facts; 2307] = [
     f(M::None, false, true, Some(F::SignBlend)), // X86Sse41Blendvps128
     f(M::None, false, true, Some(F::SignBlend)), // X86Sse41Blendvpd128
     f(M::None, false, true, Some(F::SignBlend)), // X86Sse41Pblendvb128
@@ -10865,6 +11073,74 @@ static FACTS: [Facts; 2239] = [
     f(M::None, false, true, None), // Aarch64Sha256h2
     f(M::None, false, true, None), // Aarch64Sha256su0
     f(M::None, false, true, None), // Aarch64Sha256su1
+    f(M::None, false, true, Some(F::Ml)), // X86AvxVpdpbssd128
+    f(M::None, false, true, Some(F::Ml)), // X86AvxVpdpbssd256
+    f(M::None, false, true, Some(F::Ml)), // X86AvxVpdpbssds128
+    f(M::None, false, true, Some(F::Ml)), // X86AvxVpdpbssds256
+    f(M::None, false, true, Some(F::Ml)), // X86AvxVpdpbsud128
+    f(M::None, false, true, Some(F::Ml)), // X86AvxVpdpbsud256
+    f(M::None, false, true, Some(F::Ml)), // X86AvxVpdpbsuds128
+    f(M::None, false, true, Some(F::Ml)), // X86AvxVpdpbsuds256
+    f(M::None, false, true, Some(F::Ml)), // X86AvxVpdpbusd128
+    f(M::None, false, true, Some(F::Ml)), // X86Avx512Vpdpbusd128
+    f(M::None, false, true, Some(F::Ml)), // X86AvxVpdpbusd256
+    f(M::None, false, true, Some(F::Ml)), // X86Avx512Vpdpbusd256
+    f(M::None, false, true, Some(F::Ml)), // X86Avx512Vpdpbusd512
+    f(M::None, false, true, Some(F::Ml)), // X86AvxVpdpbusds128
+    f(M::None, false, true, Some(F::Ml)), // X86Avx512Vpdpbusds128
+    f(M::None, false, true, Some(F::Ml)), // X86AvxVpdpbusds256
+    f(M::None, false, true, Some(F::Ml)), // X86Avx512Vpdpbusds256
+    f(M::None, false, true, Some(F::Ml)), // X86Avx512Vpdpbusds512
+    f(M::None, false, true, Some(F::Ml)), // X86AvxVpdpbuud128
+    f(M::None, false, true, Some(F::Ml)), // X86AvxVpdpbuud256
+    f(M::None, false, true, Some(F::Ml)), // X86AvxVpdpbuuds128
+    f(M::None, false, true, Some(F::Ml)), // X86AvxVpdpbuuds256
+    f(M::None, false, true, Some(F::Ml)), // X86AvxVpdpwssd128
+    f(M::None, false, true, Some(F::Ml)), // X86Avx512Vpdpwssd128
+    f(M::None, false, true, Some(F::Ml)), // X86AvxVpdpwssd256
+    f(M::None, false, true, Some(F::Ml)), // X86Avx512Vpdpwssd256
+    f(M::None, false, true, Some(F::Ml)), // X86Avx512Vpdpwssd512
+    f(M::None, false, true, Some(F::Ml)), // X86AvxVpdpwssds128
+    f(M::None, false, true, Some(F::Ml)), // X86Avx512Vpdpwssds128
+    f(M::None, false, true, Some(F::Ml)), // X86AvxVpdpwssds256
+    f(M::None, false, true, Some(F::Ml)), // X86Avx512Vpdpwssds256
+    f(M::None, false, true, Some(F::Ml)), // X86Avx512Vpdpwssds512
+    f(M::None, false, true, Some(F::Ml)), // X86AvxVpdpwsud128
+    f(M::None, false, true, Some(F::Ml)), // X86AvxVpdpwsud256
+    f(M::None, false, true, Some(F::Ml)), // X86AvxVpdpwsuds128
+    f(M::None, false, true, Some(F::Ml)), // X86AvxVpdpwsuds256
+    f(M::None, false, true, Some(F::Ml)), // X86AvxVpdpwusd128
+    f(M::None, false, true, Some(F::Ml)), // X86AvxVpdpwusd256
+    f(M::None, false, true, Some(F::Ml)), // X86AvxVpdpwusds128
+    f(M::None, false, true, Some(F::Ml)), // X86AvxVpdpwusds256
+    f(M::None, false, true, Some(F::Ml)), // X86AvxVpdpwuud128
+    f(M::None, false, true, Some(F::Ml)), // X86AvxVpdpwuud256
+    f(M::None, false, true, Some(F::Ml)), // X86AvxVpdpwuuds128
+    f(M::None, false, true, Some(F::Ml)), // X86AvxVpdpwuuds256
+    f(M::Barrier, true, true, Some(F::Ml)), // X86Avx512Vdpbf16ps128
+    f(M::Barrier, true, true, Some(F::Ml)), // X86Avx512Vcvtneps2bf16128
+    f(M::Barrier, true, true, Some(F::Ml)), // X86Avx512Vaddph128
+    f(M::Barrier, true, true, Some(F::Ml)), // X86Avx512Vsubph128
+    f(M::Barrier, true, true, Some(F::Ml)), // X86Avx512Vmulph128
+    f(M::Barrier, true, true, Some(F::Ml)), // X86Avx512Vdivph128
+    f(M::Barrier, true, true, Some(F::Ml)), // X86Avx512Vminph128
+    f(M::Barrier, true, true, Some(F::Ml)), // X86Avx512Vmaxph128
+    f(M::Barrier, true, true, Some(F::Ml)), // X86Avx512Vdpbf16ps256
+    f(M::Barrier, true, true, Some(F::Ml)), // X86Avx512Vcvtneps2bf16256
+    f(M::Barrier, true, true, Some(F::Ml)), // X86Avx512Vaddph256
+    f(M::Barrier, true, true, Some(F::Ml)), // X86Avx512Vsubph256
+    f(M::Barrier, true, true, Some(F::Ml)), // X86Avx512Vmulph256
+    f(M::Barrier, true, true, Some(F::Ml)), // X86Avx512Vdivph256
+    f(M::Barrier, true, true, Some(F::Ml)), // X86Avx512Vminph256
+    f(M::Barrier, true, true, Some(F::Ml)), // X86Avx512Vmaxph256
+    f(M::Barrier, true, true, Some(F::Ml)), // X86Avx512Vdpbf16ps512
+    f(M::Barrier, true, true, Some(F::Ml)), // X86Avx512Vcvtneps2bf16512
+    f(M::Barrier, true, true, Some(F::Ml)), // X86Avx512Vaddph512
+    f(M::Barrier, true, true, Some(F::Ml)), // X86Avx512Vsubph512
+    f(M::Barrier, true, true, Some(F::Ml)), // X86Avx512Vmulph512
+    f(M::Barrier, true, true, Some(F::Ml)), // X86Avx512Vdivph512
+    f(M::Barrier, true, true, Some(F::Ml)), // X86Avx512Vminph512
+    f(M::Barrier, true, true, Some(F::Ml)), // X86Avx512Vmaxph512
 ];
 
 impl Intrinsic {

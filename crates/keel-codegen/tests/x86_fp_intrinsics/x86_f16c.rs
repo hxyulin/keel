@@ -257,12 +257,25 @@ fn typed_reduced_conversions() {
         ("bf16x4", "f32x4"),
         ("f16x8", "f32x8"),
         ("f16x16", "f32x16"),
+        ("bf16x8", "f32x8"),
+        ("bf16x16", "f32x16"),
     ] {
         let src = format!(
             "func @convert(ptr,ptr,ptr) {{\nblock0(v0:ptr,v1:ptr,v2:ptr):\n v3 = load.{large} align 1 v0\n v4 = fptrunc.{small} v3\n store align 1 v4,v1\n v5 = fpext.{large} v4\n store align 1 v5,v2\n return\n}}\n"
         );
-        for names in ["avx,f16c", "avx512f,avx512vl"] {
-            if large == "f32x16" && names == "avx,f16c" {
+        for names in [
+            "avx,f16c",
+            "avx2,f16c",
+            "avx512f,avx512vl",
+            "avx512_bf16,avx512vl",
+        ] {
+            if matches!(small, "bf16x8" | "bf16x16")
+                && !names.contains("bf16")
+                && !names.contains("avx2")
+            {
+                continue;
+            }
+            if large == "f32x16" && !names.contains("512") {
                 continue;
             }
             let (_, text) = object(
@@ -274,7 +287,9 @@ fn typed_reduced_conversions() {
             )
             .unwrap();
             assert!(
-                text.contains(if small.starts_with('b') {
+                text.contains(if small.starts_with('b') && names.contains("bf16") {
+                    "vcvtneps2bf16"
+                } else if small.starts_with('b') {
                     "packssdw"
                 } else {
                     "vcvtps2ph"
@@ -283,4 +298,125 @@ fn typed_reduced_conversions() {
             );
         }
     }
+}
+
+#[test]
+fn ml_intrinsics_lower_and_interpret() {
+    use keel_ir::{Intrinsic, Type, X86Family};
+    use keel_ir_interp::{Interpreter, Outcome, Val};
+    let features = Features::parse(
+        "avx_vnni,avx_vnni_int8,avx_vnni_int16,avx512vl,avx512_vnni,avx512_fp16,avx512_bf16",
+    )
+    .unwrap();
+    let mut count = 0;
+    for id in Intrinsic::ALL
+        .into_iter()
+        .filter(|id| id.x86_family() == Some(X86Family::Ml))
+    {
+        let info = id.info();
+        let mut src =
+            String::from("func @ml(ptr,ptr,ptr,ptr) {\nblock0(v0:ptr,v1:ptr,v2:ptr,v3:ptr):\n");
+        let mut args = Vec::new();
+        for (i, t) in info.params.iter().enumerate() {
+            src += &format!(" v{} = load.{t} align 1 v{i}\n", 4 + i);
+            args.push(format!("v{}", 4 + i));
+        }
+        src += &format!(
+            " v7 = intrinsic {id}({})\n store align 1 v7,v3\n return\n}}\n",
+            args.join(",")
+        );
+        let (_, asm) = object(
+            &src,
+            SelectionTier::Full,
+            AllocationTier::Full,
+            false,
+            features,
+        )
+        .unwrap_or_else(|e| panic!("{id}: {e}"));
+        let mnemonic = id.x86_ml_opcode().unwrap().to_string();
+        assert!(asm.contains(&mnemonic), "{asm}");
+        assert!(
+            object(
+                &src,
+                SelectionTier::Baseline,
+                AllocationTier::Fast,
+                false,
+                Features::NONE
+            )
+            .is_err()
+        );
+        let module = keel_ir::parse(&src).unwrap();
+        let mut interp = Interpreter::new(&module);
+        let params = [0, 1, 2, 3].map(|i| {
+            let bits: u64 = match info
+                .params
+                .get(i)
+                .and_then(|t| t.vector())
+                .map(|s| s.lane_type())
+            {
+                Some(Type::F32) => 0x3f8000003f800000,
+                Some(Type::BF16) => 0x4000400040004000,
+                Some(Type::F16) => {
+                    if i == 0 {
+                        0x4400440044004400
+                    } else {
+                        0x4000400040004000
+                    }
+                }
+                Some(Type::I8) => {
+                    if i == 1 {
+                        u64::MAX
+                    } else {
+                        0xfefefefefefefefe
+                    }
+                }
+                Some(Type::I16) => {
+                    if i == 1 {
+                        u64::MAX
+                    } else {
+                        0xfffefffefffefffe
+                    }
+                }
+                _ => 0,
+            };
+            Val::Ptr(
+                interp
+                    .memory_mut()
+                    .alloc_bytes(&bits.to_le_bytes().repeat(8), 64),
+            )
+        });
+        assert_eq!(interp.call("ml", &params), Outcome::Return(vec![]), "{id}");
+        let Val::Ptr(out) = params[3] else {
+            unreachable!()
+        };
+        let ty = info.returns[0];
+        let bits: u64 = match mnemonic.as_str() {
+            "vdpbf16ps" => 9f32.to_bits().into(),
+            "vcvtneps2bf16" => 0x3f80,
+            "vaddph" => 0x4600,
+            "vmulph" => 0x4800,
+            "vmaxph" => 0x4400,
+            "vsubph" | "vminph" | "vdivph" => 0x4000,
+            // All ones times all ones minus one. Mixed signedness distinguishes operand order.
+            "vpdpbssd" | "vpdpbssds" => 8,
+            "vpdpbsud" | "vpdpbsuds" => u64::from((-1016i32) as u32),
+            "vpdpbusd" | "vpdpbusds" => u64::from((-2040i32) as u32),
+            "vpdpbuud" | "vpdpbuuds" => 259080,
+            "vpdpwssd" | "vpdpwssds" => 4,
+            "vpdpwsud" | "vpdpwsuds" => u64::from((-131068i32) as u32),
+            "vpdpwusd" | "vpdpwusds" => u64::from((-262140i32) as u32),
+            "vpdpwuud" => 4_294_574_084,
+            "vpdpwuuds" => i32::MAX as u64,
+            _ => panic!("{id}"),
+        };
+        let width = ty.vector().unwrap().lane_type().bytes().unwrap() as usize;
+        let expected = bits.to_le_bytes()[..width].repeat(ty.vector().unwrap().lanes().into());
+        assert_eq!(
+            interp.memory().read(out, expected.len() as u64).unwrap(),
+            expected,
+            "{id}"
+        );
+        count += 1;
+    }
+    assert_eq!(count, 68);
 }

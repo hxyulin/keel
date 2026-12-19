@@ -493,8 +493,16 @@ pub(crate) fn compile_output<'module>(
                             "f16 conversion requires AVX and F16C or AVX512F with VL for narrow forms",
                         )
                     }
-                    Type::BF16 if wide > Some(16) => {
-                        Some("BF16 conversion supports at most four lanes")
+                    Type::BF16
+                        if wide > Some(16)
+                            && !(features.avx512f
+                                && (wide == Some(64) || features.avx512vl)
+                                && (*ty != narrow || features.avx512_bf16)
+                                || wide == Some(32) && features.avx2) =>
+                    {
+                        Some(
+                            "BF16 conversion requires AVX2 for eight lanes or AVX512F with BF16 for narrowing and VL for eight lanes",
+                        )
                     }
                     _ => None,
                 };
@@ -4831,7 +4839,33 @@ impl<'a> FunctionCompiler<'a> {
                     return;
                 }
                 if lane == Type::BF16 {
-                    self.bfloat_convert(a, d, op == ConvertOp::Fpext);
+                    if op == ConvertOp::Fptrunc
+                        && self.features.avx512_bf16
+                        && (from.bytes() == Some(64) || self.features.avx512vl)
+                    {
+                        self.emit(
+                            op::VCVTNEPS2BF16,
+                            [asm_arg(simd(d, to)), asm_arg(simd(a, from))],
+                        );
+                    } else if op == ConvertOp::Fptrunc && from.bytes() == Some(32) {
+                        self.bfloat_narrow_avx2(a, d);
+                    } else if op == ConvertOp::Fpext && to.bytes() > Some(16) {
+                        let (expand, shift) = if to.bytes() == Some(32) && self.features.avx2 {
+                            (op::VPMOVZXWD, op::VPSLLD)
+                        } else {
+                            (
+                                Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vpmovzxwd)),
+                                Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vpslld)),
+                            )
+                        };
+                        self.emit(expand, [asm_arg(simd(d, to)), asm_arg(simd(a, from))]);
+                        self.emit(
+                            shift,
+                            [asm_arg(simd(d, to)), asm_arg(simd(d, to)), asm_arg(16i64)],
+                        );
+                    } else {
+                        self.bfloat_convert(a, d, op == ConvertOp::Fpext);
+                    }
                     self.def_done(result, d);
                     return;
                 }

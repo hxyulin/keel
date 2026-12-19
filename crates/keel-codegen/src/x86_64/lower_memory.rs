@@ -28,6 +28,7 @@ impl FunctionCompiler<'_> {
                 let d = self.def_freg(result);
                 let a = self.load_memory(inst, addr, ty);
                 if matches!(ty, Type::F16 | Type::BF16) {
+                    self.emit(Opcode::Xorps, [asm_arg(xmm(d)), asm_arg(xmm(d))]);
                     self.emit(Opcode::Pinsrw, [asm_arg(xmm(d)), asm_arg(a), asm_arg(0i64)]);
                 } else {
                     self.emit(movs(ty), [asm_arg(simd(d, ty)), asm_arg(a)]);

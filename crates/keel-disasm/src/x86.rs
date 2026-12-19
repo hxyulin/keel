@@ -282,10 +282,10 @@ fn prefixes(r: &mut Reader<'_>) -> Option<Prefix> {
         let a = r.byte()?;
         let b = r.byte()?;
         let c = r.byte()?;
-        if a & 0x0c != 0 || a & 3 == 0 || b & 4 == 0 {
+        if !matches!(a & 15, 1..=3 | 5 | 6) || b & 4 == 0 {
             return None;
         }
-        p.map = a & 3;
+        p.map = a & 7;
         p.rex = ((!a >> 5) & 7) | ((b >> 4) & 8);
         p.source = ((!b >> 3) & 15) | ((!c & 8) << 1);
         p.evex = Some(EvexPrefix {

@@ -17,7 +17,7 @@ fn own(source: &str, syntax: Syntax) -> Vec<u8> {
         &keel_asm::x86::assemble_object_with_syntax_and_features(
             source,
             syntax,
-            Features::parse("avx512vl,avx512dq,avx512bw,avx512cd,vpclmulqdq").unwrap(),
+            Features::parse("avx512vl,avx512dq,avx512bw,avx512cd,vpclmulqdq,avx512_fp16,avx512_vnni,avx512_bf16").unwrap(),
         )
         .unwrap_or_else(|e| panic!("{source}: {e}")),
     )
@@ -117,7 +117,7 @@ fn generated_binding_smoke_assembles_and_roundtrips() {
         let source = fields[2];
         let object = match keel_asm::x86::assemble_object_with_features(
             source,
-            Features::parse("avx512vl,avx512dq,avx512bw,avx512cd,vpclmulqdq").unwrap(),
+            Features::parse("avx512vl,avx512dq,avx512bw,avx512cd,vpclmulqdq,avx512_fp16,avx512_vnni,avx512_bf16").unwrap(),
         ) {
             Ok(o) => o,
             Err(e) => {
@@ -136,7 +136,7 @@ fn generated_binding_smoke_assembles_and_roundtrips() {
         }
         let encoded = keel_asm::x86::assemble_object_with_features(
             &i.assembly(),
-            Features::parse("avx512vl,avx512dq,avx512bw,avx512cd,vpclmulqdq").unwrap(),
+            Features::parse("avx512vl,avx512dq,avx512bw,avx512cd,vpclmulqdq,avx512_fp16,avx512_vnni,avx512_bf16").unwrap(),
         );
         match encoded {
             Ok(o) if text(&o) == bytes => {}
@@ -154,7 +154,7 @@ fn generated_binding_smoke_assembles_and_roundtrips() {
             .collect::<Vec<_>>()
             .join("\n")
     );
-    assert_eq!(count, 3385);
+    assert_eq!(count, 4200);
 }
 
 fn oracle(source: &str, tag: &str, gnu: bool) -> Vec<u8> {
@@ -348,7 +348,7 @@ fn features_invalid_decorators_and_reserved_prefixes() {
         assert!(decode(&good[..n], 0).is_none());
     }
     let mut bad = good.clone();
-    bad[1] |= 4;
+    bad[1] |= 8;
     assert!(decode(&bad, 0).is_none());
     let mut bad = good.clone();
     bad[2] &= !4;
@@ -694,4 +694,52 @@ fn evex_dq_bw_cd_feature_permissions_and_invalid_forms() {
     ] {
         assert!(assemble(source, all).is_err(), "{source}");
     }
+}
+
+#[test]
+fn vex_vnni_all_operand_forms_match_clang() {
+    let features = Features::parse("avx_vnni,avx_vnni_int8,avx_vnni_int16").unwrap();
+    let mut source = String::from(".intel_syntax noprefix\n.text\n");
+    let mut bytes = Vec::new();
+    for mnemonic in [
+        "vpdpbssd",
+        "vpdpbssds",
+        "vpdpbsud",
+        "vpdpbsuds",
+        "vpdpbusd",
+        "vpdpbusds",
+        "vpdpbuud",
+        "vpdpbuuds",
+        "vpdpwssd",
+        "vpdpwssds",
+        "vpdpwsud",
+        "vpdpwsuds",
+        "vpdpwusd",
+        "vpdpwusds",
+        "vpdpwuud",
+        "vpdpwuuds",
+    ] {
+        for reg in ["xmm", "ymm"] {
+            for rhs in [format!("{reg}9"), format!("{reg}word ptr [r13+r14*4+127]")] {
+                let line = format!("{mnemonic} {reg}8,{reg}3,{rhs}");
+                let b =
+                    text(&keel_asm::x86::assemble_object_with_features(&line, features).unwrap());
+                let decoded = decode(&b, 0).unwrap();
+                assert_eq!(decoded.bytes.len(), b.len());
+                assert_eq!(
+                    text(
+                        &keel_asm::x86::assemble_object_with_features(
+                            &decoded.assembly(),
+                            features
+                        )
+                        .unwrap()
+                    ),
+                    b
+                );
+                bytes.extend(b);
+                source += &format!("{{vex}} {line}\n");
+            }
+        }
+    }
+    assert_eq!(bytes, text(&oracle(&source, "vnni", false)));
 }

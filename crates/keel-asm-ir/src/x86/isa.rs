@@ -498,7 +498,7 @@ pub fn evex_decode_forms(
     map: u8,
     byte: u8,
 ) -> impl Iterator<Item = &'static super::evex::EvexForm> {
-    let indices = if map < 4 {
+    let indices = if map < 7 {
         let (start, end) = evex_forms::DECODE_RANGES[usize::from(map) * 256 + usize::from(byte)];
         &evex_forms::DECODE_ORDER[usize::from(start)..usize::from(end)]
     } else {

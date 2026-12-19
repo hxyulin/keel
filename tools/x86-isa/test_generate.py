@@ -121,7 +121,7 @@ class GeneratorTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'no imported forms'):
             generate.extension_adapters(self.data, ['nonexistent'])
         identities, features, vex = generate.extension_adapters(self.data, self.adapters['extensions'])
-        self.assertEqual(len(identities), 42)
+        self.assertEqual(len(identities), 58)
         self.assertEqual([i['mnemonic'] for i in identities if i['scalar_suffix']],
                          ['adcx', 'adox', 'rdfsbase', 'rdgsbase', 'wrfsbase', 'wrgsbase', 'rdrand', 'rdseed', 'pushp', 'popp'])
         non_scalar, _, _ = generate.extension_adapters(self.data, ['serialize', 'clwb', 'tpause'])

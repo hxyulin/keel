@@ -65,6 +65,12 @@ pub struct Features {
     pub avx512bw: bool,
     /// AVX-512 conflict detection and vector leading-zero counts; execution requires foundation vector state.
     pub avx512cd: bool,
+    pub avx_vnni: bool,
+    pub avx_vnni_int8: bool,
+    pub avx_vnni_int16: bool,
+    pub avx512_vnni: bool,
+    pub avx512_bf16: bool,
+    pub avx512_fp16: bool,
 }
 impl Features {
     pub const NONE: Self = Self {
@@ -110,6 +116,12 @@ impl Features {
         avx512dq: false,
         avx512bw: false,
         avx512cd: false,
+        avx_vnni: false,
+        avx_vnni_int8: false,
+        avx_vnni_int16: false,
+        avx512_vnni: false,
+        avx512_bf16: false,
+        avx512_fp16: false,
     };
     /// Every declared capability, for tests and tooling; not host detection.
     pub const fn all_known() -> Self { Self {
@@ -155,6 +167,12 @@ impl Features {
         avx512dq: true,
         avx512bw: true,
         avx512cd: true,
+        avx_vnni: true,
+        avx_vnni_int8: true,
+        avx_vnni_int16: true,
+        avx512_vnni: true,
+        avx512_bf16: true,
+        avx512_fp16: true,
     } }
     /// Stable schema bit IDs, covering every capability.
     pub const fn fingerprint(self) -> u64 {
@@ -200,10 +218,16 @@ impl Features {
             | ((self.avx512dq as u64) << 39)
             | ((self.avx512bw as u64) << 40)
             | ((self.avx512cd as u64) << 41)
+            | ((self.avx_vnni as u64) << 42)
+            | ((self.avx_vnni_int8 as u64) << 43)
+            | ((self.avx_vnni_int16 as u64) << 44)
+            | ((self.avx512_vnni as u64) << 45)
+            | ((self.avx512_bf16 as u64) << 46)
+            | ((self.avx512_fp16 as u64) << 47)
     }
     /// Restore a schema fingerprint, rejecting unknown bits and invalid prerequisites.
     pub fn from_fingerprint(bits: u64) -> Result<Self, &'static str> {
-        if bits & !4398046511103 != 0 {
+        if bits & !281474976710655 != 0 {
             return Err("unknown x86 feature fingerprint bits");
         }
         let features = Self {
@@ -249,6 +273,12 @@ impl Features {
             avx512dq: bits & (1 << 39) != 0,
             avx512bw: bits & (1 << 40) != 0,
             avx512cd: bits & (1 << 41) != 0,
+            avx_vnni: bits & (1 << 42) != 0,
+            avx_vnni_int8: bits & (1 << 43) != 0,
+            avx_vnni_int16: bits & (1 << 44) != 0,
+            avx512_vnni: bits & (1 << 45) != 0,
+            avx512_bf16: bits & (1 << 46) != 0,
+            avx512_fp16: bits & (1 << 47) != 0,
         };
         features.validate()?;
         Ok(features)
@@ -466,6 +496,57 @@ impl Features {
                     self.avx512f = true;
                 }
             }
+            "avx_vnni" => {
+                self.avx_vnni = enabled;
+                if enabled {
+                    self.avx = true;
+                    self.xsave = true;
+                    self.osxsave = true;
+                }
+            }
+            "avx_vnni_int8" => {
+                self.avx_vnni_int8 = enabled;
+                if enabled {
+                    self.avx = true;
+                    self.xsave = true;
+                    self.osxsave = true;
+                }
+            }
+            "avx_vnni_int16" => {
+                self.avx_vnni_int16 = enabled;
+                if enabled {
+                    self.avx = true;
+                    self.xsave = true;
+                    self.osxsave = true;
+                }
+            }
+            "avx512_vnni" => {
+                self.avx512_vnni = enabled;
+                if enabled {
+                    self.avx = true;
+                    self.xsave = true;
+                    self.osxsave = true;
+                    self.avx512f = true;
+                }
+            }
+            "avx512_bf16" => {
+                self.avx512_bf16 = enabled;
+                if enabled {
+                    self.avx = true;
+                    self.xsave = true;
+                    self.osxsave = true;
+                    self.avx512f = true;
+                }
+            }
+            "avx512_fp16" => {
+                self.avx512_fp16 = enabled;
+                if enabled {
+                    self.avx = true;
+                    self.xsave = true;
+                    self.osxsave = true;
+                    self.avx512f = true;
+                }
+            }
             _ => return false,
         }
         true
@@ -528,6 +609,24 @@ impl Features {
         if self.avx512cd && !self.avx512f {
             return Err("avx512cd requires avx512f");
         }
+        if self.avx_vnni && !self.avx {
+            return Err("avx_vnni requires avx");
+        }
+        if self.avx_vnni_int8 && !self.avx {
+            return Err("avx_vnni_int8 requires avx");
+        }
+        if self.avx_vnni_int16 && !self.avx {
+            return Err("avx_vnni_int16 requires avx");
+        }
+        if self.avx512_vnni && !self.avx512f {
+            return Err("avx512_vnni requires avx512f");
+        }
+        if self.avx512_bf16 && !self.avx512f {
+            return Err("avx512_bf16 requires avx512f");
+        }
+        if self.avx512_fp16 && !self.avx512f {
+            return Err("avx512_fp16 requires avx512f");
+        }
         Ok(())
     }
     pub fn names(self) -> impl Iterator<Item = &'static str> {
@@ -574,6 +673,12 @@ impl Features {
             (self.avx512dq, "avx512dq"),
             (self.avx512bw, "avx512bw"),
             (self.avx512cd, "avx512cd"),
+            (self.avx_vnni, "avx_vnni"),
+            (self.avx_vnni_int8, "avx_vnni_int8"),
+            (self.avx_vnni_int16, "avx_vnni_int16"),
+            (self.avx512_vnni, "avx512_vnni"),
+            (self.avx512_bf16, "avx512_bf16"),
+            (self.avx512_fp16, "avx512_fp16"),
         ]
         .into_iter()
         .filter_map(|(on, name)| on.then_some(name))

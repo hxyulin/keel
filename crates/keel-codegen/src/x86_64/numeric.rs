@@ -513,3 +513,30 @@ impl FunctionCompiler<'_> {
         }
     }
 }
+
+impl FunctionCompiler<'_> {
+    pub(super) fn bfloat_narrow_avx2(&mut self, a: u8, d: u8) {
+        let [src, x, y, z] = [a, FS0, FS1, FS2].map(|r| simd_width(r, 256));
+        self.emit(
+            op::VCMPPS,
+            [asm_arg(y), asm_arg(src), asm_arg(src), asm_arg(3i64)],
+        );
+        self.emit(op::VPANDN, [asm_arg(x), asm_arg(y), asm_arg(src)]);
+        self.emit(op::VPSLLD, [asm_arg(y), asm_arg(y), asm_arg(23i64)]);
+        self.emit(op::VPSRLD, [asm_arg(y), asm_arg(y), asm_arg(1i64)]);
+        self.emit(op::VPOR, [asm_arg(x), asm_arg(x), asm_arg(y)]);
+        self.emit(op::VPSLLD, [asm_arg(y), asm_arg(x), asm_arg(15i64)]);
+        self.emit(op::VPSRLD, [asm_arg(y), asm_arg(y), asm_arg(31i64)]);
+        self.emit(op::VPCMPEQD, [asm_arg(z), asm_arg(z), asm_arg(z)]);
+        self.emit(op::VPSRLD, [asm_arg(z), asm_arg(z), asm_arg(17i64)]);
+        self.emit(op::VPADDD, [asm_arg(x), asm_arg(x), asm_arg(z)]);
+        self.emit(op::VPADDD, [asm_arg(x), asm_arg(x), asm_arg(y)]);
+        self.emit(op::VPSRAD, [asm_arg(x), asm_arg(x), asm_arg(16i64)]);
+        // PACKSSDW operates separately in each 128-bit half. Gather qwords 0 and 2.
+        self.emit(op::VPACKSSDW, [asm_arg(x), asm_arg(x), asm_arg(x)]);
+        self.emit(
+            op::VPERMQ,
+            [asm_arg(simd_width(d, 256)), asm_arg(x), asm_arg(0xd8i64)],
+        );
+    }
+}

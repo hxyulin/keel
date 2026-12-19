@@ -225,5 +225,53 @@
   ],
   "AVX512CD_512": [
     "avx512cd"
+  ],
+  "AVX_VNNI": [
+    "avx_vnni"
+  ],
+  "AVX_VNNI_INT8": [
+    "avx_vnni_int8"
+  ],
+  "AVX_VNNI_INT16": [
+    "avx_vnni_int16"
+  ],
+  "AVX512_BF16_128": [
+    "avx512_bf16",
+    "avx512vl"
+  ],
+  "AVX512_BF16_256": [
+    "avx512_bf16",
+    "avx512vl"
+  ],
+  "AVX512_BF16_512": [
+    "avx512_bf16"
+  ],
+  "AVX512_FP16_128": [
+    "avx512_fp16",
+    "avx512vl"
+  ],
+  "AVX512_FP16_128N": [
+    "avx512_fp16"
+  ],
+  "AVX512_FP16_256": [
+    "avx512_fp16",
+    "avx512vl"
+  ],
+  "AVX512_FP16_512": [
+    "avx512_fp16"
+  ],
+  "AVX512_FP16_SCALAR": [
+    "avx512_fp16"
+  ],
+  "AVX512_VNNI_128": [
+    "avx512_vnni",
+    "avx512vl"
+  ],
+  "AVX512_VNNI_256": [
+    "avx512_vnni",
+    "avx512vl"
+  ],
+  "AVX512_VNNI_512": [
+    "avx512_vnni"
   ]
 }

@@ -37,9 +37,9 @@ unclassified feature sets used by Keel adapters. It retains REX2 permission
 and excludes the alternate AMD, KNC and MPX interpretations. The default decoder uses the
 ModRM-bearing UD0 form; Keel's explicit `ud0.short` encoding remains available.
 The legacy/VEX source snapshot remains pinned; its REX2 records now enter the
-reviewed catalogue. A separate `evex.json` selection adds AVX-512F, VL, DQ, BW
-and CD, 512-bit VPCLMULQDQ and their VEX mask operations, from the same upstream
-pin. FP16, APX EVEX forms, other EVEX families, MVEX, XOP and 3DNow remain
+reviewed catalogue. A separate `evex.json` selection adds AVX-512F, VL, DQ, BW,
+CD, VNNI, BF16, FP16, 512-bit VPCLMULQDQ and their VEX mask operations, from the same upstream
+pin. APX EVEX forms, other EVEX families, MVEX, XOP and 3DNow remain
 outside these imports.
 
 ## Inputs and outputs
@@ -197,7 +197,7 @@ dependency closure, v1 defaults and ordered CLI modifier resolution.
 
 ## Optional legacy/VEX extensions
 
-The `extensions` list in `keel-adapters.json` exposes 26 additional mnemonics
+The `extensions` list in `keel-adapters.json` exposes additional mnemonics
 through generated `ExtensionOpcode` identities: ADCX/ADOX, the seven SHA
 instructions, VAESENC/VAESENCLAST/VAESDEC/VAESDECLAST, VAESIMC,
 VAESKEYGENASSIST and VPCLMULQDQ. These use the existing shared matcher and
@@ -370,16 +370,16 @@ candidates, the 45 tracked compiler recipes and feature/profile policy.
 [Definitions and limits](coverage-ledger.md) explain why candidates, unknown
 policy, unknown privilege and untracked validation are separate states.
 
-## AVX-512F/VL, DQ, BW, CD and EVEX
+## AVX-512 and EVEX
 
-`evex.json` contains 2,695 EVEX records for AVX512F, DQ, BW and CD, plus
+`evex.json` contains 3,309 EVEX records for AVX512F, DQ, BW, CD, VNNI, BF16, FP16, plus
 512-bit VPCLMULQDQ, and 67 VEX-encoded mask-register records. The VEX records
 are also present in the original legacy/VEX snapshot.
 `evex-source.json` pins the upstream commit, source hash and selection hash.
 `generate.py --check-upstream <instructions.json>` checks both selections.
 The imported data retains the Zydis MIT licence in `LICENSE-ZYDIS`.
 
-`evex.py` generates a separate form/decode table and 539 `EvexMnemonic` bindings.
+`evex.py` generates a separate form/decode table and 652 `EvexMnemonic` bindings.
 Their explicit order in `api-identities.json` preserves every existing numeric
 identity and appends new instructions independently of database sorting.
 It preserves mask policy, encoded length constraints, rounding/SAE, broadcast,
@@ -437,7 +437,7 @@ and [x86 intrinsics](../../docs/targets/x86_64/intrinsics.md).
 
 `assembly_smoke.py` generates source witnesses, not expected bytes:
 
-- 2,423 AVX-512F operand shapes, including broadcast alternatives, in both
+- 4,200 EVEX table operand shapes, including broadcast alternatives, in both
   dialects. They exercise all imported records through their public bindings.
   Several source records can share a canonical assembly spelling; these are
   representative binding checks, not exhaustive architectural input coverage.

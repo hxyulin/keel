@@ -9234,6 +9234,22 @@
     "tilezero",
     "jmpabs",
     "pushp",
-    "popp"
+    "popp",
+    "vpdpbssd",
+    "vpdpbssds",
+    "vpdpbsud",
+    "vpdpbsuds",
+    "vpdpbusd",
+    "vpdpbusds",
+    "vpdpbuud",
+    "vpdpbuuds",
+    "vpdpwssd",
+    "vpdpwssds",
+    "vpdpwsud",
+    "vpdpwsuds",
+    "vpdpwusd",
+    "vpdpwusds",
+    "vpdpwuud",
+    "vpdpwuuds"
   ]
 }

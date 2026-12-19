@@ -137,6 +137,77 @@ impl X86Avx512PermuteKind {
 }
 
 impl Intrinsic {
+    /// The unmasked machine opcode. Widths come from the signature.
+    pub fn x86_ml_opcode(self) -> Option<Opcode> {
+        Some(match self {
+            Self::X86AvxVpdpbssd128 | Self::X86AvxVpdpbssd256 => op::VPDPBSSD,
+            Self::X86AvxVpdpbssds128 | Self::X86AvxVpdpbssds256 => op::VPDPBSSDS,
+            Self::X86AvxVpdpbsud128 | Self::X86AvxVpdpbsud256 => op::VPDPBSUD,
+            Self::X86AvxVpdpbsuds128 | Self::X86AvxVpdpbsuds256 => op::VPDPBSUDS,
+            Self::X86AvxVpdpbusd128 | Self::X86AvxVpdpbusd256 => op::VPDPBUSD,
+            Self::X86Avx512Vpdpbusd128
+            | Self::X86Avx512Vpdpbusd256
+            | Self::X86Avx512Vpdpbusd512 => {
+                Opcode::Evex(keel_asm_ir::x86::EvexOpcode::new(EvexMnemonic::Vpdpbusd))
+            }
+            Self::X86AvxVpdpbusds128 | Self::X86AvxVpdpbusds256 => op::VPDPBUSDS,
+            Self::X86Avx512Vpdpbusds128
+            | Self::X86Avx512Vpdpbusds256
+            | Self::X86Avx512Vpdpbusds512 => {
+                Opcode::Evex(keel_asm_ir::x86::EvexOpcode::new(EvexMnemonic::Vpdpbusds))
+            }
+            Self::X86AvxVpdpbuud128 | Self::X86AvxVpdpbuud256 => op::VPDPBUUD,
+            Self::X86AvxVpdpbuuds128 | Self::X86AvxVpdpbuuds256 => op::VPDPBUUDS,
+            Self::X86AvxVpdpwssd128 | Self::X86AvxVpdpwssd256 => op::VPDPWSSD,
+            Self::X86Avx512Vpdpwssd128
+            | Self::X86Avx512Vpdpwssd256
+            | Self::X86Avx512Vpdpwssd512 => {
+                Opcode::Evex(keel_asm_ir::x86::EvexOpcode::new(EvexMnemonic::Vpdpwssd))
+            }
+            Self::X86AvxVpdpwssds128 | Self::X86AvxVpdpwssds256 => op::VPDPWSSDS,
+            Self::X86Avx512Vpdpwssds128
+            | Self::X86Avx512Vpdpwssds256
+            | Self::X86Avx512Vpdpwssds512 => {
+                Opcode::Evex(keel_asm_ir::x86::EvexOpcode::new(EvexMnemonic::Vpdpwssds))
+            }
+            Self::X86AvxVpdpwsud128 | Self::X86AvxVpdpwsud256 => op::VPDPWSUD,
+            Self::X86AvxVpdpwsuds128 | Self::X86AvxVpdpwsuds256 => op::VPDPWSUDS,
+            Self::X86AvxVpdpwusd128 | Self::X86AvxVpdpwusd256 => op::VPDPWUSD,
+            Self::X86AvxVpdpwusds128 | Self::X86AvxVpdpwusds256 => op::VPDPWUSDS,
+            Self::X86AvxVpdpwuud128 | Self::X86AvxVpdpwuud256 => op::VPDPWUUD,
+            Self::X86AvxVpdpwuuds128 | Self::X86AvxVpdpwuuds256 => op::VPDPWUUDS,
+            Self::X86Avx512Vdpbf16ps128
+            | Self::X86Avx512Vdpbf16ps256
+            | Self::X86Avx512Vdpbf16ps512 => {
+                Opcode::Evex(keel_asm_ir::x86::EvexOpcode::new(EvexMnemonic::Vdpbf16ps))
+            }
+            Self::X86Avx512Vcvtneps2bf16128
+            | Self::X86Avx512Vcvtneps2bf16256
+            | Self::X86Avx512Vcvtneps2bf16512 => Opcode::Evex(keel_asm_ir::x86::EvexOpcode::new(
+                EvexMnemonic::Vcvtneps2bf16,
+            )),
+            Self::X86Avx512Vaddph128 | Self::X86Avx512Vaddph256 | Self::X86Avx512Vaddph512 => {
+                Opcode::Evex(keel_asm_ir::x86::EvexOpcode::new(EvexMnemonic::Vaddph))
+            }
+            Self::X86Avx512Vsubph128 | Self::X86Avx512Vsubph256 | Self::X86Avx512Vsubph512 => {
+                Opcode::Evex(keel_asm_ir::x86::EvexOpcode::new(EvexMnemonic::Vsubph))
+            }
+            Self::X86Avx512Vmulph128 | Self::X86Avx512Vmulph256 | Self::X86Avx512Vmulph512 => {
+                Opcode::Evex(keel_asm_ir::x86::EvexOpcode::new(EvexMnemonic::Vmulph))
+            }
+            Self::X86Avx512Vdivph128 | Self::X86Avx512Vdivph256 | Self::X86Avx512Vdivph512 => {
+                Opcode::Evex(keel_asm_ir::x86::EvexOpcode::new(EvexMnemonic::Vdivph))
+            }
+            Self::X86Avx512Vminph128 | Self::X86Avx512Vminph256 | Self::X86Avx512Vminph512 => {
+                Opcode::Evex(keel_asm_ir::x86::EvexOpcode::new(EvexMnemonic::Vminph))
+            }
+            Self::X86Avx512Vmaxph128 | Self::X86Avx512Vmaxph256 | Self::X86Avx512Vmaxph512 => {
+                Opcode::Evex(keel_asm_ir::x86::EvexOpcode::new(EvexMnemonic::Vmaxph))
+            }
+            _ => return None,
+        })
+    }
+
     pub fn is_x86_pclmul(self) -> bool {
         matches!(
             self,

@@ -5,8 +5,8 @@ use super::{
 use crate::Type;
 use crate::Type::{F80, I8, I16, I32, I64, I128, Ptr, Vector};
 use crate::VectorType::{
-    F32x4, F32x8, F32x16, F64x2, F64x4, F64x8, I8x16, I8x32, I16x8, I16x16, I32x4, I32x8, I32x16,
-    I64x2, I64x4, I64x8,
+    BF16x4, BF16x8, BF16x16, BF16x32, F16x8, F16x16, F16x32, F32x4, F32x8, F32x16, F64x2, F64x4,
+    F64x8, I8x16, I8x32, I8x64, I16x8, I16x16, I16x32, I32x4, I32x8, I32x16, I64x2, I64x4, I64x8,
 };
 
 macro_rules! signatures {
@@ -930,5 +930,103 @@ signatures! {
     }
     [Vector(I64x8), Vector(I64x8), I32] => [Vector(I64x8)], pure = true {
         X86Vpclmulqdq512 => "x86_vpclmulqdq512",
+    }
+    [Vector(I32x4), Vector(I8x16), Vector(I8x16)] => [Vector(I32x4)], pure = true {
+        X86AvxVpdpbssd128 => "x86_avx_vpdpbssd_128",
+        X86AvxVpdpbssds128 => "x86_avx_vpdpbssds_128",
+        X86AvxVpdpbsud128 => "x86_avx_vpdpbsud_128",
+        X86AvxVpdpbsuds128 => "x86_avx_vpdpbsuds_128",
+        X86AvxVpdpbusd128 => "x86_avx_vpdpbusd_128",
+        X86Avx512Vpdpbusd128 => "x86_avx512_vpdpbusd_128",
+        X86AvxVpdpbusds128 => "x86_avx_vpdpbusds_128",
+        X86Avx512Vpdpbusds128 => "x86_avx512_vpdpbusds_128",
+        X86AvxVpdpbuud128 => "x86_avx_vpdpbuud_128",
+        X86AvxVpdpbuuds128 => "x86_avx_vpdpbuuds_128",
+    }
+    [Vector(I32x8), Vector(I8x32), Vector(I8x32)] => [Vector(I32x8)], pure = true {
+        X86AvxVpdpbssd256 => "x86_avx_vpdpbssd_256",
+        X86AvxVpdpbssds256 => "x86_avx_vpdpbssds_256",
+        X86AvxVpdpbsud256 => "x86_avx_vpdpbsud_256",
+        X86AvxVpdpbsuds256 => "x86_avx_vpdpbsuds_256",
+        X86AvxVpdpbusd256 => "x86_avx_vpdpbusd_256",
+        X86Avx512Vpdpbusd256 => "x86_avx512_vpdpbusd_256",
+        X86AvxVpdpbusds256 => "x86_avx_vpdpbusds_256",
+        X86Avx512Vpdpbusds256 => "x86_avx512_vpdpbusds_256",
+        X86AvxVpdpbuud256 => "x86_avx_vpdpbuud_256",
+        X86AvxVpdpbuuds256 => "x86_avx_vpdpbuuds_256",
+    }
+    [Vector(I32x16), Vector(I8x64), Vector(I8x64)] => [Vector(I32x16)], pure = true {
+        X86Avx512Vpdpbusd512 => "x86_avx512_vpdpbusd_512",
+        X86Avx512Vpdpbusds512 => "x86_avx512_vpdpbusds_512",
+    }
+    [Vector(I32x4), Vector(I16x8), Vector(I16x8)] => [Vector(I32x4)], pure = true {
+        X86AvxVpdpwssd128 => "x86_avx_vpdpwssd_128",
+        X86Avx512Vpdpwssd128 => "x86_avx512_vpdpwssd_128",
+        X86AvxVpdpwssds128 => "x86_avx_vpdpwssds_128",
+        X86Avx512Vpdpwssds128 => "x86_avx512_vpdpwssds_128",
+        X86AvxVpdpwsud128 => "x86_avx_vpdpwsud_128",
+        X86AvxVpdpwsuds128 => "x86_avx_vpdpwsuds_128",
+        X86AvxVpdpwusd128 => "x86_avx_vpdpwusd_128",
+        X86AvxVpdpwusds128 => "x86_avx_vpdpwusds_128",
+        X86AvxVpdpwuud128 => "x86_avx_vpdpwuud_128",
+        X86AvxVpdpwuuds128 => "x86_avx_vpdpwuuds_128",
+    }
+    [Vector(I32x8), Vector(I16x16), Vector(I16x16)] => [Vector(I32x8)], pure = true {
+        X86AvxVpdpwssd256 => "x86_avx_vpdpwssd_256",
+        X86Avx512Vpdpwssd256 => "x86_avx512_vpdpwssd_256",
+        X86AvxVpdpwssds256 => "x86_avx_vpdpwssds_256",
+        X86Avx512Vpdpwssds256 => "x86_avx512_vpdpwssds_256",
+        X86AvxVpdpwsud256 => "x86_avx_vpdpwsud_256",
+        X86AvxVpdpwsuds256 => "x86_avx_vpdpwsuds_256",
+        X86AvxVpdpwusd256 => "x86_avx_vpdpwusd_256",
+        X86AvxVpdpwusds256 => "x86_avx_vpdpwusds_256",
+        X86AvxVpdpwuud256 => "x86_avx_vpdpwuud_256",
+        X86AvxVpdpwuuds256 => "x86_avx_vpdpwuuds_256",
+    }
+    [Vector(I32x16), Vector(I16x32), Vector(I16x32)] => [Vector(I32x16)], pure = true {
+        X86Avx512Vpdpwssd512 => "x86_avx512_vpdpwssd_512",
+        X86Avx512Vpdpwssds512 => "x86_avx512_vpdpwssds_512",
+    }
+    [Vector(F32x4), Vector(BF16x8), Vector(BF16x8)] => [Vector(F32x4)], pure = false {
+        X86Avx512Vdpbf16ps128 => "x86_avx512_vdpbf16ps_128",
+    }
+    [Vector(F32x4)] => [Vector(BF16x4)], pure = false {
+        X86Avx512Vcvtneps2bf16128 => "x86_avx512_vcvtneps2bf16_128",
+    }
+    [Vector(F16x8), Vector(F16x8)] => [Vector(F16x8)], pure = false {
+        X86Avx512Vaddph128 => "x86_avx512_vaddph_128",
+        X86Avx512Vsubph128 => "x86_avx512_vsubph_128",
+        X86Avx512Vmulph128 => "x86_avx512_vmulph_128",
+        X86Avx512Vdivph128 => "x86_avx512_vdivph_128",
+        X86Avx512Vminph128 => "x86_avx512_vminph_128",
+        X86Avx512Vmaxph128 => "x86_avx512_vmaxph_128",
+    }
+    [Vector(F32x8), Vector(BF16x16), Vector(BF16x16)] => [Vector(F32x8)], pure = false {
+        X86Avx512Vdpbf16ps256 => "x86_avx512_vdpbf16ps_256",
+    }
+    [Vector(F32x8)] => [Vector(BF16x8)], pure = false {
+        X86Avx512Vcvtneps2bf16256 => "x86_avx512_vcvtneps2bf16_256",
+    }
+    [Vector(F16x16), Vector(F16x16)] => [Vector(F16x16)], pure = false {
+        X86Avx512Vaddph256 => "x86_avx512_vaddph_256",
+        X86Avx512Vsubph256 => "x86_avx512_vsubph_256",
+        X86Avx512Vmulph256 => "x86_avx512_vmulph_256",
+        X86Avx512Vdivph256 => "x86_avx512_vdivph_256",
+        X86Avx512Vminph256 => "x86_avx512_vminph_256",
+        X86Avx512Vmaxph256 => "x86_avx512_vmaxph_256",
+    }
+    [Vector(F32x16), Vector(BF16x32), Vector(BF16x32)] => [Vector(F32x16)], pure = false {
+        X86Avx512Vdpbf16ps512 => "x86_avx512_vdpbf16ps_512",
+    }
+    [Vector(F32x16)] => [Vector(BF16x16)], pure = false {
+        X86Avx512Vcvtneps2bf16512 => "x86_avx512_vcvtneps2bf16_512",
+    }
+    [Vector(F16x32), Vector(F16x32)] => [Vector(F16x32)], pure = false {
+        X86Avx512Vaddph512 => "x86_avx512_vaddph_512",
+        X86Avx512Vsubph512 => "x86_avx512_vsubph_512",
+        X86Avx512Vmulph512 => "x86_avx512_vmulph_512",
+        X86Avx512Vdivph512 => "x86_avx512_vdivph_512",
+        X86Avx512Vminph512 => "x86_avx512_vminph_512",
+        X86Avx512Vmaxph512 => "x86_avx512_vmaxph_512",
     }
 }

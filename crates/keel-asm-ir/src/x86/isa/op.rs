@@ -221,6 +221,22 @@ pub const TILEZERO: Opcode = Opcode::Extension(ExtensionOpcode::Tilezero);
 pub const JMPABS: Opcode = Opcode::Extension(ExtensionOpcode::Jmpabs);
 pub const PUSHP: Opcode = Opcode::Extension(ExtensionOpcode::Pushp);
 pub const POPP: Opcode = Opcode::Extension(ExtensionOpcode::Popp);
+pub const VPDPBSSD: Opcode = Opcode::Extension(ExtensionOpcode::Vpdpbssd);
+pub const VPDPBSSDS: Opcode = Opcode::Extension(ExtensionOpcode::Vpdpbssds);
+pub const VPDPBSUD: Opcode = Opcode::Extension(ExtensionOpcode::Vpdpbsud);
+pub const VPDPBSUDS: Opcode = Opcode::Extension(ExtensionOpcode::Vpdpbsuds);
+pub const VPDPBUSD: Opcode = Opcode::Extension(ExtensionOpcode::Vpdpbusd);
+pub const VPDPBUSDS: Opcode = Opcode::Extension(ExtensionOpcode::Vpdpbusds);
+pub const VPDPBUUD: Opcode = Opcode::Extension(ExtensionOpcode::Vpdpbuud);
+pub const VPDPBUUDS: Opcode = Opcode::Extension(ExtensionOpcode::Vpdpbuuds);
+pub const VPDPWSSD: Opcode = Opcode::Extension(ExtensionOpcode::Vpdpwssd);
+pub const VPDPWSSDS: Opcode = Opcode::Extension(ExtensionOpcode::Vpdpwssds);
+pub const VPDPWSUD: Opcode = Opcode::Extension(ExtensionOpcode::Vpdpwsud);
+pub const VPDPWSUDS: Opcode = Opcode::Extension(ExtensionOpcode::Vpdpwsuds);
+pub const VPDPWUSD: Opcode = Opcode::Extension(ExtensionOpcode::Vpdpwusd);
+pub const VPDPWUSDS: Opcode = Opcode::Extension(ExtensionOpcode::Vpdpwusds);
+pub const VPDPWUUD: Opcode = Opcode::Extension(ExtensionOpcode::Vpdpwuud);
+pub const VPDPWUUDS: Opcode = Opcode::Extension(ExtensionOpcode::Vpdpwuuds);
 pub const LZCNT: Opcode = Opcode::V3(V3Opcode::Lzcnt);
 pub const MOVBE: Opcode = Opcode::V3(V3Opcode::Movbe);
 pub const VADDSUBPD: Opcode = Opcode::V3(V3Opcode::Vaddsubpd);
@@ -799,6 +815,115 @@ pub const VREDUCEPD: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vreduce
 pub const VREDUCEPS: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vreduceps));
 pub const VREDUCESD: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vreducesd));
 pub const VREDUCESS: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vreducess));
+pub const VADDPH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vaddph));
+pub const VADDSH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vaddsh));
+pub const VCMPPH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vcmpph));
+pub const VCMPSH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vcmpsh));
+pub const VCOMISH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vcomish));
+pub const VCVTDQ2PH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vcvtdq2ph));
+pub const VCVTNE2PS2BF16: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vcvtne2ps2bf16));
+pub const VCVTNEPS2BF16: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vcvtneps2bf16));
+pub const VCVTPD2PH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vcvtpd2ph));
+pub const VCVTPH2DQ: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vcvtph2dq));
+pub const VCVTPH2PD: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vcvtph2pd));
+pub const VCVTPH2PSX: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vcvtph2psx));
+pub const VCVTPH2QQ: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vcvtph2qq));
+pub const VCVTPH2UDQ: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vcvtph2udq));
+pub const VCVTPH2UQQ: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vcvtph2uqq));
+pub const VCVTPH2UW: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vcvtph2uw));
+pub const VCVTPH2W: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vcvtph2w));
+pub const VCVTPS2PHX: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vcvtps2phx));
+pub const VCVTQQ2PH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vcvtqq2ph));
+pub const VCVTSD2SH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vcvtsd2sh));
+pub const VCVTSH2SD: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vcvtsh2sd));
+pub const VCVTSH2SI: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vcvtsh2si));
+pub const VCVTSH2SS: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vcvtsh2ss));
+pub const VCVTSH2USI: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vcvtsh2usi));
+pub const VCVTSI2SH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vcvtsi2sh));
+pub const VCVTSS2SH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vcvtss2sh));
+pub const VCVTTPH2DQ: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vcvttph2dq));
+pub const VCVTTPH2QQ: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vcvttph2qq));
+pub const VCVTTPH2UDQ: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vcvttph2udq));
+pub const VCVTTPH2UQQ: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vcvttph2uqq));
+pub const VCVTTPH2UW: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vcvttph2uw));
+pub const VCVTTPH2W: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vcvttph2w));
+pub const VCVTTSH2SI: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vcvttsh2si));
+pub const VCVTTSH2USI: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vcvttsh2usi));
+pub const VCVTUDQ2PH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vcvtudq2ph));
+pub const VCVTUQQ2PH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vcvtuqq2ph));
+pub const VCVTUSI2SH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vcvtusi2sh));
+pub const VCVTUW2PH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vcvtuw2ph));
+pub const VCVTW2PH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vcvtw2ph));
+pub const VDIVPH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vdivph));
+pub const VDIVSH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vdivsh));
+pub const VDPBF16PS: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vdpbf16ps));
+pub const VFCMADDCPH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vfcmaddcph));
+pub const VFCMADDCSH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vfcmaddcsh));
+pub const VFCMULCPH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vfcmulcph));
+pub const VFCMULCSH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vfcmulcsh));
+pub const VFMADD132PH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vfmadd132ph));
+pub const VFMADD132SH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vfmadd132sh));
+pub const VFMADD213PH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vfmadd213ph));
+pub const VFMADD213SH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vfmadd213sh));
+pub const VFMADD231PH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vfmadd231ph));
+pub const VFMADD231SH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vfmadd231sh));
+pub const VFMADDCPH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vfmaddcph));
+pub const VFMADDCSH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vfmaddcsh));
+pub const VFMADDSUB132PH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vfmaddsub132ph));
+pub const VFMADDSUB213PH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vfmaddsub213ph));
+pub const VFMADDSUB231PH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vfmaddsub231ph));
+pub const VFMSUB132PH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vfmsub132ph));
+pub const VFMSUB132SH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vfmsub132sh));
+pub const VFMSUB213PH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vfmsub213ph));
+pub const VFMSUB213SH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vfmsub213sh));
+pub const VFMSUB231PH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vfmsub231ph));
+pub const VFMSUB231SH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vfmsub231sh));
+pub const VFMSUBADD132PH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vfmsubadd132ph));
+pub const VFMSUBADD213PH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vfmsubadd213ph));
+pub const VFMSUBADD231PH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vfmsubadd231ph));
+pub const VFMULCPH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vfmulcph));
+pub const VFMULCSH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vfmulcsh));
+pub const VFNMADD132PH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vfnmadd132ph));
+pub const VFNMADD132SH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vfnmadd132sh));
+pub const VFNMADD213PH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vfnmadd213ph));
+pub const VFNMADD213SH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vfnmadd213sh));
+pub const VFNMADD231PH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vfnmadd231ph));
+pub const VFNMADD231SH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vfnmadd231sh));
+pub const VFNMSUB132PH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vfnmsub132ph));
+pub const VFNMSUB132SH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vfnmsub132sh));
+pub const VFNMSUB213PH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vfnmsub213ph));
+pub const VFNMSUB213SH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vfnmsub213sh));
+pub const VFNMSUB231PH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vfnmsub231ph));
+pub const VFNMSUB231SH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vfnmsub231sh));
+pub const VFPCLASSPH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vfpclassph));
+pub const VFPCLASSSH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vfpclasssh));
+pub const VGETEXPPH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vgetexpph));
+pub const VGETEXPSH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vgetexpsh));
+pub const VGETMANTPH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vgetmantph));
+pub const VGETMANTSH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vgetmantsh));
+pub const VMAXPH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vmaxph));
+pub const VMAXSH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vmaxsh));
+pub const VMINPH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vminph));
+pub const VMINSH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vminsh));
+pub const VMOVSH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vmovsh));
+pub const VMOVW: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vmovw));
+pub const VMULPH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vmulph));
+pub const VMULSH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vmulsh));
+pub const VRCPPH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vrcpph));
+pub const VRCPSH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vrcpsh));
+pub const VREDUCEPH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vreduceph));
+pub const VREDUCESH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vreducesh));
+pub const VRNDSCALEPH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vrndscaleph));
+pub const VRNDSCALESH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vrndscalesh));
+pub const VRSQRTPH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vrsqrtph));
+pub const VRSQRTSH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vrsqrtsh));
+pub const VSCALEFPH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vscalefph));
+pub const VSCALEFSH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vscalefsh));
+pub const VSQRTPH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vsqrtph));
+pub const VSQRTSH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vsqrtsh));
+pub const VSUBPH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vsubph));
+pub const VSUBSH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vsubsh));
+pub const VUCOMISH: Opcode = Opcode::Evex(EvexOpcode::new(EvexMnemonic::Vucomish));
 pub const PEXTRW_S: Opcode = Opcode::V2(V2Opcode::PextrwSse4);
 pub const PCMPESTRI64: Opcode = Opcode::V2(V2Opcode::Pcmpestri64);
 pub const PCMPESTRM64: Opcode = Opcode::V2(V2Opcode::Pcmpestrm64);
@@ -1164,6 +1289,22 @@ pub const ALL: &[(&str, Opcode)] = &[
     ("jmpabs", JMPABS),
     ("pushp", PUSHP),
     ("popp", POPP),
+    ("vpdpbssd", VPDPBSSD),
+    ("vpdpbssds", VPDPBSSDS),
+    ("vpdpbsud", VPDPBSUD),
+    ("vpdpbsuds", VPDPBSUDS),
+    ("vpdpbusd", VPDPBUSD),
+    ("vpdpbusds", VPDPBUSDS),
+    ("vpdpbuud", VPDPBUUD),
+    ("vpdpbuuds", VPDPBUUDS),
+    ("vpdpwssd", VPDPWSSD),
+    ("vpdpwssds", VPDPWSSDS),
+    ("vpdpwsud", VPDPWSUD),
+    ("vpdpwsuds", VPDPWSUDS),
+    ("vpdpwusd", VPDPWUSD),
+    ("vpdpwusds", VPDPWUSDS),
+    ("vpdpwuud", VPDPWUUD),
+    ("vpdpwuuds", VPDPWUUDS),
     ("lzcnt", LZCNT),
     ("movbe", MOVBE),
     ("vaddsubpd", VADDSUBPD),
@@ -1742,6 +1883,115 @@ pub const ALL: &[(&str, Opcode)] = &[
     ("vreduceps", VREDUCEPS),
     ("vreducesd", VREDUCESD),
     ("vreducess", VREDUCESS),
+    ("vaddph", VADDPH),
+    ("vaddsh", VADDSH),
+    ("vcmpph", VCMPPH),
+    ("vcmpsh", VCMPSH),
+    ("vcomish", VCOMISH),
+    ("vcvtdq2ph", VCVTDQ2PH),
+    ("vcvtne2ps2bf16", VCVTNE2PS2BF16),
+    ("vcvtneps2bf16", VCVTNEPS2BF16),
+    ("vcvtpd2ph", VCVTPD2PH),
+    ("vcvtph2dq", VCVTPH2DQ),
+    ("vcvtph2pd", VCVTPH2PD),
+    ("vcvtph2psx", VCVTPH2PSX),
+    ("vcvtph2qq", VCVTPH2QQ),
+    ("vcvtph2udq", VCVTPH2UDQ),
+    ("vcvtph2uqq", VCVTPH2UQQ),
+    ("vcvtph2uw", VCVTPH2UW),
+    ("vcvtph2w", VCVTPH2W),
+    ("vcvtps2phx", VCVTPS2PHX),
+    ("vcvtqq2ph", VCVTQQ2PH),
+    ("vcvtsd2sh", VCVTSD2SH),
+    ("vcvtsh2sd", VCVTSH2SD),
+    ("vcvtsh2si", VCVTSH2SI),
+    ("vcvtsh2ss", VCVTSH2SS),
+    ("vcvtsh2usi", VCVTSH2USI),
+    ("vcvtsi2sh", VCVTSI2SH),
+    ("vcvtss2sh", VCVTSS2SH),
+    ("vcvttph2dq", VCVTTPH2DQ),
+    ("vcvttph2qq", VCVTTPH2QQ),
+    ("vcvttph2udq", VCVTTPH2UDQ),
+    ("vcvttph2uqq", VCVTTPH2UQQ),
+    ("vcvttph2uw", VCVTTPH2UW),
+    ("vcvttph2w", VCVTTPH2W),
+    ("vcvttsh2si", VCVTTSH2SI),
+    ("vcvttsh2usi", VCVTTSH2USI),
+    ("vcvtudq2ph", VCVTUDQ2PH),
+    ("vcvtuqq2ph", VCVTUQQ2PH),
+    ("vcvtusi2sh", VCVTUSI2SH),
+    ("vcvtuw2ph", VCVTUW2PH),
+    ("vcvtw2ph", VCVTW2PH),
+    ("vdivph", VDIVPH),
+    ("vdivsh", VDIVSH),
+    ("vdpbf16ps", VDPBF16PS),
+    ("vfcmaddcph", VFCMADDCPH),
+    ("vfcmaddcsh", VFCMADDCSH),
+    ("vfcmulcph", VFCMULCPH),
+    ("vfcmulcsh", VFCMULCSH),
+    ("vfmadd132ph", VFMADD132PH),
+    ("vfmadd132sh", VFMADD132SH),
+    ("vfmadd213ph", VFMADD213PH),
+    ("vfmadd213sh", VFMADD213SH),
+    ("vfmadd231ph", VFMADD231PH),
+    ("vfmadd231sh", VFMADD231SH),
+    ("vfmaddcph", VFMADDCPH),
+    ("vfmaddcsh", VFMADDCSH),
+    ("vfmaddsub132ph", VFMADDSUB132PH),
+    ("vfmaddsub213ph", VFMADDSUB213PH),
+    ("vfmaddsub231ph", VFMADDSUB231PH),
+    ("vfmsub132ph", VFMSUB132PH),
+    ("vfmsub132sh", VFMSUB132SH),
+    ("vfmsub213ph", VFMSUB213PH),
+    ("vfmsub213sh", VFMSUB213SH),
+    ("vfmsub231ph", VFMSUB231PH),
+    ("vfmsub231sh", VFMSUB231SH),
+    ("vfmsubadd132ph", VFMSUBADD132PH),
+    ("vfmsubadd213ph", VFMSUBADD213PH),
+    ("vfmsubadd231ph", VFMSUBADD231PH),
+    ("vfmulcph", VFMULCPH),
+    ("vfmulcsh", VFMULCSH),
+    ("vfnmadd132ph", VFNMADD132PH),
+    ("vfnmadd132sh", VFNMADD132SH),
+    ("vfnmadd213ph", VFNMADD213PH),
+    ("vfnmadd213sh", VFNMADD213SH),
+    ("vfnmadd231ph", VFNMADD231PH),
+    ("vfnmadd231sh", VFNMADD231SH),
+    ("vfnmsub132ph", VFNMSUB132PH),
+    ("vfnmsub132sh", VFNMSUB132SH),
+    ("vfnmsub213ph", VFNMSUB213PH),
+    ("vfnmsub213sh", VFNMSUB213SH),
+    ("vfnmsub231ph", VFNMSUB231PH),
+    ("vfnmsub231sh", VFNMSUB231SH),
+    ("vfpclassph", VFPCLASSPH),
+    ("vfpclasssh", VFPCLASSSH),
+    ("vgetexpph", VGETEXPPH),
+    ("vgetexpsh", VGETEXPSH),
+    ("vgetmantph", VGETMANTPH),
+    ("vgetmantsh", VGETMANTSH),
+    ("vmaxph", VMAXPH),
+    ("vmaxsh", VMAXSH),
+    ("vminph", VMINPH),
+    ("vminsh", VMINSH),
+    ("vmovsh", VMOVSH),
+    ("vmovw", VMOVW),
+    ("vmulph", VMULPH),
+    ("vmulsh", VMULSH),
+    ("vrcpph", VRCPPH),
+    ("vrcpsh", VRCPSH),
+    ("vreduceph", VREDUCEPH),
+    ("vreducesh", VREDUCESH),
+    ("vrndscaleph", VRNDSCALEPH),
+    ("vrndscalesh", VRNDSCALESH),
+    ("vrsqrtph", VRSQRTPH),
+    ("vrsqrtsh", VRSQRTSH),
+    ("vscalefph", VSCALEFPH),
+    ("vscalefsh", VSCALEFSH),
+    ("vsqrtph", VSQRTPH),
+    ("vsqrtsh", VSQRTSH),
+    ("vsubph", VSUBPH),
+    ("vsubsh", VSUBSH),
+    ("vucomish", VUCOMISH),
     ("pextrw.s", PEXTRW_S),
     ("pcmpestri64", PCMPESTRI64),
     ("pcmpestrm64", PCMPESTRM64),

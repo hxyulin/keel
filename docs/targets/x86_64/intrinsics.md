@@ -1,5 +1,33 @@
 # x86 intrinsics
 
+## Machine learning operations in IR
+
+Use `x86_avx_vpdpbusd_256` with an i32x8 accumulator, unsigned i8x32
+bytes and signed i8x32 bytes. Each four-byte group contributes one dot
+product. The final `s` in `vpdpbusds` selects signed saturation after
+accumulation. Word forms use two products per destination lane.
+
+The VEX names use `x86_avx_<mnemonic>_<bits>` for 128 and 256 bits.
+Enable `avx_vnni` for VPDPBUSD and VPDPWSSD and their saturating
+variants. Enable `avx_vnni_int8` or `avx_vnni_int16` for the remaining
+signedness combinations. In assembly, use `{evex}` to force EVEX when
+both encodings accept the same registers.
+
+The unmasked EVEX names use `x86_avx512_<mnemonic>_<bits>` for 128,
+256 and 512 bits. The narrower forms also need `avx512vl`.
+
+| Feature | IR mnemonics |
+| --- | --- |
+| `avx512_vnni` | `vpdpbusd`, `vpdpbusds`, `vpdpwssd`, `vpdpwssds` |
+| `avx512_bf16` | `vdpbf16ps`, `vcvtneps2bf16` |
+| `avx512_fp16` | `vaddph`, `vsubph`, `vmulph`, `vdivph`, `vminph`, `vmaxph` |
+
+For example, `x86_avx512_vdpbf16ps_512` takes f32x16, bf16x32 and
+bf16x32 and returns f32x16. The width on `vcvtneps2bf16` describes the
+f32 input. Assembly also supports the imported masked and scalar forms.
+The interpreter models numerical results with default floating-point
+controls. It does not maintain MXCSR exception flags.
+
 ## C intrinsic headers
 
 Keel owns `xmmintrin.h`, `emmintrin.h`, `pmmintrin.h`, `smmintrin.h`, `avxintrin.h`,

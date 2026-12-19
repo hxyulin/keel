@@ -7,13 +7,13 @@ Machine-readable form records are in [coverage.json](coverage.json).
 Legacy/VEX imported source forms: **3603**, plus **1** local extension.
 Legacy/VEX catalogue: **3563** forms; **41** imported forms excluded.
 Decoder registration enabled: **3562**; disabled by policy: **1**.
-Forms with declarative assembler candidates: **2941**.
-Public binding records: **1031**; without a direct source join: **86** (not an unsupported count).
+Forms with declarative assembler candidates: **3005**.
+Public binding records: **1047**; without a direct source join: **86** (not an unsupported count).
 Tracked compiler declarations: **45**, with **43** regular recipes and **2** hooks.
-ISA policy keys without an explicit feature classification: **69**.
+ISA policy keys without an explicit feature classification: **66**.
 
-Separate AVX-512 (F, VL, DQ, BW, CD) table: **2762** records and **539** mnemonic bindings.
-It contains **2695** EVEX records plus **67** VEX mask records already present in the legacy/VEX import.
+Separate AVX-512 (F, VL, DQ, BW, CD, VNNI, BF16, FP16) table: **3376** records and **652** mnemonic bindings.
+It contains **3309** EVEX records plus **67** VEX mask records already present in the legacy/VEX import.
 Do not add those reused VEX records to the unique-import total. These records are listed under `avx512_forms`.
 
 **Registration is not successful decoding. Candidate links are not complete operand support.**
@@ -57,9 +57,9 @@ An unclassified key is not automatically baseline; the runtime feature lookup cu
 | `AVX_IFMA` | 8 | 8 | 8 | 0 | 0 | unclassified |  |
 | `AVX_NE_CONVERT` | 16 | 16 | 16 | 0 | 0 | unclassified |  |
 | `AVX_PCLMULQDQ` | 2 | 2 | 2 | 2 | 0 | avx, pclmulqdq, xsave, osxsave |  |
-| `AVX_VNNI` | 16 | 16 | 16 | 0 | 0 | unclassified |  |
-| `AVX_VNNI_INT16` | 24 | 24 | 24 | 0 | 0 | unclassified |  |
-| `AVX_VNNI_INT8` | 24 | 24 | 24 | 0 | 0 | unclassified |  |
+| `AVX_VNNI` | 16 | 16 | 16 | 16 | 0 | avx, xsave, osxsave, avx_vnni |  |
+| `AVX_VNNI_INT16` | 24 | 24 | 24 | 24 | 0 | avx, xsave, osxsave, avx_vnni_int16 |  |
+| `AVX_VNNI_INT8` | 24 | 24 | 24 | 24 | 0 | avx, xsave, osxsave, avx_vnni_int8 |  |
 | `BMI1` | 14 | 14 | 14 | 14 | 0 | bmi1 | v3 |
 | `BMI2` | 32 | 32 | 32 | 32 | 0 | bmi2 | v3 |
 | `CET` | 17 | 17 | 17 | 2 | 0 | unclassified |  |

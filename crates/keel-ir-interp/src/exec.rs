@@ -668,6 +668,7 @@ impl<'m> Interpreter<'m> {
         }
         let length = |val: &Val| int(val).map(|(_, n)| n as u64);
         let results = match id {
+            _ if id.x86_family() == Some(keel_ir::X86Family::Ml) => vec![x86_ml(id, args)?],
             Intrinsic::Memcpy | Intrinsic::Memmove => {
                 let (dst, src, n) = (ptr(&args[0])?, ptr(&args[1])?, length(&args[2])?);
                 if n != 0 {
@@ -1163,4 +1164,88 @@ fn neon(op: keel_ir::NeonIntrinsic, ty: Type, args: &[Val]) -> Result<Val, Stop>
         }
     }
     Ok(from_lanes(shape, &acc))
+}
+
+fn x86_ml(id: Intrinsic, args: &[Val]) -> Result<Val, Stop> {
+    use half::{bf16, f16};
+    let info = id.info();
+    let shape = info.returns[0].vector().unwrap();
+    let inputs = args
+        .iter()
+        .map(|arg| vector(arg).map(|(_, v)| v))
+        .collect::<Result<Vec<_>, _>>()?;
+    let name = id.x86_ml_opcode().unwrap().to_string();
+    let bf = |x: u64| bf16::from_bits(x as u16).to_f32();
+    let ph = |x: u64| f16::from_bits(x as u16).to_f64();
+    let float = |x: u64| f32::from_bits(x as u32);
+    let mut out = Vec::new();
+    for i in 0..usize::from(shape.lanes()) {
+        let x = inputs[0][i];
+        out.push(match name.as_str() {
+            "vcvtneps2bf16" => {
+                if float(x).is_subnormal() {
+                    (x >> 16) & 0x8000
+                } else {
+                    bf16::from_f32(float(x)).to_bits().into()
+                }
+            }
+            "vdpbf16ps" => {
+                let mut sum = flush_subnormal(float(x));
+                for j in [2 * i + 1, 2 * i] {
+                    sum = flush_subnormal(
+                        flush_subnormal(bf(inputs[1][j]))
+                            .mul_add(flush_subnormal(bf(inputs[2][j])), sum),
+                    );
+                }
+                sum.to_bits().into()
+            }
+            op if op.starts_with("vpdp") => {
+                // The suffix gives source signedness, then d or ds for wrapping or saturation.
+                let spec = op.as_bytes();
+                let bits = if spec[4] == b'b' { 8 } else { 16 };
+                let count = 32 / bits;
+                let mut sum = x as i32 as i64;
+                for j in i * count..(i + 1) * count {
+                    let lane = |k: usize| {
+                        if spec[4 + k] == b's' {
+                            signed(inputs[k][j].into(), bits as u32) as i64
+                        } else {
+                            inputs[k][j] as i64
+                        }
+                    };
+                    sum += lane(1) * lane(2);
+                }
+                if op.ends_with("ds") {
+                    sum = sum.clamp(i32::MIN.into(), i32::MAX.into());
+                }
+                u64::from(sum as u32)
+            }
+            op => {
+                let (a, b) = (ph(x), ph(inputs[1][i]));
+                let val = match op {
+                    "vaddph" => a + b,
+                    "vsubph" => a - b,
+                    "vmulph" => a * b,
+                    "vdivph" => a / b,
+                    "vminph" => {
+                        if a < b {
+                            a
+                        } else {
+                            b
+                        }
+                    }
+                    "vmaxph" => {
+                        if a > b {
+                            a
+                        } else {
+                            b
+                        }
+                    }
+                    _ => return unsupported(format!("{id}")),
+                };
+                f16::from_f64(val).to_bits().into()
+            }
+        });
+    }
+    Ok(from_lanes(shape, &out))
 }
