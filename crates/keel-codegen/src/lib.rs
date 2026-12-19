@@ -29,6 +29,7 @@ pub use emission::{BackendMode, CodegenGoal, EmissionOptions, StackFrameWarning,
 mod fold;
 mod integer_division;
 mod kinds;
+mod loop_constants;
 mod lowering;
 mod metadata;
 mod outlining;

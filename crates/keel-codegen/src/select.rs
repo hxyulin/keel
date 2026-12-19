@@ -171,6 +171,7 @@ impl OperandTable {
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum MaskTestSource {
+    Registers(Value, Value),
     Register(Value),
     Memory { addr: Value, ty: Type },
 }
@@ -497,6 +498,26 @@ impl Selection {
                         continue;
                     }
                     if !valid(func.value_type(masked), mask, zero.is_none()) {
+                        // A wide mask already available outside this block can
+                        // feed TEST directly. Keep both inputs live at the branch.
+                        let rhs = func.resolve(inputs[side]);
+                        if cover == Cover::X86MaskTest
+                            && matches!(func.inst_data(root), InstData::Brif { .. })
+                            && func.value_type(masked) == Type::I64
+                            && let ValueDef::Result(def, 0) = func.value_def(rhs)
+                            && func.inst_block(def) != block
+                            && !self.covered(def)
+                            && self.is_free_with_raw_operands(func, and)
+                        {
+                            let mut operands = self.operands(func, root);
+                            operands.splice(..1, [source, rhs]);
+                            self.set_operands(root, operands);
+                            self.claim(cover, root);
+                            self.mask_tests
+                                .insert(root, (MaskTestSource::Registers(source, rhs), mask));
+                            self.cover(and);
+                            break;
+                        }
                         continue;
                     }
                     self.claim(cover, root);

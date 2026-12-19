@@ -69,6 +69,11 @@ Do not combine `-march` with `--cpu-level`. Other architecture names, including
 Default register allocation reserves r10 and r11. Eligible scalar leaves in
 the Size preset can also allocate r11 and rdx.
 
+At `-O2` and `-O3`, the backend moves 64-bit integer constants that need
+a full-width `movabs` out of call-free loops of one or two blocks when
+every iteration needs them. Equal constants share a value in the block
+before the loop. Larger loops keep the shorter register lifetimes.
+
 Word-comparison loops align their headers. Interior compare blocks retain
 their natural placement so the loop does not execute alignment padding between
 its bounds check and the loads. A copy-free conditional backedge branches
@@ -391,8 +396,9 @@ a named [cover](../../compiler/design.md) that `--isel all,-<name>` turns off:
   is adjacent apart from constants and the immediate fits the load's width.
   The memory operand reads the full original width.
   Only constants may sit between AND and its sole user. Selection runs before
-  compare/branch/select fusion. Shared AND results and masks that need a
-  register keep the AND.
+  compare/branch/select fusion. A branch can also use a register-register
+  TEST when a 64-bit mask does not fit an immediate and comes from another
+  block. Shared AND results keep the AND.
 - **Signed loads.** An ordinary i8, i16 or i32 load followed by a sign extension
   to i32 or i64, with one use of the loaded value and identical source locations,
   becomes one `movsx` or `movsxd` with a memory operand. The address is read

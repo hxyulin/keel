@@ -508,6 +508,22 @@ pub(crate) fn compile_output<'module>(
         });
         let lowered = vector::lower(&promoted, features);
         let func = crate::schedule::prepare(&lowered, emission.pressure_schedule);
+        let func = crate::loop_constants::hoist(
+            func,
+            emission.goal == crate::CodegenGoal::Speed
+                && pipeline.allocator.uses_bounded_allocation(),
+            // A movabs is one instruction. Keep its extra live range
+            // within a loop header and at most one latch block.
+            2,
+            |data| match *data {
+                InstData::Iconst { ty: Type::I64, imm }
+                    if i32::try_from(imm).is_err() && u32::try_from(imm).is_err() =>
+                {
+                    Some((Type::I64, imm as u64))
+                }
+                _ => None,
+            },
+        );
         let mut compiler = FunctionCompiler::new(
             &func,
             &function_symbols,
@@ -5348,6 +5364,11 @@ impl<'a> FunctionCompiler<'a> {
             return false;
         };
         match source {
+            crate::select::MaskTestSource::Registers(lhs, rhs) => {
+                let a = self.use_reg(lhs, self.scratch0());
+                let b = self.use_reg(rhs, self.scratch1());
+                self.emit(Opcode::Test, [asm_arg(r64(a)), asm_arg(r64(b))]);
+            }
             crate::select::MaskTestSource::Register(value) => {
                 let ty = plan::mask_test_type(self.ty(value), mask, self.goal)
                     .expect("selected mask test has an encodable immediate");

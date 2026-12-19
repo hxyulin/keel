@@ -39,6 +39,62 @@ block3(v7: i32):
 }
 
 #[test]
+fn loop_mask_stays_live_through_the_branch_and_its_edge_arguments() {
+    let source = "func @shift_until_high(i64) -> i64 cc(c) {
+block0(v0: i64):
+ jump block1(v0)
+block1(v1: i64):
+ v2 = iconst.i64 -9187201950435737472
+ v3 = and v1, v2
+ brif v3, block3(v1), block2
+block2:
+ v4 = iadd v1, v1
+ brif v4, block1(v4), block3(v4)
+block3(v5: i64):
+ return v5
+}";
+    let emit =
+        |src, tier, pools| compile(src, &SelectionTier::Full, tier, pools, Features::default());
+    let registers = &keel_codegen::x86_64::REGISTERS;
+    let (plain, _) = emit(source, AllocationTier::Full, registers);
+    assert!(plain.contains("\tand\t"), "{plain}");
+    // An extra block on the backedge makes the loop too large to hoist.
+    let longer = source.replace("block2:", "block2:\n jump block4\nblock4:");
+    let (text, _) = emit(&longer, AllocationTier::Bounded, registers);
+    assert!(text.contains("\tand\t"), "{text}");
+
+    for (name, pools) in [("registers", registers), ("spills", &EMPTY)] {
+        let (text, object) = emit(source, AllocationTier::Bounded, pools);
+        let (entry, body) = text.split_once(".Lshift_until_high_block1:").unwrap();
+        assert!(!body.contains("\tand\t"), "{text}");
+        assert!(body.contains("\ttest\t"), "{text}");
+        if !pools.caller_saved.is_empty() {
+            assert!(entry.contains("\tmovabs\t"), "{text}");
+            assert!(!body.contains("\tmovabs\t"), "{text}");
+        }
+        keel_test_support::native_program!(format!("loop-mask-{name}"))
+            .file("shift.o", object)
+            .file(
+                "oracle.c",
+                r#"
+#include <stdint.h>
+uint64_t shift_until_high(uint64_t);
+int main(void) {
+    if (shift_until_high(0) != 0) return 1;
+    for (int i = 0; i < 64; ++i) {
+        uint64_t x = UINT64_C(1) << i;
+        if (shift_until_high(x) != (x << (7 - i % 8))) return 2;
+    }
+    return shift_until_high(UINT64_MAX) != UINT64_MAX;
+}
+"#,
+            )
+            .link(["oracle.c", "shift.o"])
+            .check();
+    }
+}
+
+#[test]
 fn size_tests_use_the_narrowest_exact_width() {
     use keel_test_support::native_program;
 
