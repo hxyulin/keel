@@ -365,6 +365,36 @@ fn comparison_canonicalization_exposes_aarch64_immediates() {
 }
 
 #[test]
+fn rotated_xor_keeps_shared_cross_block_and_variable_rotations_separate() {
+    let source = "func @f(i64, i64) -> i64 {
+block0(v0:i64, v1:i64):
+ v2 = iconst.i64 13
+ v3 = rotl v0, v2
+ v4 = xor v1, v3
+ return v4
+}";
+    let target = Target::Aarch64AppleDarwin;
+    let fused = asm(source, target);
+    assert!(fused.contains(", ror #51"), "{fused}");
+    assert!(!fused.contains("\tror\t"), "{fused}");
+    for separate in [
+        source.replace("return v4", "v5 = iadd v4, v3\n return v5"),
+        source.replace("v4 = xor", "jump block1\nblock1:\n v4 = xor"),
+    ] {
+        let output = asm(&separate, target);
+        assert!(
+            output
+                .lines()
+                .any(|l| l.starts_with("\tror\t") && l.ends_with("#51")),
+            "{output}"
+        );
+        assert!(!output.contains(", ror #"), "{output}");
+    }
+    let variable = asm(&source.replace("rotl v0, v2", "rotl v0, v1"), target);
+    assert!(!variable.contains(", ror #"), "{variable}");
+}
+
+#[test]
 fn scalar_immediate_rotates_mask_counts_and_preserve_shared_literals() {
     use keel_codegen::cover::Cover;
     use std::{fmt::Write as _, fs, process::Command};
@@ -376,7 +406,10 @@ fn scalar_immediate_rotates_mask_counts_and_preserve_shared_literals() {
         for op in ["rotl", "rotr"] {
             for (index, count) in counts.into_iter().enumerate() {
                 let name = format!("f{width}_{op}_{index}");
-                writeln!(source, "func @{name}(i{width}) -> i{width} cc(c) {{\nblock0(v0:i{width}):\n v1 = iconst.i{width} {count}\n v2 = {op} v0, v1\n v3 = xor v2, v1\n return v3\n}}").unwrap();
+                // Exercise a rotated XOR operand and a standalone ROR with
+                // the same count, which is also a live input to the XOR.
+                let operands = if op == "rotl" { "v2, v1" } else { "v1, v2" };
+                writeln!(source, "func @{name}(i{width}) -> i{width} cc(c) {{\nblock0(v0:i{width}):\n v1 = iconst.i{width} {count}\n v2 = {op} v0, v1\n v3 = xor {operands}\n v4 = {op} v3, v1\n return v4\n}}").unwrap();
                 writeln!(driver, "extern uint{width}_t {name}(uint{width}_t);").unwrap();
                 let amount = count as u64 & u64::from(width - 1);
                 let other = (u64::from(width) - amount) & u64::from(width - 1);
@@ -385,7 +418,7 @@ fn scalar_immediate_rotates_mask_counts_and_preserve_shared_literals() {
                 } else {
                     format!("(v>>{amount})|(v<<{other})")
                 };
-                writeln!(calls, "{{uint{width}_t v=(uint{width}_t)x; uint{width}_t expected=({expression})^(uint{width}_t)({count}LL); if({name}(v)!=expected)return 1;}}").unwrap();
+                writeln!(calls, "{{uint{width}_t v=(uint{width}_t)x; v=({expression})^(uint{width}_t)({count}LL); uint{width}_t expected=({expression}); if({name}((uint{width}_t)x)!=expected)return 1;}}").unwrap();
             }
         }
     }
@@ -403,6 +436,11 @@ fn scalar_immediate_rotates_mask_counts_and_preserve_shared_literals() {
             assert_eq!(rotates.len(), 32);
             assert!(rotates.iter().all(|l| l.contains('#')), "{rotates:?}");
         }
+        let fused = assembly
+            .lines()
+            .filter(|line| line.starts_with("\teor\t") && line.contains(", ror #"))
+            .count();
+        assert_eq!(fused, if index == 0 { 32 } else { 0 }, "{assembly}");
         if Target::host() == Some(Target::Aarch64AppleDarwin) {
             let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
                 .join(format!("rotate-immediate-{index}"));

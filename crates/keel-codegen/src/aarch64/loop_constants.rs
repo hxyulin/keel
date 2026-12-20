@@ -32,13 +32,30 @@ fn long_constant(data: &InstData) -> Option<(Type, u64)> {
     }
 }
 
-pub(super) fn hoist(func: Cow<'_, Function>, enabled: bool) -> Cow<'_, Function> {
-    crate::loop_constants::hoist(func, enabled, usize::MAX, long_constant)
+pub(super) fn hoist(
+    func: Cow<'_, Function>,
+    enabled: bool,
+    goal: crate::CodegenGoal,
+) -> Cow<'_, Function> {
+    // Long masks can take four instructions each. Limit the extra live
+    // ranges to eight even when every mask has a distinct value.
+    crate::loop_constants::hoist(
+        func,
+        enabled,
+        usize::MAX,
+        if goal == crate::CodegenGoal::Speed {
+            8
+        } else {
+            0
+        },
+        long_constant,
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::CodegenGoal::{Size, Speed};
     use crate::loop_constants::LIMIT;
     use keel_ir::{Block, EntityRef};
 
@@ -77,7 +94,7 @@ block4:
     #[test]
     fn constants_of_every_iteration_leave_a_call_free_loop() {
         let func = parse(&LOOP.replace("CALL", ""));
-        let output = hoist(Cow::Borrowed(&func), true);
+        let output = hoist(Cow::Borrowed(&func), true, Speed);
         let long = |block| {
             let insts = output.block_insts(Block::new(block)).iter();
             insts
@@ -88,14 +105,66 @@ block4:
         // addend stays.
         assert_eq!([0, 1, 2, 3].map(long), [2, 0, 1, 0]);
         assert!(matches!(
-            hoist(Cow::Borrowed(&func), false),
+            hoist(Cow::Borrowed(&func), false, Speed),
             Cow::Borrowed(_)
         ));
         let calls = parse(&LOOP.replace("CALL", "call @sink(v11)"));
         assert!(matches!(
-            hoist(Cow::Borrowed(&calls), true),
+            hoist(Cow::Borrowed(&calls), true, Speed),
             Cow::Borrowed(_)
         ));
+    }
+
+    #[test]
+    fn only_a_large_guarded_body_can_speculate_integer_constants_for_speed() {
+        let build = |steps: usize, extra: usize| {
+            let chain = |start, n| {
+                (start..start + n)
+                    .map(|v: usize| format!(" v{} = iadd v{v}, v1\n", v + 1))
+                    .collect::<String>()
+            };
+            parse(&format!(
+                "func @f(i64) -> i64 {{
+block0(v0: i64):
+ jump block1(v0, v0)
+block1(v1: i64, v2: i64):
+ v3 = iconst.i64 1
+ v4 = icmp.ugt v1, v3
+ brif v4, block2, block3(v2)
+block2:
+ v5 = iconst.i64 305419896
+ v6 = iconst.i64 3735928559
+ v7 = iadd v2, v5
+ v8 = imul v7, v6
+{} jump block3(v{})
+block3(v30: i64):
+{} v50 = isub v1, v3
+ brif v50, block1(v50, v{}), block4
+block4:
+ return v30
+}}",
+                chain(8, steps),
+                8 + steps,
+                chain(30, extra),
+                30 + extra
+            ))
+        };
+        // Sixteen instructions can pay for two four-move constants.
+        let func = build(11, 0);
+        let output = hoist(Cow::Borrowed(&func), true, Speed);
+        let entry = output.entry_block().unwrap();
+        assert_eq!(output.block_insts(entry).len(), 3);
+        assert!(matches!(
+            hoist(Cow::Borrowed(&func), true, Size),
+            Cow::Borrowed(_)
+        ));
+        // One instruction too short, or only half of the loop.
+        for small in [build(10, 0), build(11, 11)] {
+            assert!(matches!(
+                hoist(Cow::Borrowed(&small), true, Speed),
+                Cow::Borrowed(_)
+            ));
+        }
     }
 
     #[test]
@@ -112,7 +181,7 @@ block4:
         for inst in [before, constant, after] {
             func.set_inst_loc(inst, Some(point));
         }
-        let moved = hoist(Cow::Borrowed(&func), true);
+        let moved = hoist(Cow::Borrowed(&func), true, Speed);
         assert_eq!(moved.inst_block(constant), Block::new(0));
         assert_eq!(moved.inst_loc(constant), None);
         for inst in [before, after] {
@@ -125,7 +194,7 @@ block4:
         ] {
             func.set_inst_loc(inst, loc);
             assert!(matches!(
-                hoist(Cow::Borrowed(&func), true),
+                hoist(Cow::Borrowed(&func), true, Speed),
                 Cow::Borrowed(_)
             ));
             func.set_inst_loc(inst, Some(point));
@@ -155,7 +224,7 @@ block4:
         }
         source += &format!("block{}(v2: i64, v3: f64):\n return v3\n}}", loops + 1);
         let func = parse(&source);
-        let output = hoist(Cow::Borrowed(&func), true);
+        let output = hoist(Cow::Borrowed(&func), true, Speed);
         let entry = output.entry_block().unwrap();
         assert_eq!(output.block_insts(entry).len(), LIMIT + 1);
     }

@@ -1023,7 +1023,9 @@ every possible input has a table slot. It adds at most two default entries, cost
 at most eight bytes in exchange for two ARM instructions. Unknown ranges keep
 the original check. Functions with inline assembly or explicit flag observers
 also retain it. `aarch64-rotate-immediate` selects masked constant i32/i64
-rotations as immediate ROR, leaving a shared count literal live for other uses.
+rotations as immediate ROR. A single-use rotation feeding either side of XOR
+in the same block can use EOR with a rotated register operand. Shared rotations
+stay materialized and a shared count literal remains live for its other uses.
 Both covers support the existing `--isel` ablation controls and need tree selection.
 
 **Tree selection on the SSA DAG.** `keel-codegen/patterns.txt` describes

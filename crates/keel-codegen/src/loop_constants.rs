@@ -13,11 +13,13 @@ use keel_ir::{Block, Function, FunctionOptLevel, InsertPoint, Inst, InstData, Ty
 pub(crate) const LIMIT: usize = 64;
 
 /// Computes each long constant that every iteration of a call-free loop needs
-/// before the loop. Equal constants of one block share a value.
+/// before the loop. A target may also speculate a bounded group from a
+/// guarded loop body. Equal constants of one block share a value.
 pub(crate) fn hoist(
     func: Cow<'_, Function>,
     enabled: bool,
     max_loop_blocks: usize,
+    guarded_limit: usize,
     long_constant: impl Fn(&InstData) -> Option<(Type, u64)>,
 ) -> Cow<'_, Function> {
     if !enabled
@@ -79,16 +81,38 @@ pub(crate) fn hoist(
         let Some(outside) = outside else {
             continue;
         };
-        let every_iteration = |&block: &Block| {
-            constants.contains_key(&block)
-                && natural.latches.iter().all(|&l| dom.dominates(block, l))
+        // An early continue can bypass the main computation. Speculate
+        // only in a dedicated preheader, and only from the one block
+        // containing more instructions than the rest of the loop combined.
+        let mut loop_size = None;
+        let profitable = |&block: &Block| {
+            let Some(group) = constants.get(&block) else {
+                return false;
+            };
+            if natural.latches.iter().all(|&l| dom.dominates(block, l)) {
+                return true;
+            }
+            // A long integer can take four moves. Keep speculative
+            // setup to at most half the body's IR instruction count.
+            let body = func.block_insts(block).len();
+            if natural.preheader != Some(outside)
+                || !(2..=guarded_limit.min(body / 8)).contains(&group.len())
+                || !group
+                    .iter()
+                    .all(|&inst| matches!(func.inst_data(inst), InstData::Iconst { .. }))
+            {
+                return false;
+            }
+            let size = loop_size.get_or_insert_with(|| {
+                natural
+                    .blocks
+                    .iter()
+                    .map(|&b| func.block_insts(b).len())
+                    .sum::<usize>()
+            });
+            body > *size / 2
         };
-        let from: Vec<Block> = natural
-            .blocks
-            .iter()
-            .copied()
-            .filter(every_iteration)
-            .collect();
+        let from: Vec<Block> = natural.blocks.iter().copied().filter(profitable).collect();
         // Across a call, the constant takes a callee-saved register or a
         // spill slot, which costs as much as it saves.
         if from.is_empty()

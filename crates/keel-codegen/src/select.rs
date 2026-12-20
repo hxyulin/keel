@@ -28,6 +28,7 @@ pub enum Machine {
     ShiftAnd,
     ShiftOr,
     ShiftXor,
+    RotateXor,
     Lea,
     /// X86-only modular x * 3 + signed disp32, with one allocated input.
     LeaMul3 {
@@ -116,6 +117,30 @@ pub(crate) struct IndexedAddress {
     /// AArch64 only: `index` is an i32 that the access sign-extends (`true`,
     /// SXTW) or zero-extends (`false`, UXTW) to 64 bits before scaling.
     pub extend: Option<bool>,
+}
+
+/// Standalone ROR and a rotated logical operand use the same masked count.
+fn aarch64_rotate_immediate(func: &Function, inst: Inst) -> Option<(Value, u8)> {
+    let InstData::Binary {
+        op: op @ (BinaryOp::Rotl | BinaryOp::Rotr),
+        args: [value, count],
+    } = *func.inst_data(inst)
+    else {
+        return None;
+    };
+    let value = func.resolve(value);
+    let mask = match func.value_type(value) {
+        Type::I32 => 31,
+        Type::I64 => 63,
+        _ => return None,
+    };
+    let amount = crate::fold::iconst(func, count)? as u8;
+    let right = if op == BinaryOp::Rotl {
+        amount.wrapping_neg()
+    } else {
+        amount
+    };
+    Some((value, right & mask))
 }
 
 /// For 64-bit x86 addresses the masked shift must encode a scale of 1, 2, 4 or 8.
@@ -1538,40 +1563,14 @@ impl Selection {
                 }
                 if target == Target::Aarch64
                     && plan.enabled(Cover::Aarch64RotateImmediate)
-                    && let InstData::Binary {
-                        op: BinaryOp::Rotl | BinaryOp::Rotr,
-                        args,
-                    } = *func.inst_data(inst)
-                    && matches!(
-                        func.value_type(func.resolve(args[0])),
-                        Type::I32 | Type::I64
-                    )
-                    && let Some(count) = crate::fold::iconst(func, args[1])
+                    && let Some((value, amount)) = aarch64_rotate_immediate(func, inst)
                 {
-                    let width = if func.value_type(func.resolve(args[0])) == Type::I64 {
-                        64
-                    } else {
-                        32
-                    };
-                    let right = if matches!(
-                        func.inst_data(inst),
-                        InstData::Binary {
-                            op: BinaryOp::Rotl,
-                            ..
-                        }
-                    ) {
-                        count.wrapping_neg()
-                    } else {
-                        count
-                    };
                     plan.claim(Cover::Aarch64RotateImmediate, inst);
                     plan.matches.insert(
                         inst,
                         Match {
-                            machine: Machine::RorImmediate {
-                                amount: (right as u64 & (width - 1)) as u8,
-                            },
-                            args: vec![func.resolve(args[0])],
+                            machine: Machine::RorImmediate { amount },
+                            args: vec![value],
                             shift: 0,
                         },
                     );
@@ -2009,35 +2008,48 @@ impl Selection {
                         if child_op != rule.child {
                             continue;
                         }
-                        let shift = if child_op == BinaryOp::Shl {
-                            let Some(k) = crate::fold::iconst(func, child_args[1]) else {
-                                continue;
-                            };
-                            // IR masks shift counts by the operand width.
-                            let child_ty = func.value_type(func.resolve(child_args[0]));
-                            let k = (k as u64 & (child_ty.bytes().unwrap() as u64 * 8 - 1)) as u8;
-                            if target == Target::X86 && k > 3 {
-                                continue;
+                        let shift = match child_op {
+                            BinaryOp::Rotl | BinaryOp::Rotr => {
+                                if !plan.enabled(Cover::Aarch64RotateImmediate) {
+                                    continue;
+                                }
+                                let Some((_, amount)) = aarch64_rotate_immediate(func, child)
+                                else {
+                                    continue;
+                                };
+                                plan.claim(Cover::Aarch64RotateImmediate, inst);
+                                Some(amount)
                             }
-                            k
-                        } else {
-                            0
+                            BinaryOp::Shl => {
+                                let Some(k) = crate::fold::iconst(func, child_args[1]) else {
+                                    continue;
+                                };
+                                // IR masks shift counts by the operand width.
+                                let child_ty = func.value_type(func.resolve(child_args[0]));
+                                let k =
+                                    (k as u64 & (child_ty.bytes().unwrap() as u64 * 8 - 1)) as u8;
+                                if target == Target::X86 && k > 3 {
+                                    continue;
+                                }
+                                Some(k)
+                            }
+                            _ => None,
                         };
-                        // Allocate leaves only after all legality checks pass.
-                        let mut leaves =
-                            Vec::with_capacity(if child_op == BinaryOp::Shl { 2 } else { 3 });
-                        leaves.push(func.resolve(args[1 - side]));
-                        leaves.push(func.resolve(child_args[0]));
-                        if child_op != BinaryOp::Shl {
-                            leaves.push(func.resolve(child_args[1]));
-                        }
+                        // Immediate operands need no register at the root.
+                        let a = func.resolve(args[1 - side]);
+                        let b = func.resolve(child_args[0]);
+                        let leaves = if shift.is_some() {
+                            vec![a, b]
+                        } else {
+                            vec![a, b, func.resolve(child_args[1])]
+                        };
                         plan.cover(child);
                         plan.matches.insert(
                             inst,
                             Match {
                                 machine: rule.machine,
                                 args: leaves,
-                                shift,
+                                shift: shift.unwrap_or(0),
                             },
                         );
                         break 'rules;

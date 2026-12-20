@@ -641,6 +641,7 @@ pub(crate) fn compile_output<'module>(
             // A movabs is one instruction. Keep its extra live range
             // within a loop header and at most one latch block.
             2,
+            0,
             |data| match *data {
                 InstData::Iconst { ty: Type::I64, imm }
                     if i32::try_from(imm).is_err() && u32::try_from(imm).is_err() =>

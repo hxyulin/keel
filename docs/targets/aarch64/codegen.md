@@ -747,7 +747,12 @@ original loads. This combines the two original footprints without an extra read.
 
 With pressure scheduling enabled or in Size mode, a constant that takes at
 least two instructions is computed before a loop when every iteration needs it
-and the loop makes no calls. Equal constants then share a register. Across a
+and the loop makes no calls. For speed, pressure scheduling also moves a
+group of two to eight long integer constants out of a guarded block when
+that block contains more than half the loop's instructions and the loop has
+a dedicated preheader. The block needs at least eight IR instructions per
+constant to limit setup cost when the guard skips it. Equal constants then
+share a register. Across a
 call the constant would take a callee-saved register or a spill slot. In the
 same two cases a step such as `p + 8` moves below the last use of `p` in its
 block when `p` ends there. The step then reuses the register of `p`, and the

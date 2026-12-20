@@ -299,7 +299,7 @@ fn schedule(func: &Function, emission: crate::EmissionOptions) -> std::borrow::C
     } else {
         crate::schedule::prepare(func, emission.pressure_schedule)
     };
-    let func = loop_constants::hoist(func, size || emission.pressure_schedule);
+    let func = loop_constants::hoist(func, size || emission.pressure_schedule, emission.goal);
     let preset =
         size && crate::emission::function_goal(&func.attrs, emission.goal) == emission.goal;
     let pairs = pairs_memory(&func, preset || emission.pressure_schedule);
@@ -2189,12 +2189,13 @@ impl<'a> FunctionCompiler<'a> {
                 self.mach(op, [(rd).into(), (rb).into(), (rc).into(), (ra).into()]);
             }
             machine => {
-                let op = match machine {
-                    Machine::ShiftAdd => "add",
-                    Machine::ShiftSub => "sub",
-                    Machine::ShiftAnd => "and",
-                    Machine::ShiftOr => "orr",
-                    Machine::ShiftXor => "eor",
+                let (op, shift) = match machine {
+                    Machine::ShiftAdd => ("add", "lsl"),
+                    Machine::ShiftSub => ("sub", "lsl"),
+                    Machine::ShiftAnd => ("and", "lsl"),
+                    Machine::ShiftOr => ("orr", "lsl"),
+                    Machine::ShiftXor => ("eor", "lsl"),
+                    Machine::RotateXor => ("eor", "ror"),
                     _ => unreachable!(),
                 };
                 self.mach(
@@ -2203,7 +2204,7 @@ impl<'a> FunctionCompiler<'a> {
                         (rd).into(),
                         (ra).into(),
                         (rb).into(),
-                        Arg::shift("lsl", matched.shift),
+                        Arg::shift(shift, matched.shift),
                     ],
                 );
             }

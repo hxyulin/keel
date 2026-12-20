@@ -7,6 +7,8 @@ Aarch64 Isub Shl ShiftSub false
 Aarch64 And Shl ShiftAnd true
 Aarch64 Or Shl ShiftOr true
 Aarch64 Xor Shl ShiftXor true
+Aarch64 Xor Rotl RotateXor true
+Aarch64 Xor Rotr RotateXor true
 X86 Iadd Shl Lea true
 X86 Ptradd Shl Lea false
 
