@@ -133,6 +133,7 @@ mod dispatch_tail;
 mod early_copies;
 mod entry_shortcut;
 mod extended_add;
+mod guarded_reduction;
 pub(crate) mod indexed_address;
 mod integer_neon;
 mod intrinsic;
@@ -298,6 +299,11 @@ fn schedule(func: &Function, emission: crate::EmissionOptions) -> std::borrow::C
         crate::schedule::sink(func)
     } else {
         crate::schedule::prepare(func, emission.pressure_schedule)
+    };
+    let func = if emission.pressure_schedule && emission.goal == crate::CodegenGoal::Speed {
+        guarded_reduction::prepare(func)
+    } else {
+        func
     };
     let func = loop_constants::hoist(func, size || emission.pressure_schedule, emission.goal);
     let preset =

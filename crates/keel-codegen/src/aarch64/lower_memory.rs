@@ -6,6 +6,72 @@ use super::*;
 pub(super) type Word = (Option<Value>, i64);
 
 impl FunctionCompiler<'_> {
+    // The allocator must already have reused the dying base for its
+    // increment. Otherwise writeback could clobber a still-live address.
+    fn post_index_load(&mut self, inst: Inst) -> bool {
+        let f = self.func;
+        let InstData::Load {
+            ty: ty @ (Type::I32 | Type::I64 | Type::Ptr),
+            addr,
+            flags,
+        } = *f.inst_data(inst)
+        else {
+            return false;
+        };
+        if !self.memory_pairs
+            || self.size_optimized
+            || flags.volatile
+            || f.inst_loc(inst).is_some()
+            || !self.selection.is_free(inst)
+            || self.selection.has_operand_override(inst)
+            || self.alloc.edits.instruction_index(inst).is_some()
+        {
+            return false;
+        }
+        let Some(&next) = f
+            .block_insts(f.inst_block(inst))
+            .get(f.inst_index(inst) + 1)
+        else {
+            return false;
+        };
+        let InstData::Binary {
+            op: BinaryOp::Ptradd,
+            args: [base, step],
+        } = *f.inst_data(next)
+        else {
+            return false;
+        };
+        let addr = f.resolve(addr);
+        if f.resolve(base) != addr
+            || !self.selection.is_free(next)
+            || self.alloc.edits.instruction_index(next).is_some()
+            || f.inst_loc(next).is_some()
+        {
+            return false;
+        }
+        let Some(offset @ -256..=255) = crate::fold::iconst(f, step) else {
+            return false;
+        };
+        let (Some(Loc::Reg(a)), Some(Loc::Reg(d))) =
+            (self.alloc.loc(addr), self.alloc.loc(f.first_result(inst)))
+        else {
+            return false;
+        };
+        if a == d || self.alloc.loc(f.first_result(next)) != Some(Loc::Reg(a)) {
+            return false;
+        }
+        self.mach(
+            "ldr",
+            [
+                reg(d, ty).into(),
+                Address::base(Reg::x(a)).into(),
+                Arg::imm(offset),
+            ],
+        );
+        self.paired_memory_second = Some(next);
+        true
+    }
+
     /// Pair consecutive scalar or vector accesses when their fault flags permit it.
     /// Pair operands must already have registers, with distinct load results.
     fn pair_memory(&mut self, inst: Inst) -> bool {
@@ -301,7 +367,7 @@ impl FunctionCompiler<'_> {
 
     /// Variadic arguments, loads, stores, atomic operations and fences.
     pub(super) fn memory_inst(&mut self, inst: Inst, result: Option<Value>) {
-        if self.pair_memory(inst) {
+        if self.pair_memory(inst) || self.post_index_load(inst) {
             return;
         }
         let func = self.func;

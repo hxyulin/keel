@@ -102,9 +102,10 @@ pub struct EmissionOptions {
     /// producer's markers; sharing is on by default.
     pub separate_slots: bool,
     /// Bounded integer scheduling before target selection. Library callers opt in;
-    /// the CLI enables it at -O2/-O3. Debug functions, inline assembly and exceptional control flow
-    /// retain their original order. Does not change memory operation order.
-    /// On AArch64 the size goal sinks steps and places loop constants without it.
+    /// the CLI enables it at -O2/-O3. Local scheduling preserves memory
+    /// order. AArch64 speed builds can also move invariant loads out of
+    /// read-only sums behind their original guards, respecting fault flags.
+    /// The AArch64 size goal sinks steps and places loop constants without it.
     pub pressure_schedule: bool,
     /// Order blocks by estimated frequencies in functions without a profile,
     /// so that likely paths fall through and traps, landing pads and calls of

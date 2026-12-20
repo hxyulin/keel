@@ -825,6 +825,24 @@ it can complete a reduction before an ordinary call. Debug locations, function
 policies requesting None/Fast/Size, inline assembly, EH, returns-twice and opaque
 intrinsics disable it. Producer facts survive moves.
 
+With pressure scheduling and the Speed goal, AArch64 also handles a
+read-only sum over an unsigned zero-based range. An invariant branch
+must contribute zero on one path and enter a block with reusable loads
+and arithmetic on the other. Test the trip count before the guard, then
+run the setup only on the active path. The loop branches from the latch back
+to the probe body, so the hot path no longer tests the guard on each
+iteration. The old header joins all exits with the final index and sum.
+Stores, volatile accesses, calls, inline assembly and extra exits in the
+loop prevent this transformation. Loads with precise faults keep their order.
+
+For a unit-stride stream the loop can carry a pointer alongside the
+integer counter. A scalar load and an adjacent pointer increment can use
+post-index addressing when allocation reuses the base register and no
+register edits intervene. If no other operation observes the index, the
+counter runs from the bound to zero. The exit still receives the bound as
+the final index. Pure vector comparisons, splats and bitcasts may appear
+in the loop body.
+
 Full runs these steps; Fast shares the first two and builds one range per
 value.
 

@@ -495,3 +495,61 @@ fn scalar_immediate_rotates_mask_counts_and_preserve_shared_literals() {
         }
     }
 }
+
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+#[path = "common/native_oracle.rs"]
+mod native_oracle;
+
+#[test]
+fn guarded_sum_keeps_faults_behind_both_guards_and_advances_the_stream() {
+    use keel_codegen::{
+        CodegenPipeline, EmissionOptions, Request, SelectionTier, regalloc::AllocationTier,
+    };
+    let module = keel_ir::parse(include_str!("selection/guarded_sum.kl")).unwrap();
+    let mut emission = EmissionOptions::default();
+    emission.pressure_schedule = true;
+    emission.place_blocks = true;
+    let request = Request::new(
+        Target::Aarch64AppleDarwin,
+        CodegenPipeline {
+            selector: &SelectionTier::Full,
+            allocator: &AllocationTier::Full,
+        },
+    )
+    .emission(emission);
+    let text = request.text(&module).unwrap();
+    assert!(
+        text.lines()
+            .any(|line| line.contains("ldr\t") && line.contains("], #8")),
+        "{text}"
+    );
+    let program = request.program(&module).unwrap();
+    let object = keel_asm::assemble_program_object(&program, Default::default()).unwrap();
+    assert!(
+        object == keel_asm::assemble_object(&text).unwrap(),
+        "{text}"
+    );
+    #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+    native_oracle::PreparedOracle::new(
+        "guarded-sum",
+        r#"
+#include <stdint.h>
+typedef uint64_t U;
+extern U guarded_sum(U *, U *, U *, U, U);
+int main(void) {
+    U enabled = 1, empty = 0, key = 31, init = 17;
+    U values[] = {42, 0, 9, UINT64_MAX, 16};
+    if (guarded_sum(0, 0, 0, 0, init) != init) return 1;
+    if (guarded_sum(&empty, 0, 0, 5, init) != (init ^ 5)) return 2;
+    for (U n = 1; n <= 5; ++n) {
+        U a = key ^ init, s = init;
+        for (U i = 0; i < n; ++i) s += values[i] ^ (((a+n)*a) ^ key);
+        if (guarded_sum(&enabled, &key, values, n, init) != (s ^ n)) return 3;
+    }
+    return 0;
+}
+"#,
+        &[],
+    )
+    .run(&object, "guarded sum");
+}
