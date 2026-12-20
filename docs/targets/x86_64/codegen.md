@@ -400,8 +400,10 @@ borrow flag after subtracting one.
   leaf cannot destroy the address first. A load shared by two consumers stays
   one materialized read.
 - **Indexed addresses.** A single-use same-block `ptradd` with an i64 offset
-  becomes `[base + index * scale]` at a scalar load or store of 1, 2, 4 or 8
-  bytes. A single-use i64 shift supplies scales 1, 2, 4 or 8 after masking its
+  becomes `[base + index * scale + displacement]` at a scalar load or store of
+  1, 2, 4 or 8 bytes. A preceding single-use `ptradd` in the same block can
+  supply a signed 32-bit field offset when `offset-address` is enabled.
+  A single-use i64 shift supplies scales 1, 2, 4 or 8 after masking its
   count modulo 64. With full allocation, two indexed accesses in the same
   block can also share a shift. Both use the unshifted index directly when
   no other operand needs the shifted value. Address reloads use reserved RCX

@@ -313,6 +313,45 @@ block1:
 }
 
 #[test]
+fn x86_folds_a_single_use_field_offset_before_a_scaled_index() {
+    use keel_codegen::select::{Selection, Target as SelectTarget};
+    let src = "func @f(ptr, i64) -> i64 {
+block0(v0: ptr, v1: i64):
+ v2 = iconst.i64 32
+ v3 = ptradd v0, v2
+ v4 = iconst.i64 3
+ v5 = shl v1, v4
+ v6 = ptradd v3, v5
+ v7 = load.i64 v6
+ return v7
+}";
+    let asm = output(src, Target::X86_64LinuxGnu, SelectionOptions::ALL);
+    assert_eq!(instruction_count(&asm, "lea"), 0, "{asm}");
+    assert!(asm.contains(" * 8 + 32]"), "{asm}");
+
+    for (offset, shared, folded) in [
+        (i64::from(i32::MIN), false, true),
+        (i64::from(i32::MAX), false, true),
+        (i64::from(i32::MIN) - 1, false, false),
+        (i64::from(i32::MAX) + 1, false, false),
+        (32, true, false),
+    ] {
+        let mut src = src.replace("iconst.i64 32", &format!("iconst.i64 {offset}"));
+        if shared {
+            src = src.replace("return v7", "store v7, v3\n return v7");
+        }
+        let module = keel_ir::parse(&src).unwrap();
+        keel_ir::verify_module(&module).unwrap();
+        let f = &module.functions[0];
+        let insts = f.block_insts(f.blocks().next().unwrap());
+        let selection =
+            Selection::compute_with_options(f, SelectTarget::X86, SelectionOptions::ALL);
+        assert_eq!(selection.covered(insts[1]), folded, "{src}");
+        assert!(selection.covered(insts[4]), "{src}");
+    }
+}
+
+#[test]
 fn x86_folds_all_uses_of_a_simple_index_but_keeps_shared_complex_addresses() {
     let src = "func @f(ptr, i64, i64) -> i64 {
 block0(v0: ptr, v1: i64, v2: i64):

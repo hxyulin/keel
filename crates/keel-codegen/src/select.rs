@@ -576,20 +576,20 @@ impl Selection {
         let Some(1 | 2 | 4 | 8) = (if ty == Type::Ptr { Some(8) } else { ty.bytes() }) else {
             return false;
         };
-        let same_source = |child| match (func.inst_loc(child), func.inst_loc(inst)) {
-            (Some(_), None) => false,
-            (Some(a), Some(b)) => a.file == b.file && a.line == b.line,
-            _ => true,
+        let single_use_def = |value: Value| {
+            let ValueDef::Result(def, _) = func.value_def(value) else {
+                return None;
+            };
+            (uses[value.index()] == 1
+                && func.inst_block(def) == func.inst_block(inst)
+                && !func.is_removed(def)
+                && same_debug_line(func, def, inst))
+            .then_some(def)
         };
-        let ValueDef::Result(address, _) = func.value_def(addr) else {
+        let Some(address) = single_use_def(addr) else {
             return false;
         };
-        if uses[addr.index()] != 1
-            || func.inst_block(address) != func.inst_block(inst)
-            || self.covered(address)
-            || func.is_removed(address)
-            || !same_source(address)
-        {
+        if self.covered(address) {
             return false;
         }
         let InstData::Binary {
@@ -599,20 +599,33 @@ impl Selection {
         else {
             return false;
         };
-        let base = func.resolve(args[0]);
+        let mut base = func.resolve(args[0]);
         let offset = func.resolve(args[1]);
         // Constants continue through the existing displacement selection path.
         if func.value_type(offset) != Type::I64 || crate::fold::iconst(func, offset).is_some() {
             return false;
         }
+        // For p->items[i], the field offset precedes the variable index.
+        let mut displacement = 0;
+        if self.enabled(Cover::OffsetAddress)
+            && let Some(field) = single_use_def(base)
+            && self.is_free(field)
+            && let InstData::Binary {
+                op: BinaryOp::Ptradd,
+                args: [ptr, field_offset],
+            } = *func.inst_data(field)
+            && let Some(disp) = crate::fold::iconst(func, field_offset)
+            && let Ok(disp) = i32::try_from(disp)
+        {
+            base = func.resolve(ptr);
+            displacement = disp;
+            self.claim(Cover::OffsetAddress, field);
+            self.cover(field);
+        }
         let mut index = offset;
         let mut shift = 0;
-        if uses[offset.index()] == 1
-            && let ValueDef::Result(producer, _) = func.value_def(offset)
-            && func.inst_block(producer) == func.inst_block(inst)
+        if let Some(producer) = single_use_def(offset)
             && !self.covered(producer)
-            && !func.is_removed(producer)
-            && same_source(producer)
             && let Some((arg, amount)) = x86_scaled_index(func, producer)
         {
             index = arg;
@@ -629,7 +642,7 @@ impl Selection {
                 base,
                 index,
                 shift,
-                displacement: 0,
+                displacement,
                 extend: None,
             },
         );
