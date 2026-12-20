@@ -240,7 +240,8 @@ exists.
 - `x86_x87_init_nowait()` and `x86_x87_init_wait()` emit FNINIT or FWAIT,
   FNINIT.
 - `x86_x87_wait()` emits FWAIT.
-- `x86_mmx_emms()` emits EMMS. It marks all tags empty and sets TOP to zero,
+- The C builtin `__builtin_ia32_emms()` lowers to `x86_mmx_emms()`, which
+  emits EMMS. It marks all tags empty and sets TOP to zero,
   and keeps the other status fields, the control word and the error pointers.
   It does not zero payloads or clear exception flags. The six MMX-value
   conversions do not touch physical MMX state.

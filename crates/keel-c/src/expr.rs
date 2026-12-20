@@ -2072,6 +2072,7 @@ pub(crate) fn checked_memory_prototype(id: Intrinsic, ty: &Ty<'_>) -> bool {
 pub(crate) const X86_PARSED_BUILTINS: &[&str] = &[
     "cpu_supports",
     "cpu_init",
+    "ia32_emms",
     "ia32_pclmulqdq128",
     "ia32_pclmulqdq256",
     "ia32_pclmulqdq512",

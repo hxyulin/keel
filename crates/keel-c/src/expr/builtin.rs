@@ -36,6 +36,7 @@ impl<'a> Parser<'a> {
         self.x86_preconditions(name, base, loc)?;
         match base {
             "cpu_supports" | "cpu_init" => self.cpu_builtin(base, loc),
+            "ia32_emms" => self.x86_value(Intrinsic::X86MmxEmms, &[], loc),
             "ia32_pclmulqdq128" | "ia32_pclmulqdq256" | "ia32_pclmulqdq512" => {
                 self.pclmulqdq(base, loc)
             }
