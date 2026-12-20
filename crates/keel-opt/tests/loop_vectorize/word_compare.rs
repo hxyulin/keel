@@ -61,6 +61,29 @@ fn word_unrolling_preserves_early_exits_and_scalar_tail() {
 }
 
 #[test]
+fn word_group_distance_requires_an_unsigned_bound_on_the_entering_edge() {
+    let needs_wrap_check = |source: &str| {
+        let module = optimized_for(source, keel_opt::VectorTarget::X86Sse2);
+        let text = module.to_string();
+        assert_eq!(text.matches("load.i64").count(), 34);
+        text.contains(" = and ")
+    };
+    assert!(!needs_wrap_check(SOURCE));
+    let reversed = SOURCE
+        .replace("icmp.ult v0,v2", "icmp.ule v2,v0")
+        .replace("loop(v0,v1),end(v0)", "end(v0),loop(v0,v1)");
+    assert!(!needs_wrap_check(&reversed));
+
+    for source in [
+        SOURCE.replace("icmp.ult v0,v2", "icmp.slt v0,v2"),
+        SOURCE.replace("loop(v0,v1)", "loop(v1,v0)"),
+        SOURCE.replace("end(v0)", "loop(v0,v1)"),
+    ] {
+        assert!(needs_wrap_check(&source), "{source}");
+    }
+}
+
+#[test]
 fn x86_word_groups_stop_at_the_first_mismatch_across_128_byte_boundaries() {
     let module = optimized_for(SOURCE, keel_opt::VectorTarget::X86Sse2);
     assert_eq!(module.to_string().matches("load.i64").count(), 34);

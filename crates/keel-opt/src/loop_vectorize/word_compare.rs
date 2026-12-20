@@ -14,14 +14,7 @@ pub(crate) static LOOP_UNROLL_WORDS: crate::BuiltinPass = crate::BuiltinPass::se
         let mut changed = false;
         for block in blocks {
             if let Some(words) = analyze(f, block) {
-                // A larger group amortizes the range check and backedge
-                // across 128 bytes on x86. Each load still has its own guard.
-                let group_words = if context.target == VectorTarget::X86Sse2 {
-                    16
-                } else {
-                    4
-                };
-                unroll(f, words, group_words);
+                unroll(f, words, context.target);
                 changed = true;
             }
         }
@@ -186,7 +179,37 @@ fn analyze(f: &Function, header: Block) -> Option<WordLoop> {
     })
 }
 
-fn unroll(f: &mut Function, words: WordLoop, group_words: i64) {
+/// The guard receives every edge from the incoming terminator. Only a
+/// single arm testing the actual initial pointer can establish start <= end.
+fn ordered_entry(f: &Function, words: &WordLoop) -> bool {
+    let D::Brif { cond, dests } = f.inst_data(words.incoming) else {
+        return false;
+    };
+    let Some(test) = def(f, *cond) else {
+        return false;
+    };
+    let D::Icmp { cond, args } = *f.inst_data(test) else {
+        return false;
+    };
+    let (edge, cond) = match dests.each_ref().map(|d| d.block == words.header) {
+        [true, false] => (&dests[0], cond),
+        [false, true] => (&dests[1], cond.inverted()),
+        _ => return false,
+    };
+    let start = f.resolve(edge.args[0]);
+    let [lhs, rhs] = args.map(|v| f.resolve(v));
+    match cond {
+        IntCC::Ult | IntCC::Ule => lhs == start && rhs == words.end,
+        IntCC::Ugt | IntCC::Uge => rhs == start && lhs == words.end,
+        _ => false,
+    }
+}
+
+fn unroll(f: &mut Function, words: WordLoop, target: VectorTarget) {
+    // A larger group amortizes the range check and backedge across 128
+    // bytes on x86. Each load still has its own guard.
+    let x86 = target == VectorTarget::X86Sse2;
+    let group_words = if x86 { 16 } else { 4 };
     let mismatch_values = words.live_out.iter().map(|&(_, v)| v).collect::<Vec<_>>();
     let replacement = mismatch_values
         .iter()
@@ -213,10 +236,18 @@ fn unroll(f: &mut Function, words: WordLoop, group_words: i64) {
     let end = ptr_bits(f, guard, words.end);
     let span = iconst(f, guard, Type::I64, (group_words - 1) * WORD_BYTES);
     let limit = bin(f, guard, B::Isub, end, span);
-    let representable = cmp(f, guard, IntCC::Uge, end, span);
-    let start = ptr_bits(f, guard, initial[0]);
-    let fits = cmp(f, guard, IntCC::Ult, start, limit);
-    let fits = bin(f, guard, B::And, representable, fits);
+    let fits = if x86 && ordered_entry(f, &words) {
+        // The distance cannot wrap. Passing this test also proves that
+        // end - span is representable for every subsequent group.
+        let start = ptr_bits(f, guard, initial[0]);
+        let distance = bin(f, guard, B::Isub, end, start);
+        cmp(f, guard, IntCC::Ugt, distance, span)
+    } else {
+        let representable = cmp(f, guard, IntCC::Uge, end, span);
+        let start = ptr_bits(f, guard, initial[0]);
+        let fits = cmp(f, guard, IntCC::Ult, start, limit);
+        bin(f, guard, B::And, representable, fits)
+    };
     branch(
         f,
         guard,
