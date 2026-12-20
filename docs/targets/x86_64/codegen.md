@@ -820,12 +820,16 @@ addition to the Size IR pipeline:
   when rematerializing an operand before a conditional move. Constants that
   already fit a zero-extended or sign-extended 32-bit move keep that form.
 
-Tree selection also runs the post-allocation cleanup from this list at the
-speed goal: spill-home load reuse, constant reuse, copy forwarding, dead
-write removal, 32-bit copy and extension shortening, and load folding.
-Both goals omit a `test` of a register against itself immediately after
-`and`, `or` or `xor` writes that register at the same width. The logical
-instruction already sets the same flags. The other items stay size-only.
+With tree selection, Speed also reuses spill loads and constants, forwards
+copies, removes dead writes, shortens 32-bit copies and extensions, and
+folds loads after allocation. The other items in the list stay size-only.
+
+Both Speed and Size omit `test reg, reg` immediately after `and`, `or` or
+`xor` writes the same register at the same width. Only comments may
+intervene. A label can introduce another path with different flags.
+Testing a narrower result can also change the condition. For example,
+when `eax` holds 256, `test al, al` sets the zero flag and `test eax, eax`
+clears it.
 
 Leaf-frame removal can shorten frame-pointer backtraces, and these choices can
 cost runtime. Call sites keep SysV alignment. The last `-O` preset selects the
