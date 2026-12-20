@@ -1,6 +1,8 @@
 //! Pass aggregate arguments from SSA when the backend proves the same ABI
 //! layout. For Size, load the remaining ones before the call.
-use crate::aggregate_results::{Pieces, fold_bitcasts, join_halves, read_piece, scalar_bytes};
+use crate::aggregate_results::{
+    MAX_PROMOTION_VALUES, Pieces, fold_bitcasts, join_halves, read_piece, scalar_bytes,
+};
 use keel_ir::fxhash::{FxHashMap, FxHashSet};
 use keel_ir::{
     AbiParam, BinaryOp, Block, FuncRef, Function, InsertPoint, Inst, InstData, Intrinsic,
@@ -126,7 +128,7 @@ pub(crate) fn promote(
 ) {
     if debug
         || func.num_stack_slots() == 0
-        || func.num_values() > 100_000
+        || func.num_values() > MAX_PROMOTION_VALUES
         || func.debug_loc.is_some()
         || !func.debug_vars.is_empty()
         || func.personality.is_some()

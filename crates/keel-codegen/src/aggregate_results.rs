@@ -9,6 +9,9 @@ use keel_ir::{
     Intrinsic, Layout, MemoryFlags, Purpose, Signature, StackSlot, Type, Value, ValueDef,
 };
 
+/// Bound the shared aggregate promotion scans by the size of the input IR.
+pub(crate) const MAX_PROMOTION_VALUES: usize = 100_000;
+
 #[derive(Clone, Copy)]
 enum CallSite {
     Direct(FuncRef),
@@ -105,7 +108,7 @@ struct Home {
 pub(crate) fn promote(func: &Function, debug: bool, pieces: ResultPieces) -> Cow<'_, Function> {
     if debug
         || func.num_stack_slots() == 0
-        || func.num_values() > 100_000
+        || func.num_values() > MAX_PROMOTION_VALUES
         || func.debug_loc.is_some()
         || !func.debug_vars.is_empty()
         || func.personality.is_some()
@@ -391,7 +394,10 @@ pub(crate) fn promote_exits(
     };
     if debug
         || !matches!(goal, crate::CodegenGoal::Speed | crate::CodegenGoal::Size)
-        || func.num_values() > 10_000
+        || func.num_values() > MAX_PROMOTION_VALUES
+        // Exposing both words to allocation can increase code size in
+        // large functions. Keep the smaller budget for the size preset.
+        || (goal == crate::CodegenGoal::Size && func.num_values() > 10_000)
         || func.debug_loc.is_some()
         || !func.debug_vars.is_empty()
         || func.debug_return.is_some()
@@ -661,9 +667,7 @@ mod tests {
     use crate::CodegenGoal;
     use std::borrow::Cow;
 
-    #[test]
-    fn a_register_return_home_must_have_no_observers() {
-        let source = "decl @observe(ptr) cc(c)\n\
+    const PAIR: &str = "decl @observe(ptr) cc(c)\n\
             func @pair(ptr sret {i64,i64},i64,i64) cc(c) {\n\
             block0(v0:ptr,v1:i64,v2:i64):\n\
                 v3 = iconst.i64 8\n\
@@ -672,7 +676,30 @@ mod tests {
                 store v2,v4\n\
                 return\n\
             }";
-        let module = keel_ir::parse(source).unwrap();
+
+    #[test]
+    fn speed_promotes_register_returns_beyond_the_size_budget() {
+        use keel_ir::{InsertPoint, InstData, Type};
+
+        let mut module = keel_ir::parse(PAIR).unwrap();
+        let f = &mut module.functions[0];
+        let ret = *f.block_insts(f.entry_block().unwrap()).last().unwrap();
+        while f.num_values() <= 10_000 {
+            f.insert_inst(InsertPoint::Before(ret), InstData::iconst(Type::I64, 0));
+        }
+        let mut size = Cow::Borrowed(&*f);
+        promote_exits(&mut size, false, CodegenGoal::Size, Pieces::pair);
+        assert!(matches!(size, Cow::Borrowed(_)));
+
+        let mut speed = Cow::Borrowed(&*f);
+        promote_exits(&mut speed, false, CodegenGoal::Speed, Pieces::pair);
+        keel_ir::verify(&speed).unwrap();
+        assert_eq!(speed.sig.returns.len(), 2);
+    }
+
+    #[test]
+    fn a_register_return_home_must_have_no_observers() {
+        let module = keel_ir::parse(PAIR).unwrap();
         keel_ir::verify_module(&module).unwrap();
         for goal in [CodegenGoal::Speed, CodegenGoal::Size] {
             let mut promoted = Cow::Borrowed(&module.functions[0]);
@@ -684,7 +711,7 @@ mod tests {
             assert_eq!(promoted.sig.returns.len(), 2);
 
             for replacement in ["store volatile v1,v0", "call @observe(v0)\nstore v1,v0"] {
-                let module = keel_ir::parse(&source.replace("store v1,v0", replacement)).unwrap();
+                let module = keel_ir::parse(&PAIR.replace("store v1,v0", replacement)).unwrap();
                 keel_ir::verify_module(&module).unwrap();
                 let mut candidate = Cow::Borrowed(&module.functions[0]);
                 promote_exits(&mut candidate, false, goal, Pieces::pair);

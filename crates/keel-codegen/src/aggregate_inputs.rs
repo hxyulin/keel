@@ -1,6 +1,6 @@
 //! Use the incoming registers for immutable, nonescaping byval copies.
 //! The backend-local signature must preserve every argument location.
-use crate::aggregate_results::{Pieces, read_piece};
+use crate::aggregate_results::{MAX_PROMOTION_VALUES, Pieces, read_piece};
 use crate::regalloc::Loc;
 use keel_ir::fxhash::FxHashMap;
 use keel_ir::{
@@ -66,7 +66,7 @@ pub(crate) fn promote<L: ArgumentLocation>(
         || f.attrs.optnone
         || f.attrs.naked
         || f.attrs.interrupt
-        || f.num_values() > 100_000
+        || f.num_values() > MAX_PROMOTION_VALUES
         || f.sig.variadic
         || f.sig.returns_twice
         || f.sig.x86_vector_abi.is_some()
