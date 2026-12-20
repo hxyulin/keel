@@ -1594,7 +1594,11 @@ mod tests {
 
     #[test]
     fn reuses_logical_flags_only_for_the_same_register_and_width() {
-        for (op, reg) in [("and eax, 1", "eax"), ("or r8, r9", "r8"), ("xor dl, cl", "dl")] {
+        for (op, reg) in [
+            ("and eax, 1", "eax"),
+            ("or r8, r9", "r8"),
+            ("xor dl, cl", "dl"),
+        ] {
             check(
                 &format!("{op}\ntest {reg}, {reg}\njne done"),
                 &format!("{op}\njne done"),
