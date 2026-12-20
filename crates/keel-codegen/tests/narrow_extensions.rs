@@ -107,6 +107,50 @@ block0(v0: ptr):
 }
 
 #[test]
+fn x86_reuses_wide_load_conversions_across_a_call() {
+    let src = "decl @consume(i64, i64)
+func @f(ptr, ptr) -> i64 {
+entry(v0: ptr, v1: ptr):
+ v2 = load.i8 v0
+ v3 = load.ptr v1
+ v4 = uext.i64 v2
+ v5 = ptrtoint.i64 v3
+ call @consume(v4, v5)
+ jump use
+use:
+ v6 = uext.i32 v2
+ v7 = ptrtoint.i64 v3
+ v8 = uext.i64 v6
+ v9 = iadd v7, v8
+ v10 = iadd v9, v4
+ return v10
+}";
+    let compile = |src: &str| {
+        assembly(
+            src,
+            Target::X86_64LinuxGnu,
+            SelectionTier::Full,
+            AllocationTier::Bounded,
+            false,
+        )
+    };
+    let text = compile(src);
+    assert_eq!(text.matches("= ptrtoint.i64").count(), 1, "{text}");
+    assert!(text.contains("= trunc.i32 v4"), "{text}");
+    assert!(
+        text.find("= uext.i64 v2").unwrap() < text.find("= load.ptr").unwrap(),
+        "{text}"
+    );
+
+    let single = compile(&src.replace("iadd v9, v4", "iadd v9, v8"));
+    assert!(single.contains("= uext.i32 v2"), "{single}");
+
+    // The sign bit of the byte matters to a signed conversion.
+    let signed = compile(&src.replace("uext.i32 v2", "sext.i32 v2"));
+    assert!(signed.contains("= sext.i32 v2"), "{signed}");
+}
+
+#[test]
 fn unknown_upper_bits_and_truncations_still_extend() {
     let sources = [
         "func @f(i8) -> i64 {\nblock0(v0: i8):\n v1 = uext.i64 v0\n return v1\n}",

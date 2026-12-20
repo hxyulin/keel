@@ -559,6 +559,54 @@ nonzero:
 }
 
 #[test]
+fn x86_sparse_switch_falls_through_on_the_last_match() {
+    let module = keel_ir::parse(
+        "func @select_case(i32) -> i32 cc(c) {
+entry(v0: i32):
+    switch v0, miss, [38: first, 22: second, 6: last]
+first:
+    v1 = iconst.i32 1
+    return v1
+second:
+    v2 = iconst.i32 2
+    return v2
+last:
+    v3 = iconst.i32 3
+    return v3
+miss:
+    v4 = iconst.i32 0
+    return v4
+}",
+    )
+    .unwrap();
+    keel_ir::verify_module(&module).unwrap();
+    let pipeline = CodegenPipeline {
+        selector: &SelectionTier::Full,
+        allocator: &AllocationTier::Bounded,
+    };
+    let text = keel_codegen::x86_64::compile_with_pipeline(
+        &module,
+        &keel_codegen::x86_64::REGISTERS,
+        &pipeline,
+    )
+    .unwrap();
+    assert!(text.contains("\tjne\t"), "{text}");
+    assert!(!text.contains("\tjmp\t"), "{text}");
+    if cfg!(all(target_arch = "x86_64", target_os = "linux")) {
+        let object = keel_asm::x86::assemble_object(&text).unwrap();
+        run_dispatch(
+            "last-match",
+            &object,
+            "int select_case(int);
+            int main(void) {
+                return select_case(38) != 1 || select_case(22) != 2 ||
+                       select_case(6) != 3 || select_case(7) != 0;
+            }",
+        );
+    }
+}
+
+#[test]
 fn sparse_default_jumps_over_case_pads_on_both_targets() {
     let module = keel_ir::parse(
         "func @f(i32) -> i32 {

@@ -95,6 +95,12 @@ a full-width `movabs` out of call-free loops of one or two blocks when
 every iteration needs them. Equal constants share a value in the block
 before the loop. Larger loops keep the shorter register lifetimes.
 
+Bounded speed allocation can keep one value live across calls when several
+blocks convert the same load. A pointer-to-i64 cast in the load's block
+can replace later copies of that cast. For byte and word loads, a local
+zero extension to i64 with multiple uses can also supply the low 32 bits
+in other blocks.
+
 Word-comparison loops align their headers. Interior compare blocks retain
 their natural placement so the loop does not execute alignment padding between
 its bounds check and the loads. A copy-free conditional backedge branches
@@ -104,6 +110,10 @@ At `-O2` and `-O3`, a jump into a block containing only a dense switch
 can run the switch at the jump site after establishing the original block
 arguments. Up to 128 sites per function share the switch's jump table and case
 landing pads. The original switch still handles incoming conditional edges.
+
+For a chain of switch comparisons, the last match can fall through to the
+next block. The final branch then goes to the default on a mismatch. This
+requires every edge to be free of argument copies.
 
 Speed-oriented jump tables with at least 32 cases can add default entries
 to cover a proven index range and omit the bounds check. Padding adds at

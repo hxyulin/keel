@@ -302,8 +302,7 @@
 	cmp	eax, 0
 	je	".Lnarrow_block1"
 	cmp	eax, 127
-	je	".Lnarrow_block2"
-	jmp	".Lnarrow_block3"
+	jne	".Lnarrow_block3"
 .Lnarrow_block2:
 	# v2 = iconst.i32 2
 	mov	esi, 2
@@ -455,8 +454,7 @@
 	cmp	esi, 4
 	je	".Lconstant_block1"
 	cmp	esi, 5
-	je	".Lconstant_block2"
-	jmp	".Lconstant_block1"
+	jne	".Lconstant_block1"
 .Lconstant_block2:
 	# v2 = iconst.i32 1
 	mov	esi, 1

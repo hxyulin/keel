@@ -374,6 +374,86 @@ fn lower_aggregate_boundary(
     aggregate_boundary::lower(func, call_alignment)
 }
 
+// A load and its i64 conversion can share a register. If a successor
+// converts the same load again, keeping both values live across a call
+// can cost a second callee-saved register or a spill.
+fn share_load_conversions(func: &mut std::borrow::Cow<'_, Function>) {
+    if func.num_blocks() < 2 || func.attrs.optnone || func.sig.returns_twice {
+        return;
+    }
+    let mut wide_casts = HashMap::default();
+    let mut cross_block = Vec::new();
+    for (block, inst) in func.layout_insts() {
+        let InstData::Convert { op, ty, arg } = *func.inst_data(inst) else {
+            continue;
+        };
+        let arg = func.resolve(arg);
+        let ValueDef::Result(load, _) = func.value_def(arg) else {
+            continue;
+        };
+        let other_width = match (op, func.inst_data(load)) {
+            (
+                ConvertOp::Uext,
+                InstData::Load {
+                    ty: Type::I8 | Type::I16,
+                    ..
+                },
+            ) => Type::I32,
+            (ConvertOp::PtrToInt, InstData::Load { ty: Type::Ptr, .. }) => Type::I64,
+            _ => continue,
+        };
+        if func.inst_facts(inst).is_some()
+            || func.inst_loc(inst).is_some()
+            || func.resolve(func.first_result(inst)) != func.first_result(inst)
+        {
+            continue;
+        }
+        if func.inst_block(load) == block {
+            if ty == Type::I64 {
+                wide_casts.insert(arg, (load, inst));
+            }
+        } else if ty == other_width {
+            cross_block.push((arg, inst));
+        }
+    }
+    let mut uses = None;
+    for (arg, inst) in cross_block {
+        let Some(&(load, cast)) = wide_casts.get(&arg) else {
+            continue;
+        };
+        let wide = func.first_result(cast);
+        // Keep a single-use extension local. Lengthening its live range
+        // can displace other values in a dispatch loop. Identical pointer
+        // casts need no truncation, so they can always share the result.
+        if func.value_type(arg) != Type::Ptr
+            && uses.get_or_insert_with(|| crate::fold::use_counts(func))[wide.index()] < 2
+        {
+            continue;
+        }
+        // The load dominates every other block that uses it. Move only
+        // the pure conversion, keeping the original memory access in place.
+        let f = func.to_mut();
+        let next = f.block_insts(f.inst_block(load))[f.inst_index(load) + 1];
+        if next != cast {
+            f.move_inst(cast, keel_ir::InsertPoint::Before(next));
+        }
+        let result = f.first_result(inst);
+        if f.value_type(result) == Type::I64 {
+            f.replace_all_uses(result, wide);
+            f.remove_inst(inst);
+        } else {
+            f.replace_inst(
+                inst,
+                InstData::Convert {
+                    op: ConvertOp::Trunc,
+                    ty: Type::I32,
+                    arg: wide,
+                },
+            );
+        }
+    }
+}
+
 /// Hand the program to `sink` in order, at least once per function.
 pub fn compile_program_chunks_with_pipeline(
     module: &Module,
@@ -549,11 +629,15 @@ pub(crate) fn compile_output<'module>(
             )
         });
         let lowered = vector::lower(&promoted, features);
-        let func = crate::schedule::prepare(&lowered, emission.pressure_schedule);
+        let mut func = crate::schedule::prepare(&lowered, emission.pressure_schedule);
+        let bounded_speed = emission.goal == crate::CodegenGoal::Speed
+            && pipeline.allocator.uses_bounded_allocation();
+        if bounded_speed && !debug {
+            share_load_conversions(&mut func);
+        }
         let func = crate::loop_constants::hoist(
             func,
-            emission.goal == crate::CodegenGoal::Speed
-                && pipeline.allocator.uses_bounded_allocation(),
+            bounded_speed,
             // A movabs is one instruction. Keep its extra live range
             // within a loop header and at most one latch block.
             2,
@@ -5486,6 +5570,17 @@ impl<'a> FunctionCompiler<'a> {
                 for (i, &value) in plan.values.iter().enumerate() {
                     let operand = imm(self, value);
                     self.emit(Opcode::Cmp, [asm_arg(reg(x, width)), asm_arg(operand)]);
+                    // Let the final match fall through only if no argument
+                    // copies need a landing pad after the comparison chain.
+                    if i + 1 == plan.values.len()
+                        && self.next_block == Some(dests[i + 1].block)
+                        && !targets.iter().any(|target| target.copies)
+                        && !self.debug
+                        && !self.func.attrs.optnone
+                    {
+                        self.emit(Opcode::Jcc(5), [asm_arg(&targets[0].label)]);
+                        return;
+                    }
                     self.emit(Opcode::Jcc(4), [asm_arg(&targets[i + 1].label)]);
                 }
             }
