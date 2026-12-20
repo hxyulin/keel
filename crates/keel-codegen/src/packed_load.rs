@@ -1,18 +1,14 @@
-//! Load exactly the observed low 64 bits of a splat used only for widening.
+//! Load exactly the observed low 64 bits of a splat used for widening or packing.
 use crate::{cover::Cover, kinds::FunctionFacts, select::Selection};
 use keel_ir::fxhash::FxHashMap as HashMap;
-use keel_ir::{ConvertOp, EntityRef, Function, Inst, InstData, Type, Value, VectorType};
+use keel_ir::{ConvertOp, EntityRef, Function, Inst, InstData, Type, Value, ValueDef, VectorType};
 
 pub(super) enum Target {
     Aarch64,
     X86 { sse41: bool },
 }
 
-/// A nonvolatile eight-byte load duplicated into a vector and reinterpreted.
-pub(super) fn splat_load(
-    func: &Function,
-    [load, splat, cast]: [Inst; 3],
-) -> Option<(Value, VectorType)> {
+fn word_splat(func: &Function, load: Inst, splat: Inst) -> Option<Value> {
     let InstData::Load {
         ty: Type::I64,
         addr,
@@ -31,6 +27,15 @@ pub(super) fn splat_load(
     if flags.volatile || func.resolve(arg) != func.first_result(load) {
         return None;
     }
+    Some(addr)
+}
+
+/// A nonvolatile eight-byte load duplicated into a vector and reinterpreted.
+pub(super) fn splat_load(
+    func: &Function,
+    [load, splat, cast]: [Inst; 3],
+) -> Option<(Value, VectorType)> {
+    let addr = word_splat(func, load, splat)?;
     let InstData::Convert {
         op: ConvertOp::Bitcast,
         ty: Type::Vector(ty),
@@ -40,6 +45,53 @@ pub(super) fn splat_load(
         return None;
     };
     (func.resolve(arg) == func.first_result(splat)).then_some((addr, ty))
+}
+
+// ZIP1 uses just the low word of each input. Keep the two loads at
+// their own splats, even when other memory accesses separate the pair.
+fn select_zip_words(
+    func: &Function,
+    selection: &mut Selection,
+    uses: &[u8],
+    shuffle: Inst,
+    selected: &mut HashMap<Inst, Value>,
+) {
+    let InstData::VectorShuffle { args, ref lanes } = *func.inst_data(shuffle) else {
+        return;
+    };
+    if lanes != &[0, 2] || !selection.is_free(shuffle) {
+        return;
+    }
+    for v in args {
+        let v = func.resolve(v);
+        let ValueDef::Result(splat, _) = func.value_def(v) else {
+            continue;
+        };
+        if uses[v.index()] != 1
+            || !selection.is_free(splat)
+            || !matches!(func.inst_data(splat), InstData::VectorSplat { .. })
+        {
+            continue;
+        }
+        let Some(prev) = func.inst_index(splat).checked_sub(1) else {
+            continue;
+        };
+        let load = func.block_insts(func.inst_block(splat))[prev];
+        let Some(addr) = word_splat(func, load, splat) else {
+            continue;
+        };
+        if uses[func.first_result(load).index()] != 1
+            || !selection.is_free(load)
+            || matches!((func.inst_loc(load),func.inst_loc(splat)),(Some(a),Some(b)) if a.file!=b.file || a.line!=b.line)
+        {
+            continue;
+        }
+        let operands = selection.operands(func, load);
+        selection.cover(load);
+        selection.claim(Cover::Aarch64PackedLowLoad, splat);
+        selection.set_operands(splat, operands);
+        selected.insert(splat, func.resolve(addr));
+    }
 }
 
 pub(super) fn select(
@@ -60,6 +112,11 @@ pub(super) fn select(
     let uses = facts.raw_uses();
     let mut selected = HashMap::default();
     for block in func.blocks() {
+        if matches!(target, Target::Aarch64) {
+            for &inst in func.block_insts(block) {
+                select_zip_words(func, selection, uses, inst, &mut selected);
+            }
+        }
         for chain in func.block_insts(block).windows(4) {
             let [load, splat, cast, widen] = [chain[0], chain[1], chain[2], chain[3]];
             if !matches!(func.inst_data(splat), InstData::VectorSplat { .. }) {

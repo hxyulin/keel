@@ -988,3 +988,146 @@ block7(v20:i64):
         0
     );
 }
+
+fn checked_product(signed: bool, factor: i64) -> String {
+    let (ext, shift, select) = if signed {
+        (
+            "sext",
+            "sshr",
+            "v26 = iconst.i32 63
+ v27 = sshr v22,v26
+ v28 = icmp.eq v25,v27
+ v17 = select v28,v22,v8",
+        )
+    } else {
+        ("uext", "ushr", "v17 = select v25,v8,v22")
+    };
+    strided_product()
+        .replace("v13 = xor v12,v2", &format!("v13 = iconst.i64 {factor}"))
+        .replace(
+            "v17 = umulhi v13,v15",
+            &format!(
+                "v19 = {ext}.i128 v12
+ v20 = {ext}.i128 v13
+ v21 = imul v19,v20
+ v22 = trunc.i64 v21
+ v23 = iconst.i32 64
+ v24 = {shift} v21,v23
+ v25 = trunc.i64 v24
+ {select}"
+            ),
+        )
+}
+
+fn packed_pairs(m: &keel_ir::Module) -> usize {
+    let f = &m.functions[0];
+    f.layout_insts()
+        .filter(|&(_, i)| matches!(f.inst_data(i),D::VectorShuffle{lanes,..} if lanes==&[0,2]))
+        .count()
+}
+
+#[test]
+fn checked_products_preserve_boundaries_seed_and_exact_reads() {
+    for (signed, k) in [
+        (false, 16),
+        (false, 1000),
+        (false, -2),
+        (true, 10),
+        (true, -37),
+        (true, i64::MIN),
+    ] {
+        let mut src = checked_product(signed, k);
+        if k < 0 {
+            src = src
+                .replace("imul v19,v20", "imul v20,v19")
+                .replace("iadd v6,v17", "iadd v17,v6")
+                .replace("icmp.eq v25,v27", "icmp.ne v27,v25")
+                .replace("select v28,v22,v8", "select v28,v8,v22");
+        }
+        if k == 1000 {
+            src = src
+                .replace("select v25,v8,v22", "select v29,v22,v8")
+                .replace("v17 = select", "v29 = icmp.eq v8,v25\n v17 = select")
+                .replace("iconst.i64 4", "iconst.i64 8")
+                .replace("icmp.ult", "icmp.slt");
+        }
+        let m = unroll_for(&src, VectorTarget::Aarch64Neon);
+        assert_eq!(packed_pairs(&m), 2, "{src}");
+        assert_eq!(loads(&m.functions[0]), 5);
+        let (a, b) = if signed {
+            ((i64::MIN / k) as u64, (i64::MAX / k) as u64)
+        } else {
+            (0, u64::MAX / k as u64)
+        };
+        let values = [
+            a.wrapping_sub(1),
+            a,
+            a.wrapping_add(1),
+            b.wrapping_sub(1),
+            b,
+            b.wrapping_add(1),
+            1,
+            u64::MAX,
+            0,
+            7,
+            1 << 63,
+            3,
+        ];
+        let stride = if k == 1000 { 256 } else { 16 };
+        let mut memory = HashMap::new();
+        let mut trace = Vec::new();
+        let mut expected = u64::MAX - 17;
+        for n in 0..=values.len() {
+            if n > 0 {
+                let addr = 0x1000 + (n as u64 - 1) * stride;
+                let x = values[n - 1];
+                memory.insert(addr, x);
+                trace.push(addr);
+                let term = if signed {
+                    (x as i64).checked_mul(k).unwrap_or(0) as u64
+                } else {
+                    x.checked_mul(k as u64).unwrap_or(0)
+                };
+                expected = expected.wrapping_add(term);
+            }
+            let args = [0x1000, n as u64, 0, u64::MAX - 17];
+            assert_eq!(
+                execute(&m.functions[0], &args, &memory, None),
+                (expected, trace.clone()),
+                "signed={signed}, k={k}, n={n}"
+            );
+        }
+        if k == 1000 {
+            assert_eq!(
+                execute(&m.functions[0], &[0x1000, u64::MAX, 0, 17], &memory, None),
+                (17, vec![])
+            );
+        }
+    }
+}
+
+#[test]
+fn checked_packing_needs_the_exact_overflow_test_and_one_word() {
+    let u = checked_product(false, 16);
+    let s = checked_product(true, -37);
+    assert_eq!(packed_pairs(&unroll_for(&u, VectorTarget::X86Sse2)), 0);
+    for rejected in [
+        u.replace("v8,v22", "v14,v22"),
+        u.replace("v25,v8,v22", "v25,v22,v8"),
+        u.replace("ushr v21", "ushr v19"),
+        u.replace("iconst.i32 64", "iconst.i32 63"),
+        u.replace("uext.i128 v12", "sext.i128 v12"),
+        u.replace("uext.i128 v13", "uext.i128 v2"),
+        u.replace("v13 = iconst", "v30 = load.i64 v11\n v13 = iconst"),
+        u.replace("load.i64 v11", "load.i64 volatile v11"),
+        s.replace("sshr v22", "sshr v12"),
+        s.replace("icmp.eq", "icmp.ne"),
+        checked_product(true, -1),
+    ] {
+        assert_eq!(
+            packed_pairs(&unroll_for(&rejected, VectorTarget::Aarch64Neon)),
+            0,
+            "{rejected}"
+        );
+    }
+}

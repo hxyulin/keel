@@ -140,6 +140,19 @@ fn constraints_and_debug_boundaries_are_preserved() {
         );
     }
 }
+const PAIR: &str = "func @pair(ptr,ptr) {
+block0(v0: ptr,v1: ptr):
+ v2 = iconst.i64 16
+ v3 = ptradd v0,v2
+ v4 = load.i64 v0
+ v5 = vsplat.i64x2 v4
+ v6 = load.i64 v3
+ v7 = vsplat.i64x2 v6
+ v8 = vshuffle v5,v7,[0,2]
+ store v8,v1
+ return
+}";
+
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 #[test]
 fn native_guarded_unaligned_and_alias_oracles() {
@@ -149,7 +162,15 @@ fn native_guarded_unaligned_and_alias_oracles() {
     let mut c = String::from(
         "#include <stdint.h>\n#include <string.h>\n#include <sys/mman.h>\n#include <unistd.h>\n",
     );
-    let mut checks = String::new();
+    c += "extern void pair(const void*,void*);\n";
+    let mut checks = String::from(
+        "for (unsigned off = 0; off < 2; off++) {
+            unsigned char *src = end - 24 - off, out[16];
+            for (unsigned i = 0; i < 24; i++) src[i] = (unsigned char)(3*i+7);
+            pair(src,out);
+            if (memcmp(src,out,8) || memcmp(src+16,out+8,8)) return 4;
+        }",
+    );
     for from in [8, 16, 32] {
         let to = from * 2;
         for (op, scalar) in [
@@ -167,10 +188,11 @@ fn native_guarded_unaligned_and_alias_oracles() {
         "int main(void){{size_t n=sysconf(_SC_PAGESIZE);unsigned char*p=mmap(0,2*n,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANON,-1,0);if(p==MAP_FAILED||mprotect(p+n,n,PROT_NONE))return 1;unsigned char*end=p+n;{checks}return 0;}}"
     );
     fs::write(dir.join("oracle.c"), c).unwrap();
+    let src = source() + PAIR;
     for sel in [SelectionTier::Baseline, SelectionTier::Full] {
         for alloc in [AllocationTier::Fast, AllocationTier::Full] {
             for spill in [false, true] {
-                fs::write(dir.join("test.o"), compile(&source(), sel, alloc, spill).1).unwrap();
+                fs::write(dir.join("test.o"), compile(&src, sel, alloc, spill).1).unwrap();
                 let build = Command::new("clang")
                     .arg("-O2")
                     .arg(dir.join("oracle.c"))
@@ -194,4 +216,29 @@ fn native_guarded_unaligned_and_alias_oracles() {
         }
     }
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn zip_of_low_words_loads_only_the_requested_bytes() {
+    let src = PAIR;
+    let asm = |src: &str, spill| compile(src, SelectionTier::Full, AllocationTier::Full, spill).0;
+    for spill in [false, true] {
+        let text = asm(src, spill);
+        assert_eq!(text.matches("ldr\td").count(), 2, "{text}");
+        assert!(text.contains("zip1\t"), "{text}");
+        assert!(
+            !text.contains("ld1r\t") && !text.contains("dup\t"),
+            "{text}"
+        );
+    }
+    for (input, count) in [
+        (src.replace("[0,2]", "[1,3]"), 0),
+        (src.replace("load.i64 ", "load.i64 volatile "), 0),
+        (src.replace("v6 = load", "store v5,v1\n v6 = load"), 1),
+        (src.replace("v6 = load", "store v4,v1\n v6 = load"), 1),
+        (src.replace("v5 = vsplat", "store v1,v1\n v5 = vsplat"), 1),
+    ] {
+        let text = asm(&input, false);
+        assert_eq!(text.matches("ldr\td").count(), count, "{text}");
+    }
 }

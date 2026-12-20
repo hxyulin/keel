@@ -198,6 +198,11 @@ packed D forms. A single-use scalar load can feed `ld1r` directly. A bitcast
 between a D vector and an `i64` uses `fmov`, so code can read a byte equality
 mask without storing it to the stack.
 
+For a shuffle of two `i64x2` vectors with indices `[0, 2]`, ZIP1 reads
+only the low word of each input. If an input comes from a single-use splat
+of an adjacent, single-use nonvolatile load, the backend loads eight bytes
+directly into a D register. The two loads keep their own addresses and order.
+
 Structured memory operations use the existing `neon_` instruction syntax,
 with a vector shape suffix. `neon_ld2`, `neon_ld3`, and `neon_ld4` return
 2–4 vectors in structure order; `neon_ld1` returns one. `neon_ld1x2`,
@@ -647,7 +652,7 @@ counts the roots each one claimed.
 | `aarch64-abs-diff` | backend | Widened absolute difference accumulated as SABAL |
 | `aarch64-packed-minmax` | backend | Packed compare and select as min or max |
 | `aarch64-extended-add` | backend | Pointer plus or minus a shifted index, also one extended from i32, as one ADD or SUB |
-| `aarch64-packed-low-load` | backend | Load used only by a low-half widening, as one 8-byte load |
+| `aarch64-packed-low-load` | backend | Load used only by a low-half widening or ZIP1, as one 8-byte load |
 | `aarch64-signed-load` | backend | Adjacent single-use i8, i16 or i32 load and sign extension as LDRSB, LDRSH or LDRSW |
 | `aarch64-replicate-load` | backend | Load splatted to every lane, as LD1R |
 | `aarch64-vector-immediate` | backend | Zero splats and shifts by a splatted constant as immediates |

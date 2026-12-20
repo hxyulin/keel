@@ -8,6 +8,7 @@
 //! the next iteration. Only the non-observable wrapping sum is reassociated.
 //! On AArch64, strided i64 reads may use four lanes and an advancing
 //! pointer. This avoids regenerating a scaled address for every lane.
+//! Checked products with a zero fallback can pack two rows per accumulator.
 use crate::counted_loop::{CountedLoop, TwoBlockLoop, invariant};
 use crate::ir_match::{binary_args, def, int_const, uses_outside, word_or_pointer};
 use crate::loop_ir::{bin, clone_inst, emit, has_debug, integer, jump};
@@ -17,6 +18,8 @@ use keel_ir::{
     Type, Value,
 };
 
+#[path = "loop_unroll_checked.rs"]
+mod checked;
 #[path = "loop_unroll_stride.rs"]
 mod stride;
 
@@ -31,6 +34,7 @@ pub(crate) static LOOP_UNROLL: crate::BuiltinPass = crate::BuiltinPass::serial(
 #[derive(Clone, Copy)]
 struct Stream {
     address: Inst,
+    single_load: Option<Inst>,
     base: Value,
     stride: i64,
 }
@@ -43,10 +47,10 @@ impl Stream {
             .block_insts(body)
             .iter()
             .filter_map(|&i| match *f.inst_data(i) {
-                D::Load { addr, ty, .. } => Some((f.resolve(addr), ty)),
+                D::Load { addr, ty, .. } => Some((i, f.resolve(addr), ty)),
                 _ => None,
             });
-        let (addr, Type::I64) = reads.next()? else {
+        let (load, addr, Type::I64) = reads.next()? else {
             return None;
         };
         let (address, [base, offset]) = binary_args(f, addr, B::Ptradd)?;
@@ -55,7 +59,8 @@ impl Stream {
         if f.inst_block(address) != body || index != iv || !(4..=8).contains(&scale) {
             return None;
         }
-        if let Some((other, ty)) = reads.next() {
+        let second = reads.next();
+        if let Some((_, other, ty)) = second {
             let (_, [row, displacement]) = binary_args(f, other, B::Ptradd)?;
             if ty != Type::I64 || row != addr || int_const(f, displacement)? != 8 {
                 return None;
@@ -63,6 +68,7 @@ impl Stream {
         }
         Some(Self {
             address,
+            single_load: second.is_none().then_some(load),
             base,
             stride: 1 << scale,
         })
@@ -507,7 +513,9 @@ fn run(f: &mut Function, arm64: bool) -> bool {
             }) {
                 continue;
             }
-            transform(f, c);
+            if checked::unroll(f, &c).is_none() {
+                transform(f, c);
+            }
             changed = true;
         }
     }

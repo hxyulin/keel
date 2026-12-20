@@ -109,7 +109,7 @@ covers! {
     Aarch64CompareChain = "aarch64-compare-chain", AARCH64;
     /// Delay a comparison to its select, folding a single-use shifted right operand.
     Aarch64SelectCompare = "aarch64-select-compare", AARCH64;
-    /// A load whose only use is a low-half widening, as one 8-byte load.
+    /// A load used only by a low-half widening or ZIP1, as one 8-byte load.
     Aarch64PackedLowLoad = "aarch64-packed-low-load", AARCH64;
     /// An integer load sign-extended to i32 or i64, as one LDRSB, LDRSH or LDRSW.
     Aarch64SignedLoad = "aarch64-signed-load", AARCH64;

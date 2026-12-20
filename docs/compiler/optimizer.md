@@ -1476,6 +1476,14 @@ budget. The term may include i128 intermediates, high products, comparisons
 and selects. The guard requires four remaining iterations. Loads keep their
 original order and the scalar loop handles up to three remaining iterations.
 
+For a single loaded word multiplied by an i64 constant, a checked product
+that contributes zero on overflow can use two NEON accumulators. The pass
+matches the high word of a widened product against zero or the sign extension
+of its low word. It computes the interval of inputs that fit and masks out
+the others. Since the sum wraps, the pass can multiply the subtotal once
+and then add the seed. Each pair uses two separate 8-byte loads. Fewer than
+four rows go directly to the scalar loop.
+
 A saturating product can branch to a constant on overflow and pass the
 product directly to the sum otherwise. Before rotation, the unroller
 asks `select-arms` to fold this choice only at a strided loop body whose
