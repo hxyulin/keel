@@ -119,10 +119,93 @@ pub(crate) fn run_x86_size_local(func: &mut Function) -> bool {
             *count = count.saturating_add(1);
         });
     }
+    let guarded = zero_extend_guarded_differences(func, &uses);
     let reassociated = reassociate_size_adds(func, &uses);
     let split = split_read_write_offsets(func, &uses);
     let scaled = combine_scaled_fields(func, &uses);
-    reassociated || split || scaled
+    guarded || reassociated || split || scaled
+}
+
+/// An x86 i32 subtraction already clears the high half. Both extensions of
+/// a negative difference exceed any nonnegative i32 bound when compared as
+/// unsigned i64. On the in-range edge the extensions therefore agree.
+fn zero_extend_guarded_differences(func: &mut Function, uses: &[u32]) -> bool {
+    use crate::ir_match::{binary_args, def, int_const};
+    use keel_ir::{IntCC, dominators::ControlFlowGraph};
+
+    let mut cfg = None;
+    let mut folds = Scratch::new();
+    for block in func.blocks() {
+        let Some(&branch) = func.block_insts(block).last() else {
+            continue;
+        };
+        let InstData::Brif { cond, dests } = func.inst_data(branch) else {
+            continue;
+        };
+        let Some(compare) = def(func, *cond) else {
+            continue;
+        };
+        let InstData::Icmp {
+            cond,
+            args: [value, bound],
+        } = *func.inst_data(compare)
+        else {
+            continue;
+        };
+        let inside = match cond {
+            IntCC::Ult | IntCC::Ule => dests[0].block,
+            IntCC::Ugt | IntCC::Uge => dests[1].block,
+            _ => continue,
+        };
+        let value = func.resolve(value);
+        if uses[value.index()] != 2
+            || func.inst_block(compare) != block
+            || !matches!(int_const(func, bound), Some(0..=0x7fff_ffff))
+        {
+            continue;
+        }
+        let Some(ext) = def(func, value) else {
+            continue;
+        };
+        let InstData::Convert {
+            op: ConvertOp::Sext,
+            ty: Type::I64,
+            arg,
+        } = *func.inst_data(ext)
+        else {
+            continue;
+        };
+        if func.value_type(arg) != Type::I32
+            || binary_args(func, arg, BinaryOp::Isub).is_none()
+            || func.inst_block(ext) != block
+            || inside == block
+            || Some(inside) == func.entry_block()
+            || dests[0].block == dests[1].block
+            || cfg
+                .get_or_insert_with(|| ControlFlowGraph::compute(func))
+                .preds(inside)
+                != [block]
+        {
+            continue;
+        }
+        // The other use must be reached exclusively through the passing edge.
+        // Each such successor is scanned at most once.
+        if func.block_insts(inside).iter().any(|&inst| {
+            let mut found = false;
+            func.inst_data(inst)
+                .for_each_operand(|v| found |= func.resolve(v) == value);
+            found
+        }) {
+            folds.push(ext);
+        }
+    }
+    for &ext in &*folds {
+        let InstData::Convert { op, .. } = func.inst_data_mut(ext) else {
+            unreachable!()
+        };
+        *op = ConvertOp::Uext;
+    }
+    !folds.is_empty()
 }
 
 /// Move a scaled unsigned field extraction to i32 when the mask keeps the

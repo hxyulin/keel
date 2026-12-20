@@ -162,13 +162,69 @@ block0(v0: i32):
         keel_ir::verify_module(&m).unwrap();
         for (i, f) in m.functions.iter().enumerate() {
             let wide_shift = f.layout_insts().any(|(_, inst)| {
-                matches!(f.inst_data(inst), InstData::Binary { op: BinaryOp::Shl, .. })
-                    && f.value_type(f.first_result(inst)) == Type::I64
+                matches!(
+                    f.inst_data(inst),
+                    InstData::Binary {
+                        op: BinaryOp::Shl,
+                        ..
+                    }
+                ) && f.value_type(f.first_result(inst)) == Type::I64
             });
             assert_eq!(wide_shift, i >= 4, "{f}");
             for x in [0, 0x1357_9bdf, 0x8000_0000, 0xffff_ffff] {
                 assert_eq!(execute(f, &[x]), execute(&original.functions[i], &[x]));
             }
+        }
+    }
+}
+
+#[test]
+fn x86_zero_extends_differences_only_under_an_unsigned_upper_bound() {
+    let source = "func @digit(i32) -> i64 {
+entry(v0: i32):
+    v1 = iconst.i32 48
+    v2 = isub v0, v1
+    v3 = sext.i64 v2
+    v4 = iconst.i64 9
+    v5 = icmp.ugt v3, v4
+    brif v5, outside, inside
+inside:
+    return v3
+outside:
+    v6 = iconst.i64 -1
+    return v6
+}";
+    for (ir, fold) in [
+        (source.to_owned(), true),
+        (
+            source
+                .replace("ugt", "ule")
+                .replace("outside, inside", "inside, outside"),
+            true,
+        ),
+        (source.replace("ugt", "sgt"), false),
+        (source.replace("i64 9", "i64 2147483648"), false),
+        (source.replace("outside, inside", "inside, outside"), false),
+        (source.replace("return v6", "jump inside"), false),
+        (source.replace("return v6", "return v3"), false),
+    ] {
+        let original = keel_ir::parse(&ir).unwrap();
+        let mut m = original.clone();
+        keel_opt::run_passes_for_target(
+            &mut m,
+            &["x86-size-local"],
+            keel_opt::VectorTarget::X86Sse2,
+        )
+        .unwrap();
+        keel_ir::verify_module(&m).unwrap();
+        let f = &m.functions[0];
+        assert_eq!(f.to_string().contains("uext.i64"), fold, "{f}");
+        for x in [0, 47, 48, 57, 58, 0x8000_002f, 0x8000_0030, 0xffff_ffff] {
+            assert_eq!(
+                execute(f, &[x]),
+                execute(&original.functions[0], &[x]),
+                "{ir}"
+            );
         }
     }
 }

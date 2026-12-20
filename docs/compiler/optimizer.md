@@ -172,7 +172,7 @@ exit. Direct calls to `Pass::run` bypass it, and a caller-built context leaves
 | `gcm`, `gcm-size` | Global code motion; Size preserves adjacent compare/branch pairs when rematerializing branch arguments |
 | `gcm-balanced` | Code motion out of loops, upwards only from short ones, that keeps costly constants in place |
 | `loop-addresses` | Reuse thread-local and x86-64 indexed external addresses in loops |
-| `x86-size-local` | Shorten wrapping sums, scaled fields, read/write addresses, and null comparisons before x86 instruction selection |
+| `x86-size-local` | Shorten wrapping sums, scaled fields, guarded differences, read/write addresses, and null comparisons before x86 instruction selection |
 | `constant-data` | Fold scalar reads from bounded local immutable initializers |
 | `terminal-merge`, `terminal-merge-size` | Share equivalent terminal blocks with nonescaping local definitions. Size can pass a few varying scalar inputs on x86 |
 | `stack-promote` | Promote private fixed stack fields to SSA |
@@ -1293,6 +1293,10 @@ It keeps long-lived loaded words on the outer add of wrapping sums and gives sho
 read/write pairs separate addresses so selection can fold both offsets. It
 combines the extraction and scaling of single-use integer fields in 32 bits
 when the scaled value fits and the scale exceeds the x86 addressing range.
+An unsigned upper-bound check on a sign-extended i32 difference can use
+zero extension when the bound fits a nonnegative i32 and the only other use
+is in the successor reached exclusively by passing the check. Both extensions
+reject negative differences. The x86 subtraction already clears the high bits.
 
 The `x86-interrupt-asm` pass recognizes operand-free `cli` and
 `sti` templates with at most a memory clobber. It expresses them with their
