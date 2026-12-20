@@ -60,6 +60,9 @@ roles and the frame layout. The rules that differ from AArch64:
   same byte to the handlers as an i32, `movzx` can define both in the
   handler register. The fetch reads the byte before advancing the cursor
   in place. Other uses of the key keep the usual edge copies.
+  For a masked i32 opcode widened to i64, the allocator tries to keep
+  the mask result and the switch key in the same register. A 32-bit
+  `and` already clears the upper bits.
 - Outside dense dispatch, Bounded speed allocation can give spilled block
   arguments and parameters a shared stack slot. It considers edges in
   deeper loops first. Every pair of lifetimes in the group must be

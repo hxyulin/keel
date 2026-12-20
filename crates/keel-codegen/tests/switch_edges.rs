@@ -278,12 +278,16 @@ fn run_dispatch(name: &str, object: &[u8], driver: &str) {
     );
 }
 
-#[test]
-fn x86_byte_dispatch_keeps_the_cursor_and_opcode_live() {
-    let cases = (0..64)
+fn dispatch_cases() -> String {
+    (0..64)
         .map(|i| format!("{i}: case{i}"))
         .collect::<Vec<_>>()
-        .join(", ");
+        .join(", ")
+}
+
+#[test]
+fn x86_byte_dispatch_keeps_the_cursor_and_opcode_live() {
+    let cases = dispatch_cases();
     let mut source = format!(
         "func @dispatch(ptr) -> i32 cc(c) {{
 entry(v0: ptr):
@@ -359,11 +363,68 @@ done:
 }
 
 #[test]
+fn x86_dispatch_uses_the_masked_word_as_the_wide_switch_key() {
+    let cases = dispatch_cases();
+    let mut source = format!(
+        "func @dispatch(i64, ptr) -> i32 cc(c) {{
+entry(v1: i64, v0: ptr):
+    v2 = iconst.i32 0
+    jump dispatch(v1, v0, v2)
+fetch:
+    v3 = iconst.i64 4
+    v4 = ptradd v10, v3
+    v5 = load.i32 trap_ub v10
+    v6 = iconst.i32 127
+    v7 = and v5, v6
+    v8 = uext.i64 v7
+    jump dispatch(v8, v4, v5)
+dispatch(v9: i64, v10: ptr, v11: i32):
+    switch v9, done, [{cases}]
+done:
+    return v11
+"
+    );
+    for i in 0..64 {
+        source.push_str(&format!("case{i}:\n    jump fetch\n"));
+    }
+    source.push('}');
+    let module = keel_ir::parse(&source).unwrap();
+    keel_ir::verify_module(&module).unwrap();
+    let pipeline = CodegenPipeline {
+        selector: &SelectionTier::Full,
+        allocator: &AllocationTier::Bounded,
+    };
+    let text = keel_codegen::x86_64::compile_with_pipeline(
+        &module,
+        &keel_codegen::x86_64::REGISTERS,
+        &pipeline,
+    )
+    .unwrap();
+    let extension = text
+        .split_once("= uext.i64")
+        .unwrap()
+        .1
+        .split_once("# jump")
+        .unwrap()
+        .0;
+    assert!(!extension.contains("\tmov\t"), "{extension}");
+    if cfg!(all(target_arch = "x86_64", target_os = "linux")) {
+        let object = keel_asm::x86::assemble_object(&text).unwrap();
+        run_dispatch(
+            "masked-key",
+            &object,
+            "unsigned dispatch(unsigned long, const unsigned *);
+             int main(void) {
+                 unsigned code[] = {0x80000000u, 0xffffffbfu, 0xffffffc0u};
+                 return dispatch(0, code) != code[2];
+             }",
+        );
+    }
+}
+
+#[test]
 fn x86_dispatch_rebuilds_fixed_addresses_after_calls() {
-    let cases = (0..64)
-        .map(|i| format!("{i}: case{i}"))
-        .collect::<Vec<_>>()
-        .join(", ");
+    let cases = dispatch_cases();
     let mut source = format!(
         "decl @seed(ptr) -> i64 cc(c)
 decl @fill(ptr, ptr, ptr, ptr, ptr) cc(c)
@@ -427,10 +488,7 @@ done:
 
 #[test]
 fn x86_dispatch_tests_spilled_conditions_in_place() {
-    let cases = (0..64)
-        .map(|case| format!("{case}: case{case}"))
-        .collect::<Vec<_>>()
-        .join(", ");
+    let cases = dispatch_cases();
     let mut source = format!(
         "decl @dispatch_key(i64) -> i64 cc(c)
 func @dispatch(i32, i64, i64) -> i32 cc(c) {{

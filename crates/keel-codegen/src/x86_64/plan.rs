@@ -469,6 +469,44 @@ fn prefers_dispatch_allocation(func: &Function) -> bool {
         .any(|&pred| dom.dominates(block, pred))
 }
 
+/// A 32-bit AND already clears the high bits. Carry the destination's
+/// register preference back through the extension, then let the extension
+/// follow the mask result if the preferred register was unavailable.
+fn prefer_masked_keys(func: &Function, hints: &mut crate::select::Hints) {
+    for (_, inst) in func.layout_insts() {
+        let InstData::Convert {
+            op: ConvertOp::Uext,
+            ty: Type::I64,
+            arg,
+        } = *func.inst_data(inst)
+        else {
+            continue;
+        };
+        let masked = func.resolve(arg);
+        let ValueDef::Result(source, 0) = func.value_def(masked) else {
+            continue;
+        };
+        if func.value_type(masked) != Type::I32
+            || !matches!(
+                func.inst_data(source),
+                InstData::Binary {
+                    op: BinaryOp::And,
+                    ..
+                }
+            )
+        {
+            continue;
+        }
+        let key = func.first_result(inst);
+        if let Some(dest) = hints.get(key)
+            && dest != masked
+        {
+            hints.insert(masked, dest);
+        }
+        hints.insert(key, masked);
+    }
+}
+
 pub(super) fn mask_test_type(ty: Type, mask: i64, goal: crate::CodegenGoal) -> Option<Type> {
     let bits = if ty == Type::I32 {
         u64::from(mask as u32)
@@ -633,6 +671,9 @@ impl Covers {
             selection.omitted_defs.extend(unused_rmw_results(facts));
         }
         selection.large_dispatch_allocation = prefers_dispatch_allocation(func);
+        if bounded_speed && selection.large_dispatch_allocation && !func.attrs.optnone {
+            prefer_masked_keys(func, &mut selection.hints);
+        }
         selection.compact_spill_repair = size_preset && !func.attrs.optnone;
         let on = |cover| selection.enabled(cover);
         let [
