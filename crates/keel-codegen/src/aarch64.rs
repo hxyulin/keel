@@ -155,6 +155,7 @@ mod overflow_branch;
 mod packed_minmax;
 mod plan;
 mod scalar_neon;
+mod shifted_test;
 mod spill_tails;
 mod structured;
 mod vector;
@@ -1071,6 +1072,7 @@ struct FunctionCompiler<'a> {
     early_edges: early_copies::Edges,
     replicate_loads: HashMap<Inst, Value>,
     /// Vector shifts by a splatted constant, with the count.
+    shifted_tests: HashMap<Inst, shifted_test::Test>,
     constant_shifts: HashMap<Inst, u32>,
     packed_absolute_values: HashMap<Inst, Value>,
     paired_memory_second: Option<Inst>,
@@ -1456,6 +1458,7 @@ impl<'a> FunctionCompiler<'a> {
             extended_adds,
             packed_low_loads,
             replicate_loads,
+            shifted_tests,
             constant_shifts,
             widening_adds,
             fused_compares,
@@ -1635,6 +1638,7 @@ impl<'a> FunctionCompiler<'a> {
             call_layouts: calls.call_layouts,
             selection,
             replicate_loads,
+            shifted_tests,
             constant_shifts,
             paired_memory_second: None,
             lone_stores: Default::default(),

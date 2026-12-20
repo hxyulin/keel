@@ -69,6 +69,8 @@ impl Stream {
     }
 }
 
+const BODY_LIMIT: usize = 20;
+
 struct Candidate {
     stream: Option<Stream>,
     header: Block,
@@ -127,7 +129,6 @@ fn analyze(f: &Function, header: Block, arm64: bool) -> Option<Candidate> {
     let (start, seed) = (f.resolve(dest.args[0]), f.resolve(dest.args[1]));
     let initial = dest.args.clone();
     let insts = f.block_insts(body);
-    const BODY_LIMIT: usize = 20;
     if insts.len() > BODY_LIMIT + 1 {
         return None;
     }
@@ -437,14 +438,61 @@ fn transform(f: &mut Function, c: Candidate) {
         },
     };
 }
+
+// A saturating product can still branch to a literal fallback here. Waiting
+// for the normal select pass would let rotation hide the counted loop.
+// Only consider branches that rejoin at the sum update. select_arms checks
+// speculation safety and analyze checks the resulting loop as usual.
+fn strided_choice(f: &Function, header: Block) -> Option<Block> {
+    let (&[iv, sum], &[cmp, branch]) = (f.block_params(header), f.block_insts(header)) else {
+        return None;
+    };
+    let test = crate::counted_loop::below(f, iv, cmp, branch)?;
+    let body = test.dests[0].block;
+    let D::Brif { dests, .. } = f.inst_data(*f.block_insts(body).last()?) else {
+        return None;
+    };
+    if test.edge != 0 || f.value_type(iv) != Type::I64 || f.block_insts(body).len() > BODY_LIMIT {
+        return None;
+    }
+    Stream::find(f, body, iv)?;
+    // The branch becomes a literal and a select, costing one extra
+    // instruction. The cursor replaces one address in the same body.
+    for [choice, direct] in [[0, 1], [1, 0]] {
+        let arm = dests[choice].block;
+        let join = dests[direct].block;
+        if let &[literal, jump] = f.block_insts(arm)
+            && matches!(f.inst_data(literal), D::Iconst { .. })
+            && matches!(f.inst_data(jump), D::Jump { dest } if dest.block == join)
+            && f.block_insts(body).len() + f.block_insts(join).len() <= BODY_LIMIT
+            && let &[term] = f.block_params(join)
+            && let Some(&back) = f.block_insts(join).last()
+            && let D::Jump { dest } = f.inst_data(back)
+            && dest.block == header
+            && crate::counted_loop::unit_step(f, dest.args[0], iv, join).is_some()
+            && let Some((_, args)) = binary_args(f, dest.args[1], B::Iadd)
+            && (args == [sum, term] || args == [term, sum])
+        {
+            return Some(body);
+        }
+    }
+    None
+}
+
 fn run(f: &mut Function, arm64: bool) -> bool {
     // Variable location ranges cannot describe the extra accumulator. Skip debug
     // functions entirely rather than publishing misleading locations/ranges.
     if has_debug(f) || !f.debug_scopes.is_empty() {
         return false;
     }
-    let headers: Vec<_> = f.blocks().collect();
     let mut changed = false;
+    if arm64 {
+        let choices: Vec<_> = f.blocks().filter_map(|b| strided_choice(f, b)).collect();
+        if !choices.is_empty() && f.first_inst_loc().is_none() {
+            changed = crate::select_arms::run_on(f, crate::VectorTarget::Aarch64Neon, &choices);
+        }
+    }
+    let headers: Vec<_> = f.blocks().collect();
     for header in headers {
         if stride::unroll(f, header).is_some() {
             changed = true;

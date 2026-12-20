@@ -1470,6 +1470,12 @@ budget. The term may include i128 intermediates, high products, comparisons
 and selects. The guard requires four remaining iterations. Loads keep their
 original order and the scalar loop handles up to three remaining iterations.
 
+A saturating product can branch to a constant on overflow and pass the
+product directly to the sum otherwise. Before rotation, the unroller
+asks `select-arms` to fold this choice only at a strided loop body whose
+two paths join at the sum and index update. The resulting loop must pass
+the same unroll checks as any straight-line body.
+
 For an unsigned i64 loop that stores a byte at `base + i` and adds an
 invariant runtime step, the pass groups four stores per branch. It checks
 `start < bound` and `step != 0` before dividing. Only

@@ -471,6 +471,7 @@ pub(super) struct Covers {
     pub extended_adds: HashMap<Inst, extended_add::ExtendedAdd>,
     pub packed_low_loads: HashMap<Inst, Value>,
     pub replicate_loads: HashMap<Inst, Value>,
+    pub shifted_tests: HashMap<Inst, shifted_test::Test>,
     pub constant_shifts: HashMap<Inst, u32>,
     pub widening_adds: HashMap<Inst, vector::WideningAdd>,
     pub fused_compares: HashSet<Value>,
@@ -613,6 +614,14 @@ impl Covers {
         if present.select && select_compare && !has_opaque_asm {
             selection.fuse_aarch64_selects(func, |data| immediate_operand(data).collect(), uses);
         }
+        let shifted_tests = if present.select
+            && !has_opaque_asm
+            && (select_compare || selection.enabled(Cover::Aarch64MaskTest))
+        {
+            shifted_test::select(func, &mut selection, uses)
+        } else {
+            HashMap::default()
+        };
         let packed_low_loads = if present.vector_splat && low {
             crate::packed_load::select(facts, &mut selection, crate::packed_load::Target::Aarch64)
         } else {
@@ -683,6 +692,7 @@ impl Covers {
             extended_adds,
             packed_low_loads,
             replicate_loads,
+            shifted_tests,
             constant_shifts,
             widening_adds,
             fused_compares,

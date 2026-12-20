@@ -528,3 +528,98 @@ fn native_predicates_extrema_aliases_live_values_barriers_and_both_object_routes
         run(typed, &format!("constraints/{alloc:?}"));
     }
 }
+
+#[test]
+fn shifts_feed_select_flags_without_materializing_the_shifted_value() {
+    let src = "func @checked(i64) -> i64 cc(c) {
+block0(v0:i64):
+ v1 = iconst.i32 4
+ v2 = shl v0,v1
+ v3 = iconst.i32 124
+ v4 = ushr v0,v3
+ v5 = iconst.i64 0
+ v6 = select v4,v5,v2
+ return v6
+}
+func @sign(i64,i64) -> i64 cc(c) {
+block0(v0:i64,v1:i64):
+ v2 = iconst.i32 63
+ v3 = sshr v1,v2
+ v4 = icmp.eq v0,v3
+ v5 = iconst.i64 0
+ v6 = select v4,v1,v5
+ v7 = select v4,v5,v0
+ v8 = xor v6,v7
+ return v8
+}
+func @left(i32,i32) -> i32 cc(c) {
+block0(v0:i32,v1:i32):
+ v2 = iconst.i64 31
+ v3 = shl v0,v2
+ v4 = select v3,v1,v0
+ return v4
+}
+func @right(i32,i32) -> i32 cc(c) {
+block0(v0:i32,v1:i32):
+ v2 = iconst.i32 29
+ v3 = sshr v0,v2
+ v4 = select v3,v1,v0
+ return v4
+}";
+    let oracle = native_oracle::PreparedOracle::new(
+        "shifted-select",
+        r#"
+#include <stdint.h>
+extern uint64_t checked(uint64_t);
+extern uint64_t sign(uint64_t,uint64_t);
+extern uint32_t left(uint32_t,uint32_t);
+extern uint32_t right(uint32_t,uint32_t);
+int main(void) {
+    uint64_t values[] = {0, 1, (UINT64_C(1)<<60)-1, UINT64_C(1)<<60,
+                         INT64_MAX, UINT64_C(1)<<63, UINT64_MAX};
+    for (unsigned i=0;i<7;i++) {
+        uint64_t x=values[i];
+        if (checked(x) != (x > UINT64_MAX/16 ? 0 : x*16)) return 1;
+        for (unsigned j=0;j<7;j++) {
+            uint64_t y=values[j], high=0-(y>>63);
+            if (sign(x,y) != (x==high ? y : x)) return 2;
+            if (left(x,y) != (uint32_t)(x&1 ? y : x)) return 3;
+            if (right(x,y) != (uint32_t)((uint32_t)x>>29 ? y : x)) return 4;
+        }
+    }
+    return 0;
+}
+"#,
+        &["-O2"],
+    );
+    for pools in [&EMPTY, &ONE, &keel_codegen::aarch64::REGISTERS] {
+        let (text, object, _) = compile(src, SelectionTier::Full, AllocationTier::Full, pools);
+        assert!(text.contains(", asr #63"), "{text}");
+        assert_eq!(text.matches("\ttst\t").count(), 3, "{text}");
+        assert!(
+            !text.contains("\tlsr\t") && !text.contains("\tasr\t"),
+            "{text}"
+        );
+        oracle.run(&object, "shifted select");
+    }
+}
+
+#[test]
+fn shifts_with_another_use_or_a_variable_count_stay_materialized() {
+    let src = "func @f(i64,i64) -> i64 {
+block0(v0:i64,v1:i64):
+ v2 = iconst.i32 60
+ v3 = ushr v0,v2
+ v4 = select v3,v1,v0
+ v5 = xor v4,v3
+ return v5
+}";
+    for case in [
+        src.to_owned(),
+        src.replace("ushr v0,v2", "ushr v0,v1")
+            .replace("xor v4,v3", "xor v4,v0"),
+    ] {
+        let text = compile(&case, SelectionTier::Full, AllocationTier::Full, &EMPTY).0;
+        assert!(text.contains("\tlsr\t"), "{text}");
+    }
+}

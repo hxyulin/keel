@@ -252,6 +252,36 @@ impl FunctionCompiler<'_> {
         if self.selection.select_flags.contains(&select) {
             return self.select_condition;
         }
+        if let Some(&test) = self.shifted_tests.get(&select) {
+            self.select_condition = match test {
+                shifted_test::Test::Mask { source, mask } => {
+                    let a = self.use_reg(source, S0);
+                    self.mach("tst", [reg(a, self.ty(source)).into(), Arg::imm(mask)]);
+                    "ne"
+                }
+                shifted_test::Test::Compare {
+                    lhs,
+                    rhs,
+                    kind,
+                    amount,
+                    cc,
+                } => {
+                    let a = self.use_reg(lhs, S0);
+                    let b = self.use_reg(rhs, S1);
+                    let ty = self.ty(lhs);
+                    self.mach(
+                        "cmp",
+                        [
+                            reg(a, ty).into(),
+                            reg(b, ty).into(),
+                            Arg::shift(kind, amount),
+                        ],
+                    );
+                    cond_code(cc)
+                }
+            };
+            return self.select_condition;
+        }
         if let Some(&compare) = self.selection.select_compares.get(&select) {
             self.select_condition = self.compare(compare);
             return self.select_condition;

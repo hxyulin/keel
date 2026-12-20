@@ -47,6 +47,13 @@ pub(crate) static SELECT_ARMS_FOLD: crate::BuiltinPass = crate::BuiltinPass::new
 );
 
 pub(crate) fn run(f: &mut Function, target: VectorTarget) -> bool {
+    let mut blocks: Scratch<Block> = Scratch::new();
+    blocks.extend(f.blocks());
+    run_on(f, target, &blocks)
+}
+
+/// Only consider branches at the ends of the supplied blocks.
+pub(crate) fn run_on(f: &mut Function, target: VectorTarget, blocks: &[Block]) -> bool {
     let mut edges = Scratch::filled(f.num_blocks(), 0u32);
     if let Some(entry) = f.entry_block() {
         edges[entry.index()] = 1;
@@ -58,8 +65,6 @@ pub(crate) fn run(f: &mut Function, target: VectorTarget) -> bool {
             }
         }
     }
-    let mut blocks: Scratch<Block> = Scratch::new();
-    blocks.extend(f.blocks());
     // Emptied blocks leave the layout together at the end.
     let mut dead: Scratch<Block> = Scratch::new();
     let mut long = false;

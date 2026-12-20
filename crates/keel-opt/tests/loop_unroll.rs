@@ -928,3 +928,63 @@ fn strided_products_require_an_aarch64_stream() {
         );
     }
 }
+
+#[test]
+fn strided_saturation_exposes_only_the_loop_choice() {
+    let src = "func @hot(ptr,i64,i64,i64) -> i64 cc(c) {
+block0(v0:ptr,v1:i64,v2:i64,v3:i64):
+ v4 = iconst.i64 0
+ jump block1(v4,v3)
+block1(v5:i64,v6:i64):
+ v7 = icmp.ult v5,v1
+ brif v7,block2,block5
+block2:
+ v8 = iconst.i64 4
+ v9 = shl v5,v8
+ v10 = ptradd v0,v9
+ v11 = load.i64 v10
+ v12 = imul v11,v2
+ v13 = umulhi v11,v2
+ brif v13,block3,block4(v12)
+block3:
+ v14 = iconst.i64 -1
+ jump block4(v14)
+block4(v15:i64):
+ v16 = iadd v15,v6
+ v17 = iconst.i64 1
+ v18 = iadd v5,v17
+ jump block1(v18,v16)
+block5:
+ brif v6,block6,block7(v2)
+block6:
+ v19 = iconst.i64 17
+ jump block7(v19)
+block7(v20:i64):
+ v21 = xor v6,v20
+ return v21
+}";
+    check_strided(src, 1);
+    let count = |s: &str, target| {
+        let m = unroll_for(s, target);
+        m.functions[0]
+            .layout_insts()
+            .filter(|&(_, i)| matches!(m.functions[0].inst_data(i), D::Select { .. }))
+            .count()
+    };
+    assert_eq!(count(src, VectorTarget::Aarch64Neon), 5);
+    assert_eq!(count(src, VectorTarget::X86Sse2), 0);
+    assert_eq!(
+        count(
+            &src.replace("v14 = iconst.i64 -1", "v14 = load.i64 volatile v0"),
+            VectorTarget::Aarch64Neon
+        ),
+        0
+    );
+    assert_eq!(
+        count(
+            &src.replace("iconst.i64 4", "iconst.i64 3"),
+            VectorTarget::Aarch64Neon
+        ),
+        0
+    );
+}

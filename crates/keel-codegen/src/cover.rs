@@ -80,7 +80,7 @@ covers! {
     PackedAbs = "packed-abs", None;
     /// An i32 `and` with a literal mask tested against zero, as one TEST.
     X86MaskTest = "x86-mask-test", X86;
-    /// An i32/i64 AND with an encodable literal tested against zero, as one TST.
+    /// Test the surviving bits of an i32/i64 mask or shift with one TST.
     Aarch64MaskTest = "aarch64-mask-test", AARCH64;
     /// A single-use scalar compare re-emitted at its select.
     X86SelectCompare = "x86-select-compare", X86;
@@ -107,7 +107,7 @@ covers! {
     Aarch64ExtendedAdd = "aarch64-extended-add", AARCH64;
     /// Comparisons joined by AND and OR as one CMP and conditional compares.
     Aarch64CompareChain = "aarch64-compare-chain", AARCH64;
-    /// A single-use integer compare delayed to its select.
+    /// Delay a comparison to its select, folding a single-use shifted right operand.
     Aarch64SelectCompare = "aarch64-select-compare", AARCH64;
     /// A load whose only use is a low-half widening, as one 8-byte load.
     Aarch64PackedLowLoad = "aarch64-packed-low-load", AARCH64;

@@ -640,9 +640,9 @@ counts the roots each one claimed.
 | `aarch64-bfi` | selection | Keep the low bits of one word and insert a second word above them with BFI |
 | `aarch64-multiply-shift` | selection | Multiply by a tuned constant as shift and add (see [M5 tuning](#apple-m5-tuning)) |
 | `compare-branch` | backend | Single-use compare re-emitted at its branch, at any distance in its block when it reads one register; a zero or sign test that only branches read becomes `cbz`, `cbnz`, `tbz` or `tbnz` at each, in any block; a compare-and-swap flag or i128 compare used only by the next `brif` becomes a branch on the flags the `cas` compare, the LL/SC loop or the i128 compare leaves |
-| `aarch64-mask-test` | backend | Adjacent single-use integer AND and equality test against zero as TST with a logical immediate |
+| `aarch64-mask-test` | backend | Test a masked value against zero or use a constant shift as a select condition with one TST on the original bits |
 | `aarch64-compare-chain` | backend | Two to four single-use comparisons joined by AND and OR as one CMP and conditional compares |
-| `aarch64-select-compare` | backend | Integer, pointer or float compare delayed to the one to three selects that use it |
+| `aarch64-select-compare` | backend | Delay a comparison to the one to three selects that read its flags. An i32 or i64 CMP can encode a single-use shift of its right operand |
 | `aarch64-abs`, `packed-abs` | backend | Scalar CMP and CSNEG; packed absolute value |
 | `aarch64-abs-diff` | backend | Widened absolute difference accumulated as SABAL |
 | `aarch64-packed-minmax` | backend | Packed compare and select as min or max |
