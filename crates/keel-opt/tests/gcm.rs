@@ -179,6 +179,63 @@ block0(v0: i32):
 }
 
 #[test]
+fn x86_scaled_field_preserves_the_zero_guard() {
+    let source = "func @guarded(i32) -> i64 {
+entry(v0: i32):
+    v1 = iconst.i32 16
+    v2 = ushr v0, v1
+    v3 = iconst.i32 255
+    v4 = and v2, v3
+    brif v4, scale, empty
+scale:
+    v5 = uext.i64 v4
+    v6 = iconst.i64 4
+    v7 = shl v5, v6
+    return v7
+empty:
+    v8 = iconst.i64 -1
+    return v8
+}";
+    for (src, folded) in [
+        (source.to_owned(), true),
+        // The high field bit would disappear from a 32-bit zero test.
+        (source.replace("iconst.i64 4", "iconst.i64 25"), false),
+        // A second use that observes the numeric field must stay unscaled.
+        (
+            source.replace(
+                "brif v4, scale, empty",
+                "v9 = iconst.i32 1\n    v10 = icmp.eq v4, v9\n    brif v10, scale, empty",
+            ),
+            false,
+        ),
+    ] {
+        let original = keel_ir::parse(&src).unwrap();
+        let mut m = original.clone();
+        keel_opt::run_passes_for_target(
+            &mut m,
+            &["x86-size-local"],
+            keel_opt::VectorTarget::X86Sse2,
+        )
+        .unwrap();
+        keel_ir::verify_module(&m).unwrap();
+        let f = &m.functions[0];
+        let has_shift = f.layout_insts().any(|(_, i)| {
+            matches!(
+                f.inst_data(i),
+                InstData::Binary {
+                    op: BinaryOp::Shl,
+                    ..
+                }
+            )
+        });
+        assert_eq!(!has_shift, folded, "{f}");
+        for x in [0, 0x10000, 0x800000, 0xff000000, 0xffff_ffff] {
+            assert_eq!(execute(f, &[x]), execute(&original.functions[0], &[x]));
+        }
+    }
+}
+
+#[test]
 fn x86_zero_extends_differences_only_under_an_unsigned_upper_bound() {
     let source = "func @digit(i32) -> i64 {
 entry(v0: i32):

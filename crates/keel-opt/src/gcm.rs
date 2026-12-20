@@ -241,9 +241,26 @@ fn combine_scaled_fields(func: &mut Function, uses: &[u32]) -> bool {
         else {
             continue;
         };
-        if func.value_type(field) != Type::I32 || !single_use(extended) || !single_use(field) {
+        if func.value_type(field) != Type::I32 || !single_use(extended) {
             continue;
         }
+        // A zero test can use the scaled field too, provided the mask
+        // check below proves that scaling cannot discard a set bit.
+        let guard = if single_use(field) {
+            None
+        } else {
+            let Some(def) = crate::ir_match::def(func, field) else {
+                continue;
+            };
+            let branch = *func.block_insts(func.inst_block(def)).last().unwrap();
+            if uses.get(func.resolve(field).index()) != Some(&2)
+                || !matches!(func.inst_data(branch), InstData::Brif { cond, .. }
+                    if func.resolve(*cond) == func.resolve(field))
+            {
+                continue;
+            }
+            Some((def, branch))
+        };
         let (shift, mask) = if let Some(&InstData::Binary {
             op: BinaryOp::And,
             args: [a, b],
@@ -269,18 +286,21 @@ fn combine_scaled_fields(func: &mut Function, uses: &[u32]) -> bool {
         let Some(start @ 1..=31) = constant(start) else {
             continue;
         };
-        if !single_use(shift) {
+        if shift != field && !single_use(shift) {
             continue;
         }
         let mask = u64::from(mask & (u32::MAX >> start)) << scale;
         let Ok(mask) = u32::try_from(mask) else {
             continue;
         };
-        folds.push((inst, func.resolve(input), start - scale, mask));
+        folds.push((inst, func.resolve(input), start - scale, mask, guard));
     }
-    for &(inst, input, shift, mask) in &folds {
+    for &(inst, input, shift, mask, guard) in &folds {
+        // The shift can be in a successor of the guard. Keep the new
+        // extraction at the original field definition in that case.
+        let before = guard.map_or(inst, |(def, _)| def);
         let mut insert = |data| {
-            let inst = func.insert_inst(InsertPoint::Before(inst), data);
+            let inst = func.insert_inst(InsertPoint::Before(before), data);
             func.first_result(inst)
         };
         let field = if shift == 0 {
@@ -304,6 +324,12 @@ fn combine_scaled_fields(func: &mut Function, uses: &[u32]) -> bool {
             op: BinaryOp::And,
             args: [field, mask],
         });
+        if let Some((_, branch)) = guard {
+            let InstData::Brif { cond, .. } = func.inst_data_mut(branch) else {
+                unreachable!()
+            };
+            *cond = arg;
+        }
         func.replace_inst(
             inst,
             InstData::Convert {

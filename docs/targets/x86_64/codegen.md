@@ -52,6 +52,9 @@ roles and the frame layout. The rules that differ from AArch64:
   spilled pointers and 32- or 64-bit integers after the linear scan. A
   later eviction can free a register for an earlier value's entire lifetime.
   The retry respects call clobbers and never adds a callee save.
+  When many handlers test the same switch block parameter, the allocator
+  uses that test count to cap the live-range length penalty. This keeps
+  shared state competitive with temporaries used by a single handler.
   The emitter can compare a spilled scalar condition directly to zero
   at the condition's width. It can also
   recreate a local or ABI object's address with `lea` when that address
@@ -105,6 +108,10 @@ Word-comparison loops align their headers. Interior compare blocks retain
 their natural placement so the loop does not execute alignment padding between
 its bounds check and the loads. A copy-free conditional backedge branches
 directly to the loop header when neither successor falls through.
+
+An unsigned field extraction followed by a power-of-two scale can also
+serve a zero test of the original field. The optimizer shares the scaled
+value only when the entire field still fits in 32 bits after scaling.
 
 At `-O2` and `-O3`, a jump into a block containing only a dense switch
 can run the switch at the jump site after establishing the original block

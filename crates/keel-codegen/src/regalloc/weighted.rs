@@ -96,6 +96,38 @@ pub(super) fn allocate<'a>(
 // weights and length penalty. Keep its lazy scores local to that search.
 pub(super) type SpillCosts = std::cell::OnceCell<(Vec<u64>, Vec<u64>)>;
 
+// A dispatch flag tested by many handlers is live through alternatives
+// that cannot all run on one trip through the switch. Estimate the length
+// of one such path from the most frequently tested header parameter.
+// Cap the penalty for all long-lived state together: boosting the flag
+// alone can evict a more heavily used pointer from the same loop.
+fn dispatch_length_cap(func: &Function, lengths: &[u64]) -> u64 {
+    let mut tests = keel_ir::fxhash::FxHashMap::<(Block, Value), u32>::default();
+    for block in func.blocks() {
+        let Some(&last) = func.block_insts(block).last() else {
+            continue;
+        };
+        if let InstData::Brif { cond, .. } = *func.inst_data(last) {
+            let value = func.resolve(cond);
+            if let ValueDef::Param(header, _) = func.value_def(value) {
+                *tests.entry((header, value)).or_default() += 1;
+            }
+        }
+    }
+    let mut paths = 1;
+    for ((header, _), count) in tests {
+        if count > paths && crate::dispatch_tail::large_switch(func, header).is_some() {
+            paths = count;
+        }
+    }
+    let divisor = u64::from(paths.isqrt());
+    if divisor == 1 {
+        return u64::MAX;
+    }
+    let longest = lengths.iter().copied().max().unwrap_or(1);
+    (longest.isqrt() / divisor).max(1)
+}
+
 pub(super) fn allocate_with_costs<'a>(
     input: &AllocationInput<'_>,
     order: Vec<Block>,
@@ -118,8 +150,13 @@ pub(super) fn allocate_with_costs<'a>(
                 let (costs, mut lengths) =
                     spill_costs_with_weights(func, selection, &order, intervals, weights);
                 if options.length_penalty == LengthPenalty::SquareRoot {
+                    let cap = if selection.dispatch_spill_optimizations {
+                        dispatch_length_cap(func, &lengths)
+                    } else {
+                        u64::MAX
+                    };
                     for length in &mut lengths {
-                        *length = length.isqrt();
+                        *length = length.isqrt().min(cap);
                     }
                 }
                 (costs, lengths)
@@ -607,6 +644,36 @@ pub(super) fn spill_costs_with_weights(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_repeated_tests_of_dispatch_parameters_cap_the_penalty() {
+        let cases = (0..64)
+            .map(|i| format!("{i}: check{}", i % 4))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut source = format!(
+            "func @dispatch(i32, i32) -> i32 {{
+entry(v0: i32, v1: i32):
+    jump header(v1)
+header(v2: i32):
+    switch v0, done, [{cases}]
+done:
+    return v2
+"
+        );
+        for i in 0..4 {
+            source.push_str(&format!("check{i}:\n    brif v2, done, header(v2)\n"));
+        }
+        source.push('}');
+        let cap = |src: &str| {
+            let module = keel_ir::parse(src).unwrap();
+            keel_ir::verify_module(&module).unwrap();
+            dispatch_length_cap(&module.functions[0], &[16, 4096, 64])
+        };
+        assert_eq!(cap(&source), 32);
+        assert_eq!(cap(&source.replace("brif v2", "brif v1")), u64::MAX);
+        assert_eq!(cap(&source.replace(&cases, "0: check0")), u64::MAX);
+    }
 
     #[test]
     fn grouped_spills_check_all_members_and_prefer_the_hotter_edge() {
