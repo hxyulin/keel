@@ -5,10 +5,12 @@
 //! Run strength reduction (and alias cleanup) before unrolling, then rotation:
 //! up to two extra same-width additive recurrences are forwarded sequentially.
 //! Whole iterations are cloned in order, including both loads, before beginning
-//! the next iteration; only the non-observable wrapping sum is reassociated.
+//! the next iteration. Only the non-observable wrapping sum is reassociated.
+//! On AArch64, strided i64 reads may use four lanes and an advancing
+//! pointer. This avoids regenerating a scaled address for every lane.
 use crate::counted_loop::{CountedLoop, TwoBlockLoop, invariant};
-use crate::ir_match::{def, int_const, uses_outside, word_or_pointer};
-use crate::loop_ir::{bin, clone_inst, emit, has_debug, jump};
+use crate::ir_match::{binary_args, def, int_const, uses_outside, word_or_pointer};
+use crate::loop_ir::{bin, clone_inst, emit, has_debug, integer, jump};
 use keel_ir::fxhash::{FxHashMap, FxHashSet};
 use keel_ir::{
     BinaryOp as B, Block, BlockCall, ConvertOp, Function, InsertPoint, Inst, InstData as D, IntCC,
@@ -21,11 +23,54 @@ mod stride;
 pub(crate) static LOOP_UNROLL: crate::BuiltinPass = crate::BuiltinPass::serial(
     "loop-unroll",
     "unroll wrapping integer reductions and variable-stride byte stores",
-    |f, _| run(f),
+    |f, context| run(f, context.target == crate::VectorTarget::Aarch64Neon),
     crate::PassFamily::Unroll,
 );
 
+/// An invariant base plus a zero-based i64 index scaled by a fixed stride.
+#[derive(Clone, Copy)]
+struct Stream {
+    address: Inst,
+    base: Value,
+    stride: i64,
+}
+
+impl Stream {
+    // AArch64 cannot fold an index scaled by more than the access width
+    // into a load. Match one or two adjacent words in the same row.
+    fn find(f: &Function, body: Block, iv: Value) -> Option<Self> {
+        let mut reads = f
+            .block_insts(body)
+            .iter()
+            .filter_map(|&i| match *f.inst_data(i) {
+                D::Load { addr, ty, .. } => Some((f.resolve(addr), ty)),
+                _ => None,
+            });
+        let (addr, Type::I64) = reads.next()? else {
+            return None;
+        };
+        let (address, [base, offset]) = binary_args(f, addr, B::Ptradd)?;
+        let (_, [index, shift]) = binary_args(f, offset, B::Shl)?;
+        let scale = int_const(f, shift)?;
+        if f.inst_block(address) != body || index != iv || !(4..=8).contains(&scale) {
+            return None;
+        }
+        if let Some((other, ty)) = reads.next() {
+            let (_, [row, displacement]) = binary_args(f, other, B::Ptradd)?;
+            if ty != Type::I64 || row != addr || int_const(f, displacement)? != 8 {
+                return None;
+            }
+        }
+        Some(Self {
+            address,
+            base,
+            stride: 1 << scale,
+        })
+    }
+}
+
 struct Candidate {
+    stream: Option<Stream>,
     header: Block,
     body: Block,
     pre_jump: Inst,
@@ -40,7 +85,7 @@ struct Candidate {
     extras: Vec<(Value, Value, Value)>,
     affine: Option<(Inst, i64)>,
 }
-fn analyze(f: &Function, header: Block) -> Option<Candidate> {
+fn analyze(f: &Function, header: Block, arm64: bool) -> Option<Candidate> {
     let params = f.block_params(header);
     if !(2..=4).contains(&params.len()) || f.block_insts(header).len() != 2 {
         return None;
@@ -82,9 +127,8 @@ fn analyze(f: &Function, header: Block) -> Option<Candidate> {
     let (start, seed) = (f.resolve(dest.args[0]), f.resolve(dest.args[1]));
     let initial = dest.args.clone();
     let insts = f.block_insts(body);
-    // At most 20 instructions including the backedge; paired cloning adds <=54
-    // instructions. At most 2 loads, 16 simultaneously live scalar values.
-    if insts.len() > 20 {
+    const BODY_LIMIT: usize = 20;
+    if insts.len() > BODY_LIMIT + 1 {
         return None;
     }
     let D::Jump { dest } = f.inst_data(back) else {
@@ -148,6 +192,16 @@ fn analyze(f: &Function, header: Block) -> Option<Candidate> {
         (Some(carry), None) | (None, Some(carry)) => carry,
         _ => return None,
     };
+    let stream = if arm64 && extras.is_empty() && affine.is_none() && f.value_type(iv) == Type::I64
+    {
+        Stream::find(f, body, iv).filter(|s| invariant(f, dom, pre, s.base))
+    } else {
+        None
+    };
+    // Discount the scaled address replaced by the cursor on the strided path.
+    if insts.len() > BODY_LIMIT + usize::from(stream.is_some()) {
+        return None;
+    }
     let mut loads = 0;
     let mut local = FxHashSet::default();
     for &i in &insts[..insts.len() - 1] {
@@ -167,6 +221,13 @@ fn analyze(f: &Function, header: Block) -> Option<Candidate> {
                     | B::Ptradd,
                 ..
             } => {}
+            D::Binary {
+                op: B::Umulhi | B::Smulhi,
+                ..
+            }
+            | D::Icmp { .. }
+            | D::Select { .. }
+                if stream.is_some() => {}
             D::Convert {
                 op: ConvertOp::Uext | ConvertOp::Sext | ConvertOp::Trunc,
                 ty,
@@ -184,9 +245,12 @@ fn analyze(f: &Function, header: Block) -> Option<Candidate> {
         // An alias can leave its defining instruction in layout. Cloning it
         // under resolve(result) would overwrite the mapping for an invariant
         // or an earlier result and resurrect a dead computation.
-        if f.inst_results(i).len() != 1
-            || f.resolve(f.first_result(i)) != f.first_result(i)
-            || !word_or_pointer(f.value_type(f.first_result(i)))
+        let &[result] = f.inst_results(i) else {
+            return None;
+        };
+        let ty = f.value_type(result);
+        if f.resolve(result) != result
+            || !(word_or_pointer(ty) || stream.is_some() && ty == Type::I128)
         {
             return None;
         }
@@ -229,6 +293,7 @@ fn analyze(f: &Function, header: Block) -> Option<Candidate> {
         }
     }
     Some(Candidate {
+        stream,
         header,
         body,
         pre_jump,
@@ -254,38 +319,43 @@ fn transform(f: &mut Function, c: Candidate) {
         );
         f.first_result(i)
     });
-    let pair_header = f.create_block();
-    let pair_body = f.create_block();
+    let group_header = f.create_block();
+    let group_body = f.create_block();
     let combine = f.create_block();
-    let iv = f.append_block_param(pair_header, iv_ty);
-    let lane0 = f.append_block_param(pair_header, sum_ty);
-    let lane1 = f.append_block_param(pair_header, sum_ty);
+    let iv = f.append_block_param(group_header, iv_ty);
+    let width = if c.stream.is_some() { 4 } else { 2 };
+    let mut lanes = [iv; 4];
+    for lane in &mut lanes[..width] {
+        *lane = f.append_block_param(group_header, sum_ty);
+    }
+    let stream = c
+        .stream
+        .map(|s| (s, f.append_block_param(group_header, Type::Ptr)));
     let extra_params: Vec<_> = c
         .extras
         .iter()
-        .map(|e| f.append_block_param(pair_header, f.value_type(e.0)))
+        .map(|e| f.append_block_param(group_header, f.value_type(e.0)))
         .collect();
     // For signed bounds, negative/zero bounds take the untouched scalar tail.
-    // On every paired step 0<=iv<=bound<=SIGNED_MAX, so subtraction is exact.
-    // iv<=bound is inductive: entry iv=0; a paired step occurs only when
-    // bound-iv>=2. Hence subtraction and the two unit increments cannot wrap.
-    let remaining = bin(f, pair_header, B::Isub, c.bound, iv);
-    let two = emit(f, pair_header, D::iconst(iv_ty, 2));
+    // The index starts at zero. A full group executes only if the remaining
+    // count covers every lane, so the index stays at or below the bound.
+    let remaining = bin(f, group_header, B::Isub, c.bound, iv);
+    let step = emit(f, group_header, D::iconst(iv_ty, width as i64));
     let enough = emit(
         f,
-        pair_header,
+        group_header,
         D::Icmp {
             cond: if c.signed { IntCC::Sge } else { IntCC::Uge },
-            args: [remaining, two],
+            args: [remaining, step],
         },
     );
     f.append_inst(
-        pair_header,
+        group_header,
         D::Brif {
             cond: enough,
             dests: Box::new([
                 BlockCall {
-                    block: pair_body,
+                    block: group_body,
                     args: vec![],
                 },
                 BlockCall {
@@ -297,33 +367,51 @@ fn transform(f: &mut Function, c: Candidate) {
     );
     let originals = f.block_insts(c.body).to_vec();
     let mut next_iv = iv;
-    let mut sums = [lane0, lane1];
+    let mut sums = lanes;
     let mut extra_values = extra_params.clone();
-    for lane in &mut sums {
+    for (index, lane) in sums[..width].iter_mut().enumerate() {
         let mut map = FxHashMap::from_iter([(c.iv, next_iv), (c.sum, *lane)]);
         map.extend(c.extras.iter().zip(&extra_values).map(|(e, &v)| (e.0, v)));
         for &i in &originals[..originals.len() - 1] {
-            if c.affine.is_some_and(|a| a.0 == i) {
-                let product = bin(f, pair_body, B::Imul, *lane, squared.unwrap());
+            if let Some((s, cursor)) = stream.filter(|(s, _)| s.address == i) {
+                // Keep each load in its original order. Only its address
+                // changes, to the group pointer plus a constant displacement.
+                let ptr = if index == 0 {
+                    cursor
+                } else {
+                    let offset = integer(f, group_body, index as i64 * s.stride);
+                    bin(f, group_body, B::Ptradd, cursor, offset)
+                };
+                map.insert(f.first_result(i), ptr);
+            } else if c.affine.is_some_and(|a| a.0 == i) {
+                let product = bin(f, group_body, B::Imul, *lane, squared.unwrap());
                 map.insert(f.first_result(i), product);
             } else {
-                clone_inst(f, InsertPoint::End(pair_body), i, &mut map);
+                clone_inst(f, InsertPoint::End(group_body), i, &mut map);
             }
         }
         next_iv = map[&c.next_iv];
         *lane = map[&c.next_sum];
         extra_values = c.extras.iter().map(|e| map[&e.2]).collect();
     }
-    let mut back = vec![next_iv, sums[0], sums[1]];
+    let mut back = Vec::with_capacity(f.block_params(group_header).len());
+    back.push(next_iv);
+    back.extend_from_slice(&sums[..width]);
+    if let Some((s, cursor)) = stream {
+        let bytes = integer(f, group_body, width as i64 * s.stride);
+        back.push(bin(f, group_body, B::Ptradd, cursor, bytes));
+    }
     back.extend(extra_values);
-    jump(f, pair_body, pair_header, back);
-    let weighted = if let Some((_, coefficient)) = c.affine {
+    jump(f, group_body, group_header, back);
+    let mut sum = if let Some((_, coefficient)) = c.affine {
         let factor = emit(f, combine, D::iconst(sum_ty, coefficient));
-        bin(f, combine, B::Imul, lane0, factor)
+        bin(f, combine, B::Imul, lanes[0], factor)
     } else {
-        lane0
+        lanes[0]
     };
-    let sum = bin(f, combine, B::Iadd, weighted, lane1);
+    for &lane in &lanes[1..width] {
+        sum = bin(f, combine, B::Iadd, sum, lane);
+    }
     let mut tail = vec![iv, sum];
     tail.extend(extra_params);
     jump(f, combine, c.header, tail);
@@ -337,15 +425,19 @@ fn transform(f: &mut Function, c: Candidate) {
     } else {
         vec![c.start, c.seed, zero]
     };
+    if let Some(s) = c.stream {
+        entry.resize(width + 1, zero);
+        entry.push(s.base);
+    }
     entry.extend(c.extras.iter().map(|e| e.1));
     *f.inst_data_mut(c.pre_jump) = D::Jump {
         dest: BlockCall {
-            block: pair_header,
+            block: group_header,
             args: entry,
         },
     };
 }
-fn run(f: &mut Function) -> bool {
+fn run(f: &mut Function, arm64: bool) -> bool {
     // Variable location ranges cannot describe the extra accumulator. Skip debug
     // functions entirely rather than publishing misleading locations/ranges.
     if has_debug(f) || !f.debug_scopes.is_empty() {
@@ -356,7 +448,7 @@ fn run(f: &mut Function) -> bool {
     for header in headers {
         if stride::unroll(f, header).is_some() {
             changed = true;
-        } else if let Some(c) = analyze(f, header) {
+        } else if let Some(c) = analyze(f, header, arm64) {
             // Cloning would drop the loop's debugger locations. Calls and
             // locations elsewhere in the function do not affect the loop.
             if [c.header, c.body].iter().any(|&b| {

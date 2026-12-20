@@ -2,6 +2,7 @@ mod support;
 
 use keel_ir::{BinaryOp as B, Block, Function, InsertPoint, InstData as D, Type, Value};
 use keel_ir_interp::Interpreter;
+use keel_opt::VectorTarget;
 use std::collections::HashMap;
 
 fn kernel(ty: Type) -> String {
@@ -812,6 +813,118 @@ block4:
             !optimize(&reject, &["loop-unroll"])
                 .to_string()
                 .contains("udiv")
+        );
+    }
+}
+
+fn strided_product() -> String {
+    kernel(Type::I64)
+        .replace("iconst.i64 8", "iconst.i64 4")
+        .replace("imul v5,v9", "shl v5,v9")
+        .replace("imul v13,v15", "umulhi v13,v15")
+}
+
+fn unroll_for(src: &str, target: VectorTarget) -> keel_ir::Module {
+    let mut m = keel_ir::parse(src).unwrap();
+    keel_ir::verify_module(&m).unwrap();
+    keel_opt::run_passes_for_target(&mut m, &["loop-unroll"], target).unwrap();
+    keel_ir::verify_module(&m).unwrap();
+    m
+}
+
+fn check_strided(src: &str, words: usize) {
+    let original = keel_ir::parse(src).unwrap();
+    let changed = unroll_for(src, VectorTarget::Aarch64Neon);
+    assert_eq!(loads(&changed.functions[0]), 5 * words);
+    let memory = (0..34u64)
+        .map(|i| (0x1000 + i * 8, i.wrapping_mul(0x967ae08adf613c37)))
+        .collect();
+    for n in (0..=9)
+        .chain([15, 16, 17])
+        .chain(src.contains("icmp.slt").then_some(u64::MAX))
+    {
+        let args = [0x1000, n, 0x91cdc7ea12044173, u64::MAX - 17];
+        // Compare the result and every load address, including the scalar tail.
+        assert_eq!(
+            execute(&original.functions[0], &args, &memory, None),
+            execute(&changed.functions[0], &args, &memory, None),
+            "n={n}"
+        );
+    }
+}
+
+#[test]
+fn strided_high_products_preserve_load_order_and_tail() {
+    let src = strided_product();
+    check_strided(&src, 1);
+    check_strided(
+        &src.replace("icmp.ult", "icmp.slt")
+            .replace("umulhi", "smulhi"),
+        1,
+    );
+    let pair = src
+        .replace(
+            "v13 = xor v12,v2",
+            "v19 = iconst.i64 8
+ v20 = ptradd v11,v19
+ v13 = load.i64 v20",
+        )
+        .replace("umulhi v13,v15", "umulhi v12,v13");
+    check_strided(&pair, 2);
+    let other_row = pair.replace("v19 = iconst.i64 8", "v19 = iconst.i64 16");
+    assert_eq!(
+        loads(&unroll_for(&other_row, VectorTarget::Aarch64Neon).functions[0]),
+        2
+    );
+}
+
+#[test]
+fn strided_checked_product_discounts_one_address() {
+    // Twenty instructions plus the backedge. The high word must equal the
+    // sign extension of the low word for the product to fit.
+    let src = strided_product().replace(
+        "v17 = umulhi v13,v15",
+        "v19 = sext.i128 v13
+ v20 = iconst.i128 -37
+ v21 = imul v19,v20
+ v22 = trunc.i64 v21
+ v23 = iconst.i32 64
+ v24 = sshr v21,v23
+ v25 = trunc.i64 v24
+ v26 = iconst.i32 63
+ v27 = sshr v22,v26
+ v28 = icmp.eq v25,v27
+ v17 = select v28,v22,v8",
+    );
+    check_strided(&src, 1);
+    let too_large = src.replace(
+        "v18 = iadd v6,v17",
+        "v29 = xor v17,v2
+ v18 = iadd v6,v29",
+    );
+    assert_eq!(
+        loads(&unroll_for(&too_large, VectorTarget::Aarch64Neon).functions[0]),
+        1
+    );
+}
+
+#[test]
+fn strided_products_require_an_aarch64_stream() {
+    let src = strided_product();
+    assert_eq!(loads(&optimize(&src, &["loop-unroll"]).functions[0]), 1);
+    assert_eq!(
+        loads(&unroll_for(&src, VectorTarget::X86Sse2).functions[0]),
+        1
+    );
+    for rejected in [
+        src.replace("load.i64 v11", "load.i64 volatile v11"),
+        src.replace("shl v5,v9", "shl v5,v5"),
+        src.replace("iconst.i64 4", "iconst.i64 3"),
+        src.replace("iconst.i64 4", "iconst.i64 9"),
+    ] {
+        assert_eq!(
+            loads(&unroll_for(&rejected, VectorTarget::Aarch64Neon).functions[0]),
+            1
         );
     }
 }

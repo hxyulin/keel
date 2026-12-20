@@ -223,15 +223,27 @@ fn a_remainder_is_below_its_divisor() {
 }
 
 #[test]
-fn nested_selects_use_the_matching_arm_only_for_the_same_condition() {
-    for (condition, expected) in [("v0", 1), ("v1", 3)] {
+fn nested_selects_use_the_arm_determined_by_the_outer_test() {
+    for (outer, condition, expected) in [
+        ("v0", "v0", 1),
+        ("v0", "v1", 3),
+        ("v8", "v9", 1),
+        ("v8", "v10", 3),
+        ("v8", "v11", 3),
+    ] {
         let source = format!(
             "func @f(i8, i8, i64, i64) -> i64 {{
 block0(v0: i8, v1: i8, v2: i64, v3: i64):
+ v8 = icmp.eq v0, v1
+ v9 = icmp.ne v0, v1
+ v10 = icmp.ult v0, v1
+ v12 = iconst.i8 7
+ v11 = icmp.ne v0, v12
  v4 = iconst.i64 13
  v5 = select {condition}, v2, v4
- v6 = select {condition}, v4, v3
- v7 = select v0, v5, v6
+ v13 = iconst.i64 17
+ v6 = select {condition}, v13, v3
+ v7 = select {outer}, v5, v6
  return v7
 }}"
         );
@@ -244,7 +256,7 @@ block0(v0: i8, v1: i8, v2: i64, v3: i64):
             expected,
             "{after}"
         );
-        for a in [0, 1, 2] {
+        for a in [0, 1, 2, 7] {
             for b in [0, 255] {
                 let args = [a, b, 7, 11];
                 assert_eq!(

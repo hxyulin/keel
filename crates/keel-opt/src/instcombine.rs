@@ -1079,15 +1079,25 @@ fn select(
     if !full {
         return None;
     }
-    // On either arm, another select on the same condition has
-    // already made the same choice. The inner value can have other users.
+    // The outer arm determines the inner choice when the tests are the
+    // same or exact opposites. Keep the inner select for its other users.
     for (index, value) in [(1, a), (2, b)] {
         if let ValueDef::Result(inner, 0) = func.value_def(value)
             && let InstData::Select { args } = *func.inst_data(inner)
-            && func.resolve(args[0]) == cond
         {
+            let test = func.resolve(args[0]);
+            let choice = if test == cond {
+                index
+            } else if let ValueDef::Result(x, 0) = func.value_def(cond)
+                && let ValueDef::Result(y, 0) = func.value_def(test)
+                && opposite(func, func.inst_data(x)).as_ref() == Some(func.inst_data(y))
+            {
+                3 - index
+            } else {
+                continue;
+            };
             let mut outer = [cond, a, b];
-            outer[index] = func.resolve(args[index]);
+            outer[index] = func.resolve(args[choice]);
             return Some(Fold::Data(InstData::Select { args: outer }));
         }
     }

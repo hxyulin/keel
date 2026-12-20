@@ -190,7 +190,7 @@ exit. Direct calls to `Pass::run` bypass it, and a caller-built context leaves
 | `loop-batch` (opt-in) | Batch contiguous floating sums and absolute values in scalar addition order |
 | `loop-dot` (opt-in) | Batch floating dot products while preserving scalar addition order; see [SIMD IR](simd-ir.md) |
 | `loop-strength-reduce` | Replace wrapping i32/i64 induction products with recurrences in two-block loops |
-| `loop-unroll` | Unroll wrapping reductions by two and variable-stride byte stores by four |
+| `loop-unroll` | Unroll wrapping reductions by two or four and variable-stride byte stores by four |
 | `loop-jam` | Run four iterations of an outer loop in one pass over an inner loop that updates memory, on AArch64 |
 | `loop-unroll-exact` | Fully unroll tiny literal-trip loops in scalar operation order |
 | `stack-index-unroll` | Expose fixed stack offsets in short readback loops whose arrays can be eliminated |
@@ -286,9 +286,10 @@ Balanced and Full therefore run `select-arms-fold`, which folds branches again
 in the functions that `select-arms` changed. It does not merge or bypass
 blocks. Size creates no selects, so its three-way matches keep their `switch`.
 
-When two nested selects test the same condition, the outer choice also
-determines the inner arm. `instcombine` uses that arm directly and leaves
-other uses of the inner select intact.
+When two nested selects test the same condition or opposite comparisons
+of the same operands, the outer choice determines the inner arm.
+`instcombine` uses that arm directly and leaves other uses of the inner
+select intact.
 
 When a select returns bit `k` or zero after testing that same bit of `x`,
 `instcombine` replaces it with `x & (1 << k)`. It combines masks on the same
@@ -1444,8 +1445,8 @@ nested inside another loop. A two-instruction signed or unsigned header leads
 to a straight-line body with one wrapping i32/i64 reduction and up to two
 independent additive auxiliary recurrences. Stores, calls, volatile or atomic
 accesses, division, floating point, other liveouts and source locations in the
-loop reject it. Budgets limit the original body to twenty instructions, two
-loads and sixteen live scalar values.
+loop reject it. The pass budgets twenty instructions including the backedge,
+two loads and sixteen live scalar values.
 
 An additive update `sum + term` uses independent even and odd accumulators.
 For a constant-affine update `k*sum + term`, each parity stream uses coefficient
@@ -1458,6 +1459,16 @@ The pair guard checks `bound - iv >= 2` in the original signedness, keeping
 increments in range. Both complete body copies run in their original order,
 including loads. The original loop handles the final odd iteration. No
 loop-carried floating-point operation is reassociated.
+
+On AArch64, a wrapping sum without auxiliary recurrences can use four
+accumulators when it reads one i64 or two adjacent i64s at a power-of-two
+stride from 16 through 256 bytes. The address must be an invariant base plus
+the shifted i64 index. These strides exceed the scale of an indexed i64 load.
+A pointer advances by four rows per group, so each copy uses a constant
+displacement. The replaced address does not count against the instruction
+budget. The term may include i128 intermediates, high products, comparisons
+and selects. The guard requires four remaining iterations. Loads keep their
+original order and the scalar loop handles up to three remaining iterations.
 
 For an unsigned i64 loop that stores a byte at `base + i` and adds an
 invariant runtime step, the pass groups four stores per branch. It checks
