@@ -77,10 +77,11 @@ Each run gives one of three verdicts:
 - **Accept:** the geomean is -0.5% or better and no workload is rejected.
 
 A runtime change lands when at least one host accepts it and no host rejects
-it. A neutral result is not a runtime gain: a neutral change needs another
-reason, such as simpler code or smaller output, stated in the commit.
-Simplicity changes may land when every host is neutral. Record their measured
-maintenance benefit.
+it. When every host is neutral, accept a change that reduces the instruction
+count. State how many instructions it saves and whether the count measures
+generated code or instructions executed. Neutral changes may also land for
+smaller output or simpler code. Record the measured benefit in the commit
+and describe runtime as neutral.
 
 ### Size preset
 
