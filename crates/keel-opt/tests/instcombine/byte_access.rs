@@ -161,3 +161,78 @@ fn a_shifted_out_first_byte_keeps_the_loads_apart() {
     assert_eq!(old, Outcome::Return(vec![Val::I32(0x8001_ff34u32 as _)]));
     assert_eq!(old, new, "{after}");
 }
+
+const FIELDS: &str = "func @f(ptr, i8, i32) {
+block0(v0: ptr, v1: i8, v2: i32):
+    v3 = iconst.i64 3
+    v4 = ptradd v0, v3
+    v5 = load.i8 trap_ub v4
+    v6 = iconst.i8 63
+    v7 = and v5, v6
+    v8 = or v7, v1
+    store trap_ub v8, v4
+    v9 = load.i32 trap_ub v0
+    v10 = iconst.i32 -1073741824
+    v11 = and v9, v10
+    v12 = or v11, v2
+    store trap_ub v12, v0
+    return
+}";
+
+#[test]
+fn covering_store_uses_only_the_selected_bits_of_the_narrow_write() {
+    for source in [
+        FIELDS.to_owned(),
+        FIELDS.replace("store trap_ub v8", "store trap_ub v7"),
+        FIELDS
+            .replace("i64 3", "i64 1")
+            .replace("-1073741824", "49152")
+            .replace("trap_ub", "notrap"),
+    ] {
+        let (before, after) = super::optimize(&source);
+        if source.contains("trap_ub") {
+            assert_eq!(
+                accesses(&after),
+                [Type::I8, Type::I32, Type::I32],
+                "{after}"
+            );
+        } else {
+            assert_eq!(accesses(&after), [Type::I32], "{after}");
+        }
+        for field in [0, 0x3f, 0x40, 0x80, 0xff] {
+            let call = |module: &keel_ir::Module| {
+                let mut interp = Interpreter::new(module);
+                let ptr = interp.memory_mut().alloc_bytes(&MEMORY, 1);
+                let args = [Val::Ptr(ptr + 1), Val::I8(field), Val::I32(0x1200_0042)];
+                assert_eq!(interp.call("f", &args), Outcome::Return(vec![]));
+                interp
+                    .memory_mut()
+                    .read(ptr, MEMORY.len() as u64)
+                    .unwrap()
+                    .to_vec()
+            };
+            assert_eq!(call(&before), call(&after), "{after}");
+        }
+    }
+}
+
+#[test]
+fn field_stores_require_full_coverage_and_an_unobservable_intermediate_write() {
+    for source in [
+        FIELDS.replace("i64 3", "i64 4"),
+        FIELDS.replace("-1073741824", "-1073741823"),
+        FIELDS.replace("v12, v0", "v12, v4"),
+        FIELDS.replace("or v11, v2", "or v11, v9"),
+        FIELDS.replace("store trap_ub v8", "store volatile v8"),
+        FIELDS.replace("load.i32 trap_ub", "load.i32 volatile"),
+        FIELDS.replace("store trap_ub v12", "store v12"),
+        FIELDS.replace("v9 = load", "v13 = load.i8 v4\n    v9 = load"),
+        FIELDS.replace(
+            "store trap_ub v12",
+            "v13 = load.i8 volatile v4\n    store trap_ub v12",
+        ),
+    ] {
+        let (before, after) = super::optimize(&source);
+        assert_eq!(accesses(&before), accesses(&after), "{source}\n{after}");
+    }
+}

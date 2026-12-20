@@ -336,6 +336,12 @@ becomes constant. Rules include:
   `notrap`. A bounded same-block window admits only instructions without
   effects and, between loads, other movable loads. Effects, source locations,
   volatile accesses and observable faults retain the original byte operations.
+- adjacent bit-field updates that write a narrow value, reload a wider word
+  and write the word back. If the reload's only use masks off every bit
+  outside the narrow write, the pass takes the selected bits from the stored
+  value. The wider store absorbs the narrow write. Only pure instructions
+  may separate these accesses. The same fault and volatility checks apply,
+  and `trap_ub` reads still execute.
 
 `simplify-cfg` folds a `brif` whose two edges reach the same non-self block
 into a jump with one select per differing argument. This does not move or

@@ -1,9 +1,10 @@
 //! Combine the byte accesses that assemble or store one value into one access,
 //! with a byte swap for the reverse order. Nothing but pure instructions and
 //! movable accesses may stand between the combined ones, and the combined
-//! access touches exactly their bytes.
+//! access touches exactly their bytes. A covering store can also absorb a
+//! narrow field update when the intervening read uses only the new bits.
 use super::{LazyUsers, Rule, Uses};
-use crate::ir_match::{binary_args, def, int_const};
+use crate::ir_match::{binary_args, def, int_bits, int_const};
 use keel_ir::fxhash::FxHashSet;
 use keel_ir::{
     BinaryOp, Block, ConvertOp, Function, InsertPoint, Inst, InstData as D, MemoryEffects,
@@ -376,6 +377,111 @@ fn combine_stores(
     changed
 }
 
+/// Adjacent bit-fields can use different storage widths. For
+/// store(part), word = load(), store(... | (word & mask)), forward the
+/// bits selected by the mask if the first store supplies all of them.
+/// The last store must cover every byte written by the first. Both
+/// read and write footprints stay intact, including for trap_ub.
+fn combine_fields(f: &mut Function, uses: &LazyUsers, and: Inst) -> Option<Inst> {
+    let D::Binary {
+        args: [word, mask], ..
+    } = *f.inst_data(and)
+    else {
+        return None;
+    };
+    let bits = int_bits(f, mask)?;
+    let bytes = width(f, word)?;
+    if bytes == 1 || f.inst_loc(and).is_some() {
+        return None;
+    }
+    let load = def(f, word)?;
+    let D::Load { ty, addr, flags } = *f.inst_data(load) else {
+        return None;
+    };
+    if !movable(&flags) || f.inst_loc(load).is_some() {
+        return None;
+    }
+
+    // Only pure instructions may separate the three accesses. In
+    // particular, no other read may observe the intermediate write.
+    let insts = f.block_insts(f.inst_block(and));
+    let pos = f.inst_index(and);
+    let pinned = |&i: &Inst| f.inst_data(i).is_pinned() || is_barrier(f.inst_data(i));
+    let mut before = insts[pos.saturating_sub(MAX_WINDOW)..pos]
+        .iter()
+        .copied()
+        .rev()
+        .filter(pinned);
+    if before.next()? != load {
+        return None;
+    }
+    let first = before.next()?;
+    let last = insts[pos + 1..]
+        .iter()
+        .copied()
+        .take(MAX_WINDOW)
+        .find(pinned)?;
+    let D::Store {
+        value: part,
+        addr: dest,
+        flags: narrow,
+    } = *f.inst_data(first)
+    else {
+        return None;
+    };
+    let D::Store {
+        value,
+        addr: out,
+        flags: wide,
+    } = *f.inst_data(last)
+    else {
+        return None;
+    };
+    if !movable(&narrow)
+        || !movable(&wide)
+        || f.inst_loc(first).is_some()
+        || f.inst_loc(last).is_some()
+        || f.value_type(value) != ty
+    {
+        return None;
+    }
+    combined(&[narrow, flags, wide])?;
+    let whole = address(f, addr)?;
+    let small = address(f, dest)?;
+    let offset = usize::try_from(small.offset.checked_sub(whole.offset)?).ok()?;
+    let n = width(f, part)?;
+    if whole != address(f, out)? || whole.root != small.root || n >= bytes || offset > bytes - n {
+        return None;
+    }
+    // Keel's targets are little-endian. The mask must select only bits
+    // inside the narrow write, even for a sign-extended literal.
+    let shift = 8 * offset;
+    let covered = super::mask(f.value_type(part)) << shift;
+    if bits & !covered != 0 || !Uses::Users(uses).single(f, f.resolve(word)) {
+        return None;
+    }
+    // Discard preserved bits of a packed field before widening it.
+    let unused = |v| super::possible_bits(f, v) & (bits >> shift) == 0;
+    let source = match binary_args(f, part, BinaryOp::Or) {
+        Some((_, [x, y])) if unused(x) => y,
+        Some((_, [x, y])) if unused(y) => x,
+        _ => part,
+    };
+    if unused(source) {
+        f.replace_inst(and, D::iconst(ty, 0));
+    } else {
+        let at = InsertPoint::Before(and);
+        let mut field = f.ins(at).uext(ty, source);
+        if shift != 0 {
+            let amount = f.ins(at).iconst(ty, shift as i64);
+            field = f.ins(at).binary(BinaryOp::Shl, field, amount);
+        }
+        f.replace_inst_operand(and, word, field);
+    }
+    Rule::ByteStores.hit();
+    Some(first)
+}
+
 /// Takes the instructions out of their blocks, each block at once.
 fn remove(f: &mut Function, dead: &FxHashSet<Inst>) {
     let blocks: FxHashSet<_> = dead.iter().map(|&i| f.inst_block(i)).collect();
@@ -407,6 +513,7 @@ pub(super) fn run(f: &mut Function) -> bool {
     }
     let mut assemblies = Vec::new();
     let mut groups = Vec::new();
+    let mut fields = Vec::new();
     // Stores that belong together, with no barrier since the first.
     let mut group: Vec<ByteStore> = Vec::new();
     for (_, inst) in f.layout_insts() {
@@ -417,6 +524,17 @@ pub(super) fn run(f: &mut Function) -> bool {
             } => {
                 if args.iter().any(|&v| is_part(f, v)) {
                     assemblies.push(inst);
+                }
+                continue;
+            }
+            D::Binary {
+                op: BinaryOp::And,
+                args: [word, _],
+            } => {
+                if !f.attrs.preserve_memory_faults
+                    && matches!(def(f, *word).map(|i| f.inst_data(i)), Some(D::Load { .. }))
+                {
+                    fields.push(inst);
                 }
                 continue;
             }
@@ -451,6 +569,22 @@ pub(super) fn run(f: &mut Function) -> bool {
     }
     if changed {
         remove(f, &dead);
+    }
+    if !fields.is_empty() {
+        // The byte assemblies above may have changed the use counts.
+        let uses = LazyUsers::new(f);
+        let mut stores = FxHashSet::default();
+        for and in fields.into_iter().rev() {
+            if !dead.contains(&and)
+                && let Some(first) = combine_fields(f, &uses, and)
+            {
+                stores.insert(first);
+            }
+        }
+        if !stores.is_empty() {
+            remove(f, &stores);
+            changed = true;
+        }
     }
     changed
 }
