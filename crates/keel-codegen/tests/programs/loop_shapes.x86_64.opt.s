@@ -356,14 +356,13 @@
 	movsxd	r13, ebx
 	# v26 = iconst.i64 2
 	# v27 = shl v25, v26
-	shl	r13, 2
 	# v28 = ptradd v0, v27
 	# v29 = load.i32 v28
-	mov	r14d, dword ptr [rsi + r13 * 1]
+	mov	r14d, dword ptr [rsi + r13 * 4]
 	# v30 = ptradd v1, v27
 	# v31 = load.i32 v30
 	# v32 = imul v29, v31
-	imul	r14d, dword ptr [rdi + r13 * 1]
+	imul	r14d, dword ptr [rdi + r13 * 4]
 	# v33 = iadd v55, v32
 	add	r9d, r14d
 	# v34 = iconst.i32 1
@@ -373,14 +372,13 @@
 	movsxd	r13, ebx
 	# v37 = iconst.i64 2
 	# v38 = shl v36, v37
-	shl	r13, 2
 	# v39 = ptradd v0, v38
 	# v40 = load.i32 v39
-	mov	r14d, dword ptr [rsi + r13 * 1]
+	mov	r14d, dword ptr [rsi + r13 * 4]
 	# v41 = ptradd v1, v38
 	# v42 = load.i32 v41
 	# v43 = imul v40, v42
-	imul	r14d, dword ptr [rdi + r13 * 1]
+	imul	r14d, dword ptr [rdi + r13 * 4]
 	# v44 = iadd v56, v43
 	add	r12d, r14d
 	# v45 = iconst.i32 1
@@ -412,14 +410,13 @@
 	movsxd	r12, r9d
 	# v9 = iconst.i64 2
 	# v10 = shl v8, v9
-	shl	r12, 2
 	# v11 = ptradd v0, v10
 	# v12 = load.i32 v11
-	mov	r13d, dword ptr [rsi + r12 * 1]
+	mov	r13d, dword ptr [rsi + r12 * 4]
 	# v13 = ptradd v1, v10
 	# v14 = load.i32 v13
 	# v15 = imul v12, v14
-	imul	r13d, dword ptr [rdi + r12 * 1]
+	imul	r13d, dword ptr [rdi + r12 * 4]
 	# v16 = iadd v50, v15
 	add	ebx, r13d
 	# v17 = iconst.i32 1
@@ -461,8 +458,7 @@
 	.cfi_offset 12, -32
 	push	r13
 	.cfi_offset 13, -40
-	push	r14
-	.cfi_offset 14, -48
+	sub	rsp, 8
 	mov	r8, rdx
 	mov	r9, rcx
 	mov	r11, rsi
@@ -484,33 +480,29 @@
 .Lsigned_dot64_block5:
 	# v24 = iconst.i64 3
 	# v25 = shl v51, v24
-	mov	r13, rbx
-	shl	r13, 3
 	# v26 = ptradd v0, v25
 	# v27 = load.i64 v26
-	mov	r14, qword ptr [rsi + r13 * 1]
+	mov	r13, qword ptr [rsi + rbx * 8]
 	# v28 = ptradd v1, v25
 	# v29 = load.i64 v28
 	# v30 = imul v27, v29
-	imul	r14, qword ptr [rdi + r13 * 1]
+	imul	r13, qword ptr [rdi + rbx * 8]
 	# v31 = iadd v52, v30
-	add	r9, r14
+	add	r9, r13
 	# v32 = iconst.i64 1
 	# v33 = iadd v51, v32
 	add	rbx, 1
 	# v34 = iconst.i64 3
 	# v35 = shl v33, v34
-	mov	r13, rbx
-	shl	r13, 3
 	# v36 = ptradd v0, v35
 	# v37 = load.i64 v36
-	mov	r14, qword ptr [rsi + r13 * 1]
+	mov	r13, qword ptr [rsi + rbx * 8]
 	# v38 = ptradd v1, v35
 	# v39 = load.i64 v38
 	# v40 = imul v37, v39
-	imul	r14, qword ptr [rdi + r13 * 1]
+	imul	r13, qword ptr [rdi + rbx * 8]
 	# v41 = iadd v53, v40
-	add	r12, r14
+	add	r12, r13
 	# v42 = iconst.i64 1
 	# v43 = iadd v33, v42
 	add	rbx, 1
@@ -538,17 +530,15 @@
 .Lsigned_dot64_block2:
 	# v8 = iconst.i64 3
 	# v9 = shl v46, v8
-	mov	r12, r9
-	shl	r12, 3
 	# v10 = ptradd v0, v9
 	# v11 = load.i64 v10
-	mov	r13, qword ptr [rsi + r12 * 1]
+	mov	r12, qword ptr [rsi + r9 * 8]
 	# v12 = ptradd v1, v9
 	# v13 = load.i64 v12
 	# v14 = imul v11, v13
-	imul	r13, qword ptr [rdi + r12 * 1]
+	imul	r12, qword ptr [rdi + r9 * 8]
 	# v15 = iadd v47, v14
-	add	rbx, r13
+	add	rbx, r12
 	# v16 = iconst.i64 1
 	# v17 = iadd v46, v16
 	add	r9, 1
@@ -559,8 +549,7 @@
 .Lsigned_dot64_block3:
 	# return v49
 	mov	rax, rbx
-	lea	rsp, [rbp + -32]
-	pop	r14
+	lea	rsp, [rbp + -24]
 	pop	r13
 	pop	r12
 	pop	rbx

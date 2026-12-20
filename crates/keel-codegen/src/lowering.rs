@@ -779,15 +779,21 @@ pub(crate) fn returns_twice(func: &Function, data: &InstData) -> bool {
 /// so the function can be a single jump. Callers keep the normal path for
 /// debug homes.
 pub(crate) fn identity_tail_callee(func: &Function) -> Option<&str> {
-    if func.sig.variadic || func.sig.returns_twice || func.personality.is_some() {
-        return None;
-    }
     let mut blocks = func.blocks();
     let entry = blocks.next()?;
     if blocks.next().is_some() {
         return None;
     }
-    let [inst] = func.block_insts(entry) else {
+    identity_tail_block(func, entry)
+}
+
+/// A single tail call that can use the incoming argument packet unchanged.
+pub(crate) fn identity_tail_block(func: &Function, block: keel_ir::Block) -> Option<&str> {
+    if func.sig.variadic || func.sig.returns_twice || func.personality.is_some() {
+        return None;
+    }
+    let entry = func.entry_block()?;
+    let [inst] = func.block_insts(block) else {
         return None;
     };
     let InstData::ReturnCall { func: callee, args } = func.inst_data(*inst) else {

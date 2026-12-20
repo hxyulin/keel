@@ -402,8 +402,10 @@ borrow flag after subtracting one.
 - **Indexed addresses.** A single-use same-block `ptradd` with an i64 offset
   becomes `[base + index * scale]` at a scalar load or store of 1, 2, 4 or 8
   bytes. A single-use i64 shift supplies scales 1, 2, 4 or 8 after masking its
-  count modulo 64. Address reloads use reserved RCX and RDX. Atomic, 128-bit
-  and vector accesses are excluded.
+  count modulo 64. With full allocation, two indexed accesses in the same
+  block can also share a shift. Both use the unshifted index directly when
+  no other operand needs the shifted value. Address reloads use reserved RCX
+  and RDX. Atomic, 128-bit and vector accesses are excluded.
 - **Debug stack fields.** Optimized functions with debug variables can use a
   frame-relative address for a scalar field whose entire access fits in the
   stack slot. The stack address, constant offset and `ptradd` must have no
@@ -658,6 +660,12 @@ RSP addresses local slots, spills and a preallocated outgoing argument area.
 Incoming stack arguments start at the CFA, including stack arguments copied
 back to the caller's area for a tail call. The unwind rows follow RSP through
 each save, restore and fixed stack adjustment. Call sites keep SysV alignment.
+
+An entry comparison of an i32 or i64 register argument with an immediate
+can run before the frame setup. One edge must tail-call a function with
+the same argument placement and pass every parameter unchanged. The other
+edge must fall through without any register moves. Only that path saves
+registers and allocates the frame.
 
 Debug information, an explicit frame-pointer requirement, dynamic allocations,
 stack realignment, frame or stack observers, calls that return twice, inline

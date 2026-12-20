@@ -2,6 +2,75 @@
 use super::*;
 
 impl FunctionCompiler<'_> {
+    /// A length or tag check can send the original arguments straight to
+    /// a tail callee. Only the other path needs the stack frame and moves.
+    pub(super) fn guarded_identity_tail(&mut self) -> Option<()> {
+        let f = self.func;
+        let entry = f.entry_block()?;
+        let &[literal, compare, branch] = f.block_insts(entry) else {
+            return None;
+        };
+        let InstData::Iconst { imm, ty } = *f.inst_data(literal) else {
+            return None;
+        };
+        let InstData::Icmp {
+            cond,
+            args: [arg, bound],
+        } = *f.inst_data(compare)
+        else {
+            return None;
+        };
+        let InstData::Brif { cond: test, dests } = f.inst_data(branch) else {
+            return None;
+        };
+        if !matches!(ty, Type::I32 | Type::I64)
+            || i32::try_from(imm).is_err()
+            || f.resolve(bound) != f.first_result(literal)
+            || f.resolve(*test) != f.first_result(compare)
+            || f.attrs.preserve_memory_faults
+        {
+            return None;
+        }
+        let param = f
+            .block_params(entry)
+            .iter()
+            .position(|&v| v == f.resolve(arg))?;
+        let ArgLoc::Value(Slot::Regs(Loc::Reg(r), None)) = self.named.locs[param] else {
+            return None;
+        };
+        // Keep the existing fallthrough into the framed body. The tail
+        // block must be private to this edge so no framed path can enter it.
+        let normal = dests
+            .iter()
+            .position(|d| Some(&d.block) == self.order.get(1))?;
+        let tail = dests[1 - normal].block;
+        let callee = crate::lowering::identity_tail_block(f, tail)?;
+        if tail == dests[normal].block
+            || self.order.last() != Some(&tail)
+            || !self.alloc.edits.edge(branch, normal).is_empty()
+            || f.layout_insts().any(|(_, i)| {
+                i != branch
+                    && f.inst_data(i)
+                        .branch_dests()
+                        .iter()
+                        .any(|d| d.block == tail || d.block == entry)
+            })
+        {
+            return None;
+        }
+        let cc = cond_code(cond);
+        let framed = if normal == 0 { cc } else { invert_cond(cc) };
+        let label = format!(".L{}_framed", f.name);
+        self.emit(Opcode::Cmp, [asm_arg(reg(r, ty)), asm_arg(imm)]);
+        self.emit(Opcode::Jcc(condition(framed)), [asm_arg(&label)]);
+        self.call_function(Opcode::Jmp, callee);
+        self.out.label(label);
+        self.order.pop();
+        // Still emit all allocated instruction moves on the framed path.
+        self.selection.cover(branch);
+        Some(())
+    }
+
     /// Calls, tail calls, jumps, branches, switches, traps and returns.
     pub(super) fn control_inst(&mut self, inst: Inst, result: Option<Value>) {
         let func = self.func;

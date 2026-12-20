@@ -359,14 +359,24 @@ fn shared_shifts_and_load_destination_overlapping_either_address_leaf() {
     let shared = source("i64", 3)
         .replace(" v6 = shl v1, v3\n", "")
         .replace("ptradd v0, v6", "ptradd v0, v4");
-    let (text, _) = compile(
-        &module(&shared),
-        SelectionOptions::ALL,
-        AllocationTier::Full,
-        &SPILLED,
-    );
-    assert_eq!(text.matches("\tshl\t").count(), 1, "{text}");
-    assert_eq!(text.matches(" * 1]").count(), 2, "{text}");
+    for pools in [&SPILLED, &ONE_REG, &keel_codegen::x86_64::REGISTERS] {
+        let emit = |src: &str| {
+            compile(
+                &module(src),
+                SelectionOptions::ALL,
+                AllocationTier::Full,
+                pools,
+            )
+            .0
+        };
+        let text = emit(&shared);
+        assert!(!text.contains("\tshl\t"), "{text}");
+        assert_eq!(text.matches(" * 8]").count(), 2, "{text}");
+        // The store can also consume the scaled offset as data.
+        let text = emit(&shared.replace("store v2, v5", "store v4, v5"));
+        assert_eq!(text.matches("\tshl\t").count(), 1, "{text}");
+        assert_eq!(text.matches(" * 1]").count(), 2, "{text}");
+    }
     for (params, base, index, expected) in [
         ("v0: ptr,v1: i64", "v0", "v1", "[rdi + rdx * 8]"),
         ("v0: i64,v1: ptr", "v1", "v0", "[rcx + rdi * 8]"),
@@ -668,6 +678,8 @@ fn native_independent_c_oracles_exact_width_wrap_spills_and_fault_order() {
     // under hints/one-register pressure. Also test a stack-address remat base.
     ir.push_str(
         &source("i64", 3)
+            .replace(" v6 = shl v1, v3\n", "")
+            .replace("ptradd v0, v6", "ptradd v0, v4")
             .replace("@f(", "@same_index(")
             .replace("store v2, v5", "store v1, v5"),
     );

@@ -42,12 +42,26 @@ pub(super) fn fold(
         return;
     }
 
+    let mut scales = FxHashMap::<Inst, Vec<(Inst, Value)>>::default();
     let mut uses = FxHashMap::<Value, Vec<Access>>::default();
     for (_, inst) in func.layout_insts() {
         let Some(address) = memory_address(func, selection, inst) else {
             continue;
         };
-        if selection.indexed_addresses.contains_key(&address) {
+        if let Some(mode) = selection.indexed_addresses.get(&address) {
+            if !debug
+                && mode.shift == 0
+                && let ValueDef::Result(shift, 0) = func.value_def(mode.index)
+                && matches!(
+                    func.inst_data(shift),
+                    InstData::Binary {
+                        op: BinaryOp::Shl,
+                        ..
+                    }
+                )
+            {
+                scales.entry(shift).or_default().push((inst, address));
+            }
             continue;
         }
         if debug {
@@ -71,13 +85,49 @@ pub(super) fn fold(
             });
         }
     }
-    if uses.is_empty() {
+    if uses.is_empty() && scales.is_empty() {
         return;
     }
 
     let mut counts = vec![0; func.num_values()];
     for (_, inst) in func.layout_insts() {
         selection.for_each_operand(func, inst, |operand| counts[operand.index()] += 1);
+    }
+    // A copy often uses the same byte offset for the source and destination.
+    // Fold both scales together only if no other operand needs the offset.
+    for (shift, pair) in scales {
+        let offset = func.first_result(shift);
+        if pair.len() != 2
+            || counts[offset.index()] != 2
+            || !selection.is_free(shift)
+            || func.is_removed(shift)
+            || func.inst_loc(shift).is_some()
+            || pair.iter().any(|&(inst, _)| {
+                func.inst_block(inst) != func.inst_block(shift)
+                    || !selection.operands(func, inst).contains(&offset)
+            })
+        {
+            continue;
+        }
+        let Some((index, amount)) = crate::select::x86_scaled_index(func, shift) else {
+            continue;
+        };
+        if let ValueDef::Result(def, _) = func.value_def(index)
+            && (selection.covered(def) || func.is_removed(def))
+        {
+            continue;
+        }
+        for (inst, address) in pair {
+            let mut operands = selection.operands(func, inst);
+            let pos = operands.iter().position(|&v| v == offset).unwrap();
+            operands[pos] = index;
+            let mode = selection.indexed_addresses.get_mut(&address).unwrap();
+            mode.index = index;
+            mode.shift = amount;
+            selection.set_remaining_operands(inst, operands);
+            counts[index.index()] += 1;
+        }
+        selection.cover(shift);
     }
     let mut loops = None;
     for (value, accesses) in uses {

@@ -1990,6 +1990,9 @@ impl<'a> FunctionCompiler<'a> {
                     register: 7,
                     offset: 8,
                 });
+                if compact_moves && self.rsp_frame {
+                    self.guarded_identity_tail();
+                }
             } else {
                 self.emit(Opcode::Push, [asm_arg(r64(5))]);
                 self.cfi(Cfi::DefCfaOffset(16));

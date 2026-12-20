@@ -876,3 +876,61 @@ fn aarch64_drops_the_trap_after_a_noreturn_call_except_at_the_function_end() {
         "{text}"
     );
 }
+
+#[test]
+fn x86_guarded_tail_forwards_entry_arguments_before_building_a_frame() {
+    let source = "decl @work()
+        decl @target(i64, i64) -> i64
+        func @dispatch(i64, i64) -> i64 {
+        block0(v0:i64, v1:i64):
+            v2 = iconst.i64 40
+            v3 = icmp.ule v1, v2
+            brif v3, block1, block2
+        block1:
+            return_call @target(v0, v1)
+        block2:
+            call @work()
+            return v0
+        }";
+    let target = Target::X86_64LinuxGnu;
+    let mut emission = EmissionOptions::default();
+    emission.x86_omit_frame_pointer = true;
+    let request = keel_codegen::Request::new(
+        target,
+        CodegenPipeline {
+            selector: &SelectionTier::Full,
+            allocator: &AllocationTier::Full,
+        },
+    )
+    .emission(emission);
+    let emit = |src: &str| {
+        let m = keel_ir::parse(src).unwrap();
+        keel_ir::verify_module(&m).unwrap();
+        let text = request.text(&m).unwrap();
+        assert_eq!(
+            keel_asm::assemble_source_for(target, &text).unwrap(),
+            assemble(&request.program(&m).unwrap(), target)
+        );
+        text
+    };
+    let text = emit(source);
+    let (guard, body) = text.split_once("\tjmp\t\"target\"@PLT").unwrap();
+    assert!(guard.contains("\t.cfi_def_cfa 7, 8"), "{text}");
+    assert!(guard.contains("\tcmp\trsi, 40\n\tja\t"), "{text}");
+    assert!(
+        !guard.contains("\tpush\t") && !guard.contains("def_cfa_offset"),
+        "{text}"
+    );
+    assert!(
+        body.contains("def_cfa_offset") && body.contains("\tcall\t\"work\""),
+        "{text}"
+    );
+    for fallback in [
+        source.replace("@target(v0, v1)", "@target(v1, v0)"),
+        source.replace("i64 40", "i64 4294967296"),
+        source.replace("v2 = iconst", "call @work()\n v2 = iconst"),
+    ] {
+        let text = emit(&fallback);
+        assert!(!text.contains(".Ldispatch_framed"), "{text}");
+    }
+}
