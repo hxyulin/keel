@@ -24,11 +24,13 @@ pub enum Machine {
     Madd,
     Msub,
     ShiftAdd,
+    ShiftRightAdd,
     ShiftSub,
     ShiftAnd,
     ShiftOr,
     ShiftXor,
     RotateXor,
+    Bic,
     Lea,
     /// X86-only modular x * 3 + signed disp32, with one allocated input.
     LeaMul3 {
@@ -1908,26 +1910,16 @@ impl Selection {
                         continue;
                     }
                 }
-                // ARM unsigned extraction consumes only a single-use shift.
+                // BIC and UBFX consume only single-use operands.
                 // Masks wider than the remaining field deliberately fall back.
                 if target == Target::Aarch64
                     && op == BinaryOp::And
-                    && plan.enabled(Cover::Aarch64Ubfx)
                     && matches!(ty, Type::I32 | Type::I64)
                 {
                     let bits = if ty == Type::I32 { 32u64 } else { 64 };
                     for side in [0, 1] {
                         let value = func.resolve(args[side]);
                         if uses[value.index()] != 1 {
-                            continue;
-                        }
-                        let Some(raw_mask) = crate::fold::iconst(func, args[1 - side]) else {
-                            continue;
-                        };
-                        let mask = raw_mask as u64 & (u64::MAX >> (64 - bits));
-                        // A nonempty proper low run; all-ones remains a plain shift.
-                        let width = mask.trailing_ones() as u64;
-                        if width == 0 || width >= bits || mask != (1u64 << width) - 1 {
                             continue;
                         }
                         let ValueDef::Result(child, _) = func.value_def(value) else {
@@ -1937,6 +1929,38 @@ impl Selection {
                             || func.inst_block(child) != block
                             || plan.covered(child)
                         {
+                            continue;
+                        }
+                        let other = func.resolve(args[1 - side]);
+                        let Some(raw_mask) = crate::fold::iconst(func, other) else {
+                            // Keep immediate masks available for AND-immediate.
+                            if let InstData::Unary {
+                                op: UnaryOp::Bnot,
+                                arg,
+                            } = *func.inst_data(child)
+                                && plan.is_free(child)
+                                && same_debug_line(func, child, inst)
+                            {
+                                plan.cover(child);
+                                plan.matches.insert(
+                                    inst,
+                                    Match {
+                                        machine: Machine::Bic,
+                                        args: vec![other, func.resolve(arg)],
+                                        shift: 0,
+                                    },
+                                );
+                                break;
+                            }
+                            continue;
+                        };
+                        if !plan.enabled(Cover::Aarch64Ubfx) {
+                            continue;
+                        }
+                        let mask = raw_mask as u64 & (u64::MAX >> (64 - bits));
+                        // A nonempty proper low run; all-ones remains a plain shift.
+                        let width = mask.trailing_ones() as u64;
+                        if width == 0 || width >= bits || mask != (1u64 << width) - 1 {
                             continue;
                         }
                         let InstData::Binary {
@@ -2020,7 +2044,7 @@ impl Selection {
                                 plan.claim(Cover::Aarch64RotateImmediate, inst);
                                 Some(amount)
                             }
-                            BinaryOp::Shl => {
+                            BinaryOp::Shl | BinaryOp::Ushr => {
                                 let Some(k) = crate::fold::iconst(func, child_args[1]) else {
                                     continue;
                                 };

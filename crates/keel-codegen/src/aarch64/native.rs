@@ -512,12 +512,13 @@ pub(super) fn lower(op: &str, a: &[Arg]) -> Instruction {
                 ]),
             )
         }
-        "and" | "ands" | "orr" | "eor" | "orn" => {
+        "and" | "ands" | "orr" | "eor" | "orn" | "bic" => {
             let (immediate, shifted) = match op {
                 "and" => const { logical("AND", ["32", "64"]) },
                 "ands" => const { logical("ANDS", ["32S", "64S"]) },
                 "orr" => const { logical("ORR", ["32", "64"]) },
                 "eor" => const { logical("EOR", ["32", "64"]) },
+                "bic" => (None, const { word("BIC", "log_shift") }),
                 _ => (None, const { word("ORN", "log_shift") }),
             };
             if let Arg::Imm(value) = a[2] {

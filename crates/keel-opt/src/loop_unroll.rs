@@ -11,7 +11,7 @@
 //! Checked products with a zero fallback can pack two rows per accumulator.
 use crate::counted_loop::{CountedLoop, TwoBlockLoop, invariant};
 use crate::ir_match::{binary_args, def, int_const, uses_outside, word_or_pointer};
-use crate::loop_ir::{bin, clone_inst, emit, has_debug, integer, jump};
+use crate::loop_ir::{bin, branch, clone_inst, cmp, emit, has_debug, integer, jump};
 use keel_ir::fxhash::{FxHashMap, FxHashSet};
 use keel_ir::{
     BinaryOp as B, Block, BlockCall, ConvertOp, Function, InsertPoint, Inst, InstData as D, IntCC,
@@ -37,6 +37,7 @@ struct Stream {
     single_load: Option<Inst>,
     base: Value,
     stride: i64,
+    last: Option<Value>,
 }
 
 impl Stream {
@@ -71,14 +72,70 @@ impl Stream {
             single_load: second.is_none().then_some(load),
             base,
             stride: 1 << scale,
+            last: None,
         })
+    }
+    // A reverse index costs a subtraction per lane. Advance both pointers
+    // together so that every load has a constant displacement.
+    fn reverse_pair(
+        f: &Function,
+        body: Block,
+        iv: Value,
+        invariant: impl Fn(Value) -> bool,
+    ) -> Option<[Self; 2]> {
+        let mut reads = f
+            .block_insts(body)
+            .iter()
+            .filter_map(|&i| match *f.inst_data(i) {
+                D::Load {
+                    addr,
+                    ty: Type::I64,
+                    ..
+                } => Some(addr),
+                _ => None,
+            });
+        let mut next = || {
+            let (address, [base, offset]) = binary_args(f, reads.next()?, B::Ptradd)?;
+            let (_, [index, shift]) = binary_args(f, offset, B::Shl)?;
+            if f.inst_block(address) != body || int_const(f, shift)? != 3 || !invariant(base) {
+                return None;
+            }
+            let last = if index == iv {
+                None
+            } else {
+                let (_, [last, counter]) = binary_args(f, index, B::Isub)?;
+                if counter != iv || !invariant(last) {
+                    return None;
+                }
+                Some(last)
+            };
+            Some(Self {
+                address,
+                single_load: None,
+                base,
+                stride: if last.is_some() { -8 } else { 8 },
+                last,
+            })
+        };
+        let pair = [next()?, next()?];
+        (pair[0].address != pair[1].address && pair.iter().any(|s| s.last.is_some()))
+            .then_some(pair)
+    }
+
+    fn start(self, f: &mut Function, block: Block) -> Value {
+        let Some(last) = self.last else {
+            return self.base;
+        };
+        let stride = integer(f, block, 8);
+        let bytes = bin(f, block, B::Imul, last, stride);
+        bin(f, block, B::Ptradd, self.base, bytes)
     }
 }
 
 const BODY_LIMIT: usize = 20;
 
 struct Candidate {
-    stream: Option<Stream>,
+    streams: [Option<Stream>; 2],
     header: Block,
     body: Block,
     pre_jump: Inst,
@@ -199,8 +256,9 @@ fn analyze(f: &Function, header: Block, arm64: bool) -> Option<Candidate> {
         (Some(carry), None) | (None, Some(carry)) => carry,
         _ => return None,
     };
-    let stream = if arm64 && extras.is_empty() && affine.is_none() && f.value_type(iv) == Type::I64
-    {
+    let can_stream =
+        arm64 && extras.is_empty() && affine.is_none() && f.value_type(iv) == Type::I64;
+    let stream = if can_stream {
         Stream::find(f, body, iv).filter(|s| invariant(f, dom, pre, s.base))
     } else {
         None
@@ -299,8 +357,17 @@ fn analyze(f: &Function, header: Block, arm64: bool) -> Option<Candidate> {
             return None;
         }
     }
+    let streams = if can_stream
+        && stream.is_none()
+        && loads == 2
+        && let Some(pair) = Stream::reverse_pair(f, body, iv, |v| invariant(f, dom, pre, v))
+    {
+        pair.map(Some)
+    } else {
+        [stream, None]
+    };
     Some(Candidate {
-        stream,
+        streams,
         header,
         body,
         pre_jump,
@@ -330,32 +397,38 @@ fn transform(f: &mut Function, c: Candidate) {
     let group_body = f.create_block();
     let combine = f.create_block();
     let iv = f.append_block_param(group_header, iv_ty);
-    let width = if c.stream.is_some() { 4 } else { 2 };
+    let width = if c.streams[0].is_some() { 4 } else { 2 };
     let mut lanes = [iv; 4];
     for lane in &mut lanes[..width] {
         *lane = f.append_block_param(group_header, sum_ty);
     }
-    let stream = c
-        .stream
-        .map(|s| (s, f.append_block_param(group_header, Type::Ptr)));
+    let streams = c
+        .streams
+        .map(|s| s.map(|s| (s, f.append_block_param(group_header, Type::Ptr))));
     let extra_params: Vec<_> = c
         .extras
         .iter()
         .map(|e| f.append_block_param(group_header, f.value_type(e.0)))
         .collect();
-    // For signed bounds, negative/zero bounds take the untouched scalar tail.
-    // The index starts at zero. A full group executes only if the remaining
-    // count covers every lane, so the index stays at or below the bound.
-    let remaining = bin(f, group_header, B::Isub, c.bound, iv);
-    let step = emit(f, group_header, D::iconst(iv_ty, width as i64));
-    let enough = emit(
-        f,
-        group_header,
-        D::Icmp {
-            cond: if c.signed { IntCC::Sge } else { IntCC::Uge },
-            args: [remaining, step],
-        },
-    );
+    let pre = f.inst_block(c.pre_jump);
+    f.remove_inst(c.pre_jump);
+    let cc = if c.signed { IntCC::Sge } else { IntCC::Uge };
+    let (setup, enough) = if c.streams[1].is_some() {
+        // Short inputs bypass both pointer setup and the lane reduction.
+        // The rounded limit avoids computing a remaining count on each trip.
+        let setup = f.create_block();
+        let step = integer(f, pre, width as i64);
+        let full = cmp(f, pre, cc, c.bound, step);
+        branch(f, pre, full, setup, vec![], c.header, vec![c.start, c.seed]);
+        let mask = integer(f, setup, -(width as i64));
+        let limit = bin(f, setup, B::And, c.bound, mask);
+        (setup, cmp(f, group_header, IntCC::Ult, iv, limit))
+    } else {
+        // Negative signed bounds take the untouched scalar tail.
+        let remaining = bin(f, group_header, B::Isub, c.bound, iv);
+        let step = emit(f, group_header, D::iconst(iv_ty, width as i64));
+        (pre, cmp(f, group_header, cc, remaining, step))
+    };
     f.append_inst(
         group_header,
         D::Brif {
@@ -380,7 +453,7 @@ fn transform(f: &mut Function, c: Candidate) {
         let mut map = FxHashMap::from_iter([(c.iv, next_iv), (c.sum, *lane)]);
         map.extend(c.extras.iter().zip(&extra_values).map(|(e, &v)| (e.0, v)));
         for &i in &originals[..originals.len() - 1] {
-            if let Some((s, cursor)) = stream.filter(|(s, _)| s.address == i) {
+            if let Some((s, cursor)) = streams.into_iter().flatten().find(|(s, _)| s.address == i) {
                 // Keep each load in its original order. Only its address
                 // changes, to the group pointer plus a constant displacement.
                 let ptr = if index == 0 {
@@ -404,7 +477,7 @@ fn transform(f: &mut Function, c: Candidate) {
     let mut back = Vec::with_capacity(f.block_params(group_header).len());
     back.push(next_iv);
     back.extend_from_slice(&sums[..width]);
-    if let Some((s, cursor)) = stream {
+    for (s, cursor) in streams.into_iter().flatten() {
         let bytes = integer(f, group_body, width as i64 * s.stride);
         back.push(bin(f, group_body, B::Ptradd, cursor, bytes));
     }
@@ -422,9 +495,7 @@ fn transform(f: &mut Function, c: Candidate) {
     let mut tail = vec![iv, sum];
     tail.extend(extra_params);
     jump(f, combine, c.header, tail);
-    // Insert zero before the preheader terminator, preserving all existing work.
-    let zero_inst = f.insert_inst(InsertPoint::Before(c.pre_jump), D::iconst(sum_ty, 0));
-    let zero = f.first_result(zero_inst);
+    let zero = emit(f, setup, D::iconst(sum_ty, 0));
     // Put the seed in the odd stream: k*even+odd then equals the original
     // seed even when the paired loop executes zero times, for any k.
     let mut entry = if c.affine.is_some() {
@@ -432,17 +503,10 @@ fn transform(f: &mut Function, c: Candidate) {
     } else {
         vec![c.start, c.seed, zero]
     };
-    if let Some(s) = c.stream {
-        entry.resize(width + 1, zero);
-        entry.push(s.base);
-    }
+    entry.resize(width + 1, zero);
+    entry.extend(c.streams.into_iter().flatten().map(|s| s.start(f, setup)));
     entry.extend(c.extras.iter().map(|e| e.1));
-    *f.inst_data_mut(c.pre_jump) = D::Jump {
-        dest: BlockCall {
-            block: group_header,
-            args: entry,
-        },
-    };
+    jump(f, setup, group_header, entry);
 }
 
 // A saturating product can still branch to a literal fallback here. Waiting

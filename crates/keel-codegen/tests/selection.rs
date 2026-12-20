@@ -206,6 +206,37 @@ block0(v0: i64, v1: i64):
     assert!(large.contains("\tshl\t"), "{large}");
 }
 #[test]
+fn arm_clears_bits_and_adds_shifted_indices() {
+    let src = "func @f(i64, i64) -> i64 {
+block0(v0:i64, v1:i64):
+ v2 = bnot v1
+ v3 = and v0, v2
+ v4 = iconst.i64 67
+ v5 = ushr v3, v4
+ v6 = iadd v0, v5
+ return v6
+}";
+    let target = Target::Aarch64AppleDarwin;
+    for source in [
+        src.to_string(),
+        src.replace("i64", "i32")
+            .replace("and v0, v2", "and v2, v0")
+            .replace("iadd v0, v5", "iadd v5, v0"),
+    ] {
+        let out = asm(&source, target);
+        assert!(out.contains("\tbic\t") && out.contains(", lsr #3"), "{out}");
+        assert!(
+            !out.contains("\tmvn\t") && !out.contains("\tlsr\t"),
+            "{out}"
+        );
+    }
+    let shared = asm(&src.replace("iadd v0", "iadd v2"), target);
+    assert!(!shared.contains("\tbic\t"), "{shared}");
+    let variable = asm(&src.replace("ushr v3, v4", "ushr v3, v1"), target);
+    assert!(!variable.contains(", lsr #"), "{variable}");
+}
+
+#[test]
 fn hints_reuse_a_dying_first_input_even_when_a_lower_register_is_free() {
     let source = "func @f(i64, i64) -> i64 {
 block0(v0: i64, v1: i64):

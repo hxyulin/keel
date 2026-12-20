@@ -2178,6 +2178,7 @@ impl<'a> FunctionCompiler<'a> {
                     |out| write!(out, "bfi\t{}, {}, #{lsb}, #{width}", rd, reg(source, ty)),
                 );
             }
+            Machine::Bic => self.mach("bic", [rd.into(), ra.into(), rb.into()]),
             Machine::Madd | Machine::Msub => {
                 let c = self.use_reg(matched.args[2], S2);
                 let rc = reg(c, ty);
@@ -2191,6 +2192,7 @@ impl<'a> FunctionCompiler<'a> {
             machine => {
                 let (op, shift) = match machine {
                     Machine::ShiftAdd => ("add", "lsl"),
+                    Machine::ShiftRightAdd => ("add", "lsr"),
                     Machine::ShiftSub => ("sub", "lsl"),
                     Machine::ShiftAnd => ("and", "lsl"),
                     Machine::ShiftOr => ("orr", "lsl"),

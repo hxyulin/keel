@@ -832,6 +832,69 @@ fn unroll_for(src: &str, target: VectorTarget) -> keel_ir::Module {
     m
 }
 
+#[test]
+fn reverse_pairs_keep_independent_starts_and_load_order() {
+    let src = "func @zip(ptr,ptr,i64,i64,i64,i64) -> i64 {
+block0(v0:ptr,v1:ptr,v2:i64,v3:i64,v4:i64,v5:i64):
+ v6 = iconst.i64 0
+ jump block1(v6,v5)
+block1(v7:i64,v8:i64):
+ v9 = icmp.ult v7,v2
+ brif v9,block2,block3
+block2:
+ v10 = iconst.i64 3
+ v11 = isub v3,v7
+ v12 = shl v11,v10
+ v13 = ptradd v0,v12
+ v14 = load.i64 v13
+ v15 = isub v4,v7
+ v16 = shl v15,v10
+ v17 = ptradd v1,v16
+ v18 = load.i64 v17
+ v19 = imul v14,v18
+ v20 = iadd v8,v19
+ v21 = iconst.i64 1
+ v22 = iadd v7,v21
+ jump block1(v22,v20)
+block3:
+ return v8
+}";
+    let memory = (0..40u64)
+        .map(|i| (0x1000 + i * 8, i.wrapping_mul(0x967ae08adf613c37)))
+        .collect();
+    for source in [
+        src.to_string(),
+        src.replace(" v11 = isub v3,v7\n", "")
+            .replace("shl v11", "shl v7")
+            .replace("icmp.ult", "icmp.slt"),
+    ] {
+        let original = keel_ir::parse(&source).unwrap();
+        let changed = unroll_for(&source, VectorTarget::Aarch64Neon);
+        assert_eq!(loads(&changed.functions[0]), 10);
+        for n in [0, 1, 3, 4, 5, 7, 8, 17]
+            .into_iter()
+            .chain(source.contains("icmp.slt").then_some(u64::MAX))
+        {
+            let inputs = [0x1000, 0x10a0, n, 16, 19, u64::MAX - 37];
+            assert_eq!(
+                execute(&original.functions[0], &inputs, &memory, None),
+                execute(&changed.functions[0], &inputs, &memory, None),
+                "n={n}"
+            );
+        }
+    }
+    assert_eq!(
+        loads(&unroll_for(src, VectorTarget::X86Sse2).functions[0]),
+        6
+    );
+    // The starting index of either reverse stream must be invariant.
+    let dependent = src.replace("isub v4,v7", "isub v14,v7");
+    assert_eq!(
+        loads(&unroll_for(&dependent, VectorTarget::Aarch64Neon).functions[0]),
+        6
+    );
+}
+
 fn check_strided(src: &str, words: usize) {
     let original = keel_ir::parse(src).unwrap();
     let changed = unroll_for(src, VectorTarget::Aarch64Neon);

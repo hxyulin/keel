@@ -1476,6 +1476,12 @@ budget. The term may include i128 intermediates, high products, comparisons
 and selects. The guard requires four remaining iterations. Loads keep their
 original order and the scalar loop handles up to three remaining iterations.
 
+Two contiguous i64 loads can also use four accumulators on AArch64 when
+at least one runs backward. Each address uses its own invariant base and
+either the loop index or an invariant last index minus the loop index.
+Each pointer advances or retreats 32 bytes per group. Inputs shorter than
+four iterations enter the scalar loop before pointer setup.
+
 For a single loaded word multiplied by an i64 constant, a checked product
 that contributes zero on overflow can use two NEON accumulators. The pass
 matches the high word of a widened product against zero or the sign extension

@@ -1046,7 +1046,9 @@ same block, preserving distinct source lines when debug locations exist.
 Shared DAG nodes stay materialized, and unmatched instructions
 use the existing target lowerings. The initial patterns cover 32/64-bit
 multiply/add and multiply/subtract and shifted arithmetic/logic on aarch64,
-and add/ptradd with a scaled shift (`lea`) on x86. Narrow integer and float
+and add/ptradd with a scaled shift (`lea`) on x86. AArch64 also folds
+`a & !b` into `bic` for register inputs and `a + (b >> k)` into `add` with
+a logical right shift for constant counts. Narrow integer and float
 patterns retain their original semantics; floating multiply/add is never
 implicitly fused because that changes rounding.
 

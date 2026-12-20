@@ -140,7 +140,7 @@ fn packed(f: &mut Function, block: Block, op: V, a: Value, b: Value) -> Value {
 }
 
 pub(super) fn unroll(f: &mut Function, c: &Candidate) -> Option<()> {
-    let s = c.stream?;
+    let s = c.streams[0]?;
     let p = analyze(f, c, s.single_load?)?;
     // A short input enters the original scalar loop directly. Once inside
     // the packed loop there are always four valid rows, including on entry.
