@@ -121,6 +121,22 @@ fn zero_byte_suffix_folds_wrapping_steps_at_the_guard_boundary() {
         let optimized = keel_ir::parse(&module.to_string()).unwrap();
         let function = &optimized.functions[0];
         assert_eq!(function.blocks().count(), 4);
+        // Only the first multiply must run before the guard. The second
+        // combines with the six zero-byte steps on the short path.
+        let entry = function.block_insts(function.entry_block().unwrap());
+        assert_eq!(
+            entry
+                .iter()
+                .filter(|&&i| matches!(
+                    function.inst_data(i),
+                    D::Binary {
+                        op: keel_ir::BinaryOp::Imul,
+                        ..
+                    }
+                ))
+                .count(),
+            1
+        );
         let mut interpreter = Interpreter::for_function(function);
         let ptr = interpreter.memory_mut().alloc_bytes(&[0; 8], 8);
         for word in [0_u64, 1, 255, 256, 65_535, 65_536, 1 << 56, u64::MAX] {
@@ -147,6 +163,7 @@ fn zero_byte_suffix_leaves_observable_or_different_recurrences_alone() {
         stock.replace("store v51,v0", "store volatile v51,v0"),
         stock.replace(" v46=iconst", " v52=load.i64 volatile v0\n v46=iconst"),
         stock.replace("return v51", "return v45"),
+        stock.replace("return v51", "return v15"),
         stock.replace("iconst.i64 40", "iconst.i64 41"),
     ] {
         assert_ne!(source, stock);

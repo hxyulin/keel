@@ -69,10 +69,12 @@ fn match_chain(f: &Function, block: Block, last: usize) -> Option<Chain> {
         if f.inst_block(inst) != block {
             return None;
         }
-        if shift == 8 {
-            prefix = Some(value);
-        }
         let [mix, factor] = binary(f, value, B::Imul)?;
+        // On the short path the second xor is the last non-trivial xor.
+        // Include its multiply in the product of the six remaining factors.
+        if shift == 8 {
+            prefix = Some(mix);
+        }
         let factor = int_const(f, factor)?;
         if factor & 1 == 0
             || factor == 1
@@ -135,7 +137,7 @@ fn match_chain(f: &Function, block: Block, last: usize) -> Option<Chain> {
         last,
         word,
         prefix,
-        suffix_factor: multiplier?.wrapping_pow(6),
+        suffix_factor: multiplier?.wrapping_pow(7),
     })
 }
 

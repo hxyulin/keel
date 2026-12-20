@@ -217,7 +217,7 @@ exit. Direct calls to `Pass::run` bypass it, and a caller-built context leaves
 | `range-checks` | Merge tests of one value against constants into one comparison, as in `c >= 'a' && c <= 'z'`, and tests for both cases of a letter. The tests may be successive branches, branches up to eight apart that share an exit, or comparisons joined by `and` and `or`. A test may add or subtract the start of its range first, as in `c - 'a' < 26`. Two tests of a byte that C promoted to `int` merge as a test of the byte |
 | `select-arms` | Replace a branch with selects when its arms compute at most one value besides constants, comparisons and a narrowing whose result the arm extends again; a choice between 0 and 1 becomes the condition itself, and then several branches may share an arm; joins of floats convert on AArch64, and on x86-64 after a float comparison |
 | `select-arms-fold` | `select-arms`, then branch folding and a second `select-arms` in the functions it changed |
-| `fold-zero-byte-suffix` | Replace six zero-byte steps in a guarded wrapping xor-and-multiply recurrence with one multiply |
+| `fold-zero-byte-suffix` | Combine consecutive wrapping multiplies when a word's high bytes are zero |
 | `range-facts` (opt-in) | Extend branch facts with scoped constant bounds and bounded integer arithmetic |
 | `outline-cold` | Tail-outline bounded terminal panic records into private cold helpers |
 | `x86-outline-diamonds` | Share repeated single-result branches across a translation unit in x86 Size builds |
@@ -1710,10 +1710,11 @@ Tests: `cargo test -p keel-opt --test branch_facts`.
 
 `fold-zero-byte-suffix` recognizes eight scalar steps that xor successive
 bytes of one i64 word into an accumulator and multiply by the same odd
-constant. If the word fits in 16 bits, the final six steps reduce to a single
-wrapping multiply. Larger words follow the original recurrence. The skipped
-arithmetic must have no other users, and both paths join before the original
-store.
+constant. If the word fits in 16 bits, the last six xors have no effect.
+After the second xor, a single wrapping multiply by the seventh power of the
+constant replaces seven multiplies. Larger words follow the original
+recurrence. The skipped arithmetic must have no other users, and both paths
+join before the original store.
 
 On AArch64, `specialize-single-count-exit` duplicates one short exit path in
 a large function when a signed result count is exactly one. The guarded path
