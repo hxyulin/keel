@@ -31,6 +31,12 @@ impl FunctionCompiler<'_> {
                 }
                 let opcode = vector::packed(op, self.ty(args[0]).vector().unwrap(), self.features)
                     .expect("legalized packed op");
+                use keel_ir::VectorBinaryOp as V;
+                let commutes = matches!(
+                    op,
+                    V::Iadd | V::Imul | V::And | V::Or | V::Xor | V::Fadd | V::Fmul
+                );
+                let (a, b) = if commutes && d == b { (b, a) } else { (a, b) };
                 self.packed_two_address(opcode, d, a, b);
                 self.def_done(result, d);
             }

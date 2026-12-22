@@ -244,6 +244,63 @@ fn immediate_multiply_and_shifts_keep_their_operand_order() {
     }
 }
 
+/// The ABI passes `v0` in xmm0 and returns there, so the result shares the
+/// register of the second operand.
+#[test]
+fn packed_result_in_the_second_operand_needs_no_copy() {
+    for (op, ty, mnemonic, commutes) in [
+        ("fadd", "f64x2", "addpd", true),
+        ("fmul", "f32x4", "mulps", true),
+        ("iadd", "i32x4", "paddd", true),
+        ("imul", "i16x8", "pmullw", true),
+        ("xor", "i64x2", "xorps", true),
+        ("fsub", "f64x2", "subpd", false),
+        ("fdiv", "f32x4", "divps", false),
+        ("isub", "i8x16", "psubb", false),
+    ] {
+        let source = format!(
+            "func @f({ty}, {ty}) -> {ty} {{\nblock0(v0: {ty}, v1: {ty}):\nv2 = v{op} v1, v0\nreturn v2\n}}\n"
+        );
+        let asm = assembly(
+            &source,
+            SelectionTier::Full,
+            &AllocationTier::Full,
+            &keel_codegen::x86_64::REGISTERS,
+        );
+        assert_eq!(
+            asm.contains(&format!("{mnemonic}\txmm0, xmm1")),
+            commutes,
+            "{op}: {asm}"
+        );
+        assert_eq!(!asm.contains("movaps"), commutes, "{op}: {asm}");
+    }
+}
+
+#[test]
+fn wide_float_arithmetic_uses_three_operands() {
+    for (op, ty, mnemonic) in [
+        ("fadd", "f64x4", "vaddpd"),
+        ("fsub", "f32x8", "vsubps"),
+        ("fmul", "f64x4", "vmulpd"),
+        ("fdiv", "f32x8", "vdivps"),
+    ] {
+        let source = format!(
+            "func @f({ty}, {ty}) -> {ty} target_features(\"avx\") {{\nblock0(v0: {ty}, v1: {ty}):\nv2 = v{op} v1, v0\nreturn v2\n}}\n"
+        );
+        let asm = assembly(
+            &source,
+            SelectionTier::Full,
+            &AllocationTier::Full,
+            &keel_codegen::x86_64::REGISTERS,
+        );
+        assert!(
+            asm.contains(&format!("{mnemonic}\tymm0, ymm1, ymm0")),
+            "{op}: {asm}"
+        );
+        assert!(!asm.contains("vmovup"), "{op}: {asm}");
+    }
+}
+
 #[test]
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 fn native_wrapped_values_with_controlled_and_real_allocators() {

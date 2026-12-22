@@ -444,6 +444,10 @@ impl FunctionCompiler<'_> {
                     V::Xor => Some(Opcode::Vxorps),
                     V::Iadd => Some(VPADD[int_lane(ty)]),
                     V::Isub => Some(VPSUB[int_lane(ty)]),
+                    V::Fadd => Some(float_lane(ty, [Opcode::Vaddps, Opcode::Vaddpd])),
+                    V::Fsub => Some(float_lane(ty, [Opcode::Vsubps, Opcode::Vsubpd])),
+                    V::Fmul => Some(float_lane(ty, [Opcode::Vmulps, Opcode::Vmulpd])),
+                    V::Fdiv => Some(float_lane(ty, [Opcode::Vdivps, Opcode::Vdivpd])),
                     _ => None,
                 };
                 if let Some(opcode) = direct {
