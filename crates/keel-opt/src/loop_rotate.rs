@@ -605,7 +605,11 @@ fn merge_latches(
             }
         }
     }
-    let dest = keel_ir::BlockCall { block: h, args };
+    let dest = keel_ir::BlockCall {
+        cold: false,
+        block: h,
+        args,
+    };
     let back = f.append_inst(latch, D::Jump { dest });
     for &sum in sums {
         f.move_inst(sum, keel_ir::InsertPoint::Before(back));

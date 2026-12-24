@@ -978,6 +978,7 @@ mod tests {
         b.function_mut().ins(InsertPoint::End(extra)).switch(
             arg,
             BlockCall {
+                cold: false,
                 block: blocks[2],
                 args: vec![],
             },
@@ -985,6 +986,7 @@ mod tests {
                 (
                     1,
                     BlockCall {
+                        cold: false,
                         block: blocks[2],
                         args: vec![],
                     },
@@ -992,6 +994,7 @@ mod tests {
                 (
                     2,
                     BlockCall {
+                        cold: false,
                         block: blocks[4],
                         args: vec![],
                     },
@@ -1006,6 +1009,7 @@ mod tests {
             block,
             InstData::Jump {
                 dest: BlockCall {
+                    cold: false,
                     block,
                     args: vec![],
                 },

@@ -335,6 +335,7 @@ fn transform(f: &mut Function, c: Scan) {
     jump(f, advance, check, vec![next]);
     *f.inst_data_mut(last(f, c.pre).unwrap()) = D::Jump {
         dest: BlockCall {
+            cold: false,
             block: peel,
             args: vec![c.start],
         },

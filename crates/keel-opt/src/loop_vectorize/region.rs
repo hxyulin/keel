@@ -745,6 +745,7 @@ fn keep_value(f: &mut Function, plan: &Plan, held: &Held) -> Block {
     args.push(first);
     *f.inst_data_mut(entry) = D::Jump {
         dest: BlockCall {
+            cold: false,
             block: plan.header,
             args,
         },
@@ -752,6 +753,7 @@ fn keep_value(f: &mut Function, plan: &Plan, held: &Held) -> Block {
     for dest in f.inst_data_mut(branch).branch_dests_mut() {
         if plan.body.contains(&dest.block) {
             *dest = BlockCall {
+                cold: false,
                 block: body,
                 args: vec![],
             };
@@ -840,6 +842,7 @@ fn split_entry(f: &mut Function, plan: &mut Plan) {
             let dest = std::mem::replace(
                 dest,
                 BlockCall {
+                    cold: false,
                     block: pre,
                     args: vec![],
                 },
@@ -1749,6 +1752,7 @@ fn transform(f: &mut Function, plan: &Plan, target: VectorTarget) {
     let done = guard(f, plan, &entry, guard_block, setup);
     *f.inst_data_mut(pre_jump) = D::Jump {
         dest: BlockCall {
+            cold: false,
             block: guard_block,
             args: vec![],
         },

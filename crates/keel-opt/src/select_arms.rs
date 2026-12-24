@@ -99,7 +99,11 @@ pub(crate) fn run_on(f: &mut Function, target: VectorTarget, blocks: &[Block]) -
             let (args, folded) = choices(f, term, cond, [&yes, &no]);
             unread |= folded;
             let join = yes.join.block;
-            let dest = BlockCall { block: join, args };
+            let dest = BlockCall {
+                cold: false,
+                block: join,
+                args,
+            };
             f.replace_inst(term, InstData::Jump { dest });
             if folded {
                 // They would count as work in an arm around this one.

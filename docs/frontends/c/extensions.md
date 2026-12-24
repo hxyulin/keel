@@ -136,6 +136,8 @@ limited behavior:
   first operand converted to `long` and evaluate each runtime operand once.
   An expected value of `1` in `__builtin_expect` can make an unsigned
   upper-bound check on a just-assigned value fall through in non-debug builds.
+  Where a constant expectation decides a branch, the IR marks the other edge
+  as cold, which guides [block placement](../../compiler/design.md#block-layout-without-a-profile).
   The probability operand of `__builtin_expect_with_probability` must be a
   finite constant in [0, 1]. It is validated and discarded.
 - `__builtin_assume_aligned` returns its pointer as `void *` without changing

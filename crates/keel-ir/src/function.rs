@@ -3219,6 +3219,9 @@ impl Function {
             self.write_args(f, &call.args)?;
             f.write_str(")")?;
         }
+        if call.cold {
+            f.write_str("[cold]")?;
+        }
         Ok(())
     }
 }
@@ -3951,6 +3954,7 @@ exit(v1:i64):
             term,
             1,
             BlockCall {
+                cold: false,
                 block: other,
                 args: vec![],
             },
@@ -3966,6 +3970,7 @@ exit(v1:i64):
                     term,
                     2,
                     BlockCall {
+                        cold: false,
                         block: other,
                         args: vec![],
                     },

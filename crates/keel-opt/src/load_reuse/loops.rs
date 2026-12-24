@@ -436,6 +436,7 @@ impl Entry {
             let jump = dests[index].clone();
             let split = f.create_block();
             f.inst_data_mut(self.term).branch_dests_mut()[index] = BlockCall {
+                cold: false,
                 block: split,
                 args: vec![],
             };

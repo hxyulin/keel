@@ -62,7 +62,10 @@ assemblers and decoders share it without pulling assembly IR into `keel-link`.
 - Terminators: `jump`, `brif`, `return`, `trap`, and `switch v0, block9,
   [0: block1, 7: block2(v3)]`, which compares an integer with distinct case
   values (bit patterns of its type) and otherwise goes to the default, listed
-  first. Each backend chooses a jump table or a compare chain.
+  first. Each backend chooses a jump table or a compare chain. A destination
+  marked `[cold]` (`brif v0, block1, block2(v3)[cold]`) is one that the source
+  expects the branch to rarely take. The mark moves with the destination when a
+  pass swaps or retargets edges. It only guides block placement.
 - **Pinned vs floating instructions.** Anything with side effects or that can
   trap (`load`, `store`, `call`, `udiv`, terminators) keeps its position.
   Pure instructions (`iadd`, `icmp`,
@@ -1189,7 +1192,8 @@ estimated frequencies (`block_layout/estimate.rs`). The driver's option is
 
 An edge that leaves its branch's innermost loop gets 4 parts in 128. An edge to a
 block that only leads to a trap, a landing pad or a call of a `noreturn` or
-`cold` function gets one in about 127,000. Other edges share the rest evenly. A loop multiplies the
+`cold` function gets one in about 127,000, and an edge marked `[cold]` one in
+about 2,000. Other edges share the rest evenly. A loop multiplies the
 frequency of its header by the expected number of repeats, at most 256.
 
 The emitter then joins blocks into fallthrough chains, starting with the most

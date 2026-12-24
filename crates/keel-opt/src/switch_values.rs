@@ -431,10 +431,12 @@ fn apply(f: &mut Function, plan: Plan, stem: &str) -> Vec<DataObject> {
                     cond: in_range,
                     dests: Box::new([
                         BlockCall {
+                            cold: false,
                             block: lookup,
                             args: vec![],
                         },
                         BlockCall {
+                            cold: false,
                             block: next,
                             args: vec![],
                         },

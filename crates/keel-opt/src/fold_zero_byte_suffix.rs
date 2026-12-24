@@ -167,10 +167,12 @@ fn shortcut(f: &mut Function, block: Block, chain: Chain) {
             cond: f.first_result(high),
             dests: Box::new([
                 BlockCall {
+                    cold: false,
                     block: slow,
                     args: vec![],
                 },
                 BlockCall {
+                    cold: false,
                     block: fast,
                     args: vec![],
                 },
@@ -190,6 +192,7 @@ fn shortcut(f: &mut Function, block: Block, chain: Chain) {
             block,
             D::Jump {
                 dest: BlockCall {
+                    cold: false,
                     block: cont,
                     args: vec![f.first_result(value)],
                 },

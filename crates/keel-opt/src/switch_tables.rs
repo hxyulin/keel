@@ -419,6 +419,7 @@ fn apply(f: &mut Function, mut plan: Plan, load: Type, name: &str) {
     let last = match plan.target {
         Target::Join(block) => {
             let dest = BlockCall {
+                cold: false,
                 block,
                 args: plan.args,
             };
@@ -437,6 +438,7 @@ fn apply(f: &mut Function, mut plan: Plan, load: Type, name: &str) {
     };
     f.insert_inst(tail, last);
     let lookup = BlockCall {
+        cold: false,
         block: lookup,
         args: vec![],
     };

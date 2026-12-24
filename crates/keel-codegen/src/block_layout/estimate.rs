@@ -10,6 +10,8 @@ const USUAL: f64 = 124.0;
 const LOOP_EXIT: f64 = 4.0;
 /// An edge to a block that only leads to a trap, a landing pad or a cold call.
 const COLD: f64 = 1.0 / 1024.0;
+/// An edge that the source marks as unlikely.
+const UNLIKELY: f64 = 1.0 / 16.0;
 /// The chance that a loop repeats is below one, so its blocks keep a
 /// frequency.
 const MAX_REPEAT: f64 = 1.0 - 1.0 / 256.0;
@@ -28,7 +30,7 @@ pub(super) fn by_frequency(func: &Function, order: &[Block]) -> Option<Vec<Block
     }
     let cfg = ControlFlowGraph::compute(func);
     let shape = Shape::new(func, &cfg, order);
-    let probability = shape.probabilities();
+    let probability = shape.probabilities(func);
     let frequency = shape.frequencies(&probability);
     let mut candidates = Vec::new();
     for (rank, &block) in order.iter().enumerate() {
@@ -108,17 +110,22 @@ impl<'a> Shape<'a> {
     }
 
     /// The chance of each successor of each block.
-    fn probabilities(&self) -> Vec<Vec<f64>> {
+    fn probabilities(&self, func: &Function) -> Vec<Vec<f64>> {
         let mut all = vec![Vec::new(); self.position.len()];
         for &block in self.order {
             let id = self.inner[block.index()];
+            let term = func.block_insts(block).last().map(|&i| func.inst_data(i));
+            let dests = term.map_or(&[][..], |data| data.branch_dests());
             let succs = self.cfg.succs(block).iter();
             let weights: Vec<_> = succs
                 .map(|&to| {
+                    let hinted = |cold| dests.iter().any(|d| d.cold == cold && d.block == to);
                     if self.cold[to.index()] && !self.cold[block.index()] {
                         COLD
                     } else if id != 0 && !self.within(to, id) {
                         LOOP_EXIT
+                    } else if hinted(true) && !hinted(false) {
+                        UNLIKELY
                     } else {
                         USUAL
                     }

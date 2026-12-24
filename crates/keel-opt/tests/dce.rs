@@ -33,6 +33,7 @@ fn repeated_edge_arguments_stay_live_and_unused_parameters_die() {
     let b = func.append_block_param(join, Type::I64);
     func.append_block_param(join, Type::I64);
     let dest = BlockCall {
+        cold: false,
         block: join,
         args: vec![dead, one, dead, one, dead],
     };

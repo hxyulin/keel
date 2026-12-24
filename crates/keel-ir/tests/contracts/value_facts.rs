@@ -68,6 +68,7 @@ fn bulk_moves_and_removed_blocks_do_not_retain_pointer_extents() {
         entry,
         InstData::Jump {
             dest: keel_ir::BlockCall {
+                cold: false,
                 block: exit,
                 args: vec![],
             },

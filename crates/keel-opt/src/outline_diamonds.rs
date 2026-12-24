@@ -284,10 +284,12 @@ fn normalize(
                     cond: *cond,
                     dests: Box::new([
                         BlockCall {
+                            cold: false,
                             block: Block::new(1),
                             args: vec![],
                         },
                         BlockCall {
+                            cold: false,
                             block: Block::new(2),
                             args: vec![],
                         },

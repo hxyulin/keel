@@ -1,4 +1,6 @@
 //! Scope, composition and invalidation of producer contracts.
+#[path = "contracts/cold_edges.rs"]
+mod cold_edges;
 #[path = "contracts/lifetime.rs"]
 mod lifetime;
 #[path = "contracts/value_facts.rs"]

@@ -69,6 +69,7 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
                     }
                     let fallthrough = self.new_block();
                     let call = |block| keel_ir::BlockCall {
+                        cold: false,
                         block,
                         args: Vec::new(),
                     };
@@ -302,6 +303,7 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
                     .filter(|case| case.first == case.last)
                     .map(|case| {
                         let dest = keel_ir::BlockCall {
+                            cold: false,
                             block: blocks[case.label],
                             args: Vec::new(),
                         };
@@ -309,6 +311,7 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
                     })
                     .collect();
                 let default_call = keel_ir::BlockCall {
+                    cold: false,
                     block: default_block,
                     args: Vec::new(),
                 };
@@ -465,6 +468,7 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
         self.b.set_srcloc(None);
         let n = self.b.function().block_params(dispatch)[0];
         let call = |block| keel_ir::BlockCall {
+            cold: false,
             block,
             args: Vec::new(),
         };

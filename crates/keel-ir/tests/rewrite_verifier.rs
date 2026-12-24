@@ -73,6 +73,7 @@ fn invalid_instruction_handles_are_errors_instead_of_panics() {
         },
         InstData::Jump {
             dest: BlockCall {
+                cold: false,
                 block: Block::new(999),
                 args: vec![],
             },
@@ -118,6 +119,7 @@ fn branches_to_removed_blocks_are_rejected_before_cfg_analysis() {
     let inst = f.layout_insts().next().unwrap().1;
     *f.inst_data_mut(inst) = InstData::Jump {
         dest: BlockCall {
+            cold: false,
             block: removed,
             args: vec![],
         },
@@ -374,10 +376,12 @@ fn switch_operands_deduplicate_aliases_and_keep_type_errors_before_removed_uses_
             arg: aliasv,
             dests: vec![
                 BlockCall {
+                    cold: false,
                     block: target,
                     args: vec![bv, aliasv],
                 },
                 BlockCall {
+                    cold: false,
                     block: target,
                     args: vec![av, bv],
                 },

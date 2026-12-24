@@ -2007,6 +2007,7 @@ fn transform(f: &mut Function, mut c: Candidate, context: crate::OptimizationCon
     branch(f, guard, safe, setup, vec![], c.header, scalar_args);
     *f.inst_data_mut(pre_jump) = D::Jump {
         dest: BlockCall {
+            cold: false,
             block: entry,
             args: vec![],
         },
@@ -2468,6 +2469,7 @@ fn normalize_conditional_loop(f: &mut Function, target: VectorTarget, multi: boo
                 },
             );
             dests[direct] = BlockCall {
+                cold: false,
                 block: bridge,
                 args: vec![],
             };

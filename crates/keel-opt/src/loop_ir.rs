@@ -81,13 +81,22 @@ pub(crate) fn guarded_void_call(
 
 pub(crate) fn edge(block: Block, args: &[Value]) -> BlockCall {
     BlockCall {
+        cold: false,
         block,
         args: args.to_vec(),
     }
 }
 
 pub(crate) fn jump(f: &mut Function, block: Block, dest: Block, args: Vec<Value>) {
-    jump_to(f, block, BlockCall { block: dest, args });
+    jump_to(
+        f,
+        block,
+        BlockCall {
+            cold: false,
+            block: dest,
+            args,
+        },
+    );
 }
 
 pub(crate) fn jump_to(f: &mut Function, block: Block, dest: BlockCall) {
@@ -108,10 +117,12 @@ pub(crate) fn branch(
         block,
         cond,
         BlockCall {
+            cold: false,
             block: yes,
             args: yes_args,
         },
         BlockCall {
+            cold: false,
             block: no,
             args: no_args,
         },

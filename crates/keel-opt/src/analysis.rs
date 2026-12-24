@@ -393,6 +393,7 @@ entry(v0:i64):
             InsertPoint::End(entry),
             InstData::Jump {
                 dest: BlockCall {
+                    cold: false,
                     block: exit,
                     args: vec![],
                 },
@@ -514,6 +515,7 @@ entry(v0:i64):
         let branch = function.block_insts(body)[0];
         *function.inst_data_mut(branch) = InstData::Jump {
             dest: BlockCall {
+                cold: false,
                 block: exit,
                 args: vec![],
             },
@@ -526,6 +528,7 @@ entry(v0:i64):
         let jump = function.block_insts(entry)[0];
         *function.inst_data_mut(jump) = InstData::Jump {
             dest: BlockCall {
+                cold: false,
                 block: exit,
                 args: vec![],
             },

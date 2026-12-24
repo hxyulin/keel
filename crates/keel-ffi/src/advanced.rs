@@ -80,12 +80,12 @@ api! {
             let b = m.insertion(block)?; let value = m.value(block.function, value)?;
             if !m.ir.functions[block.function as usize].value_type(value).is_int() { return Err(invalid("switch selector must be integer")); }
             let args = m.values(block.function, input(default_args, default_count)?)?;
-            let default = BlockCall { block: m.destination(block, default_block, &args)?, args };
+            let default = BlockCall { cold: false,  block: m.destination(block, default_block, &args)?, args };
             let mut destinations = Vec::new(); let mut values = std::collections::HashSet::new();
             for case in input(cases, count)? {
                 if !values.insert(case.value) { return Err(invalid("duplicate switch case")); }
                 let args = m.values(block.function, input(case.args, case.count)?)?;
-                destinations.push((case.value, BlockCall { block: m.destination(block, case.block, &args)?, args }));
+                destinations.push((case.value, BlockCall { cold: false,  block: m.destination(block, case.block, &args)?, args }));
             }
             m.ir.functions[block.function as usize].ins(InsertPoint::End(b)).switch(value, default, destinations);
             Ok(())

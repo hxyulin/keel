@@ -186,6 +186,7 @@ fn fold_comparison_switch(func: &mut Function, block: Block, term: Inst) -> bool
         let rest = func.create_block();
         test(func, rest, IntCC::Eq, [equal, greater]);
         let rest = BlockCall {
+            cold: false,
             block: rest,
             args: Vec::new(),
         };

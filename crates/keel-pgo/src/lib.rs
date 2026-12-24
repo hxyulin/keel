@@ -176,6 +176,7 @@ impl CounterPlan {
                 edge.term,
                 edge.index,
                 BlockCall {
+                    cold: false,
                     block,
                     args: Vec::new(),
                 },

@@ -449,10 +449,28 @@ pub enum Symbol {
 }
 
 /// A branch target together with the arguments for its block parameters.
-#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Debug)]
 pub struct BlockCall {
     pub block: Block,
     pub args: Vec<Value>,
+    /// The source expects the branch to rarely take this edge. A hint for
+    /// block placement: two calls that differ only here are equal.
+    pub cold: bool,
+}
+
+impl PartialEq for BlockCall {
+    fn eq(&self, other: &Self) -> bool {
+        self.block == other.block && self.args == other.args
+    }
+}
+
+impl Eq for BlockCall {}
+
+impl std::hash::Hash for BlockCall {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.block.hash(state);
+        self.args.hash(state);
+    }
 }
 
 text_enum! {

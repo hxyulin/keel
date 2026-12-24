@@ -366,6 +366,7 @@ fn transform(f: &mut Function, c: Candidate, scalar: bool, minimum: u64, x86: bo
             gate,
             D::Jump {
                 dest: BlockCall {
+                    cold: false,
                     block: guard,
                     args: vec![],
                 },
@@ -380,10 +381,12 @@ fn transform(f: &mut Function, c: Candidate, scalar: bool, minimum: u64, x86: bo
                 cond: enough,
                 dests: Box::new([
                     BlockCall {
+                        cold: false,
                         block: guard,
                         args: vec![],
                     },
                     BlockCall {
+                        cold: false,
                         block: c.header,
                         args: vec![c.zero, c.seed],
                     },
@@ -452,10 +455,12 @@ fn transform(f: &mut Function, c: Candidate, scalar: bool, minimum: u64, x86: bo
                 cond: safe,
                 dests: Box::new([
                     BlockCall {
+                        cold: false,
                         block: body,
                         args: initial,
                     },
                     BlockCall {
+                        cold: false,
                         block: c.header,
                         args: vec![c.zero, c.seed],
                     },
@@ -467,6 +472,7 @@ fn transform(f: &mut Function, c: Candidate, scalar: bool, minimum: u64, x86: bo
             guard,
             D::Jump {
                 dest: BlockCall {
+                    cold: false,
                     block: body,
                     args: initial,
                 },
@@ -674,6 +680,7 @@ fn transform(f: &mut Function, c: Candidate, scalar: bool, minimum: u64, x86: bo
             reduce,
             D::Jump {
                 dest: BlockCall {
+                    cold: false,
                     block: c.header,
                     args: vec![end, total],
                 },
@@ -681,11 +688,13 @@ fn transform(f: &mut Function, c: Candidate, scalar: bool, minimum: u64, x86: bo
         );
         back_args.extend(next_accumulators);
         BlockCall {
+            cold: false,
             block: reduce,
             args: vec![],
         }
     } else {
         BlockCall {
+            cold: false,
             block: c.header,
             args: vec![end, total],
         }
@@ -696,6 +705,7 @@ fn transform(f: &mut Function, c: Candidate, scalar: bool, minimum: u64, x86: bo
             cond: next_groups,
             dests: Box::new([
                 BlockCall {
+                    cold: false,
                     block: body,
                     args: back_args,
                 },
@@ -705,6 +715,7 @@ fn transform(f: &mut Function, c: Candidate, scalar: bool, minimum: u64, x86: bo
     );
     *f.inst_data_mut(c.entry) = D::Jump {
         dest: BlockCall {
+            cold: false,
             block: gate,
             args: vec![],
         },

@@ -411,6 +411,7 @@ impl InstBuilder<'_> {
     pub fn jump(self, block: Block, args: &[Value]) -> Inst {
         self.build(InstData::Jump {
             dest: BlockCall {
+                cold: false,
                 block,
                 args: args.to_vec(),
             },
@@ -429,10 +430,12 @@ impl InstBuilder<'_> {
             cond,
             dests: Box::new([
                 BlockCall {
+                    cold: false,
                     block: then_block,
                     args: then_args.to_vec(),
                 },
                 BlockCall {
+                    cold: false,
                     block: else_block,
                     args: else_args.to_vec(),
                 },

@@ -62,6 +62,7 @@ pub(crate) fn run(f: &mut Function, context: &crate::OptimizationContext) -> boo
                 cond: cmp,
                 dests: Box::new([
                     BlockCall {
+                        cold: false,
                         block: test,
                         args: vec![],
                     },

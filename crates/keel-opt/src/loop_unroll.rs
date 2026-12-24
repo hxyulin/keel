@@ -435,10 +435,12 @@ fn transform(f: &mut Function, c: Candidate) {
             cond: enough,
             dests: Box::new([
                 BlockCall {
+                    cold: false,
                     block: group_body,
                     args: vec![],
                 },
                 BlockCall {
+                    cold: false,
                     block: combine,
                     args: vec![],
                 },

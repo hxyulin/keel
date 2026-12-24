@@ -446,6 +446,7 @@ fn outline(
         entry,
         InstData::Jump {
             dest: BlockCall {
+                cold: false,
                 block: region_entry,
                 args: Vec::new(),
             },

@@ -501,6 +501,7 @@ fn promote_private(
                 edge,
                 InstData::Jump {
                     dest: keel_ir::BlockCall {
+                        cold: false,
                         block: normal,
                         args,
                     },

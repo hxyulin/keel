@@ -195,6 +195,7 @@ pub fn run(f: &mut Function) -> bool {
         let args = selects(f, term, cond, &edges[0].args, &edges[1].args);
         *f.inst_data_mut(term) = D::Jump {
             dest: BlockCall {
+                cold: false,
                 block: edges[0].block,
                 args,
             },
@@ -223,6 +224,7 @@ pub(crate) fn fold_same_destination(f: &mut Function, term: Inst) -> bool {
     let args = selects(f, term, cond, &dests[0].args, &dests[1].args);
     *f.inst_data_mut(term) = D::Jump {
         dest: BlockCall {
+            cold: false,
             block: dests[0].block,
             args,
         },

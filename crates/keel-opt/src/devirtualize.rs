@@ -276,6 +276,7 @@ fn rewrite(f: &mut Function, site: Site) {
             block,
             D::Jump {
                 dest: BlockCall {
+                    cold: false,
                     block: join,
                     args: values,
                 },
@@ -283,6 +284,7 @@ fn rewrite(f: &mut Function, site: Site) {
         );
         f.set_inst_loc(jump, loc);
         dests.push(BlockCall {
+            cold: false,
             block,
             args: vec![],
         });

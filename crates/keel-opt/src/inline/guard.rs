@@ -221,6 +221,7 @@ impl Guard {
         f.move_insts_to_end(block, position, slow);
         let destinations = [slow, continuation];
         let dests = Box::new(std::array::from_fn(|i| BlockCall {
+            cold: false,
             block: destinations[i ^ usize::from(!self.execute_when_true)],
             args: Vec::new(),
         }));
@@ -235,6 +236,7 @@ impl Guard {
             InsertPoint::End(slow),
             InstData::Jump {
                 dest: BlockCall {
+                    cold: false,
                     block: continuation,
                     args: Vec::new(),
                 },

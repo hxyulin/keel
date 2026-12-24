@@ -258,6 +258,7 @@ impl Plan {
             guard,
             skip,
             BlockCall {
+                cold: false,
                 block: h,
                 args: vec![bound, init[1]],
             },
@@ -266,6 +267,7 @@ impl Plan {
             guard,
             1 - skip,
             BlockCall {
+                cold: false,
                 block: once,
                 args: vec![],
             },

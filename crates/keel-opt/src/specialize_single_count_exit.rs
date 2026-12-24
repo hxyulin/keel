@@ -219,10 +219,12 @@ fn specialize(f: &mut Function, exit: Exit) {
         cond: f.first_result(test),
         dests: Box::new([
             BlockCall {
+                cold: false,
                 block: fallback,
                 args: vec![],
             },
             BlockCall {
+                cold: false,
                 block: single,
                 args: vec![],
             },

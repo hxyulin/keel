@@ -319,6 +319,7 @@ pub(super) fn inline_call_before(
                             args: std::mem::take(args),
                             dests: Box::new([
                                 BlockCall {
+                                    cold: false,
                                     block: next,
                                     args: Vec::new(),
                                 },
@@ -348,6 +349,7 @@ pub(super) fn inline_call_before(
                 InstData::Return { args } => {
                     inst = InstData::Jump {
                         dest: BlockCall {
+                            cold: false,
                             block: continuation,
                             args: args.clone(),
                         },
@@ -447,6 +449,7 @@ pub(super) fn inline_call_before(
         call_block,
         InstData::Jump {
             dest: BlockCall {
+                cold: false,
                 block: blocks[&callee.entry_block().unwrap()],
                 args: args.to_vec(),
             },

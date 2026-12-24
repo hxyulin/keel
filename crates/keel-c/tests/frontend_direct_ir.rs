@@ -238,6 +238,32 @@ fn truth_tests_branch_on_the_comparison() {
 }
 
 #[test]
+fn expectations_mark_the_other_edge_cold() {
+    let src = "int g(void);\n\
+               int likely(int a) { if (__builtin_expect(a, 1)) return g(); return 2; }\n\
+               int unlikely(int a) { if (__builtin_expect(!!a, 0)) return g(); return 2; }\n\
+               int both(int a, int b) { if (__builtin_expect(a && b, 1)) return g(); return 2; }\n\
+               int plain(int a) { if (a) return g(); return 2; }\n\
+               int dynamic(int a) { if (__builtin_expect(a, g())) return 1; return 2; }";
+    let ir = ir(src, false);
+    let branch = |name| {
+        let f = body(&ir, name);
+        let line = f.lines().find(|l| l.contains("brif")).unwrap().trim();
+        line.split(", ")
+            .skip(1)
+            .map(|d| d.ends_with("[cold]"))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(branch("likely"), [false, true]);
+    assert_eq!(branch("unlikely"), [true, false]);
+    let marks = |name| body(&ir, name).matches("[cold]").count();
+    assert_eq!(marks("both"), 2);
+    for name in ["plain", "dynamic"] {
+        assert_eq!(marks(name), 0, "{name}");
+    }
+}
+
+#[test]
 fn likely_unsigned_assignment_checks_fall_through() {
     let src = "unsigned long next(void); long hint(void);\n\
                unsigned long literal(void) { unsigned long n; \

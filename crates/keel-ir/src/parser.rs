@@ -2456,7 +2456,15 @@ impl<'a> Parser<'a> {
         } else {
             Vec::new()
         };
-        Ok(BlockCall { block, args })
+        let cold = self.eat(&Tok::Punct('['));
+        if cold {
+            let (hint, loc) = self.ident("`cold`")?;
+            if hint != "cold" {
+                return Err(Self::unexpected_at("`cold`", &Tok::Ident(hint), loc));
+            }
+            self.expect(Tok::Punct(']'))?;
+        }
+        Ok(BlockCall { block, args, cold })
     }
 }
 

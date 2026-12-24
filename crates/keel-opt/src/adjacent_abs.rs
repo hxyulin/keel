@@ -117,7 +117,11 @@ pub fn run(f: &mut Function) -> bool {
         f.set_inst_loc(select, f.inst_loc(term));
         args[index] = f.inst_results(select)[0];
         *f.inst_data_mut(term) = D::Jump {
-            dest: BlockCall { block: join, args },
+            dest: BlockCall {
+                cold: false,
+                block: join,
+                args,
+            },
         };
         f.remove_block(arm);
         removed[arm.index()] = true;

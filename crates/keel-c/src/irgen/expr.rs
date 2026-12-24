@@ -29,13 +29,9 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
         ends: Option<usize>,
         cold: Option<Block>,
     ) -> R<()> {
-        let cold = if self.g.share_inline_regions && self.b.function().attrs.alwaysinline {
-            expect_truth(cond, self.g.p.c_layout)
-                .map(|expected| if expected { f } else { t })
-                .or(cold)
-        } else {
-            cold
-        };
+        let cold = expect_truth(cond, self.g.p.c_layout)
+            .map(|expected| if expected { f } else { t })
+            .or(cold);
         match &cond.kind {
             ExprKind::LogAnd(a, b) | ExprKind::LogOr(a, b) => {
                 let mid = self.new_block();
@@ -96,11 +92,21 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
         }
         let branch = self.b.ins().brif(cond, yes, &[], no, &[]);
         if let Some(block) = cold.filter(|&block| yes != no && (block == yes || block == no)) {
-            self.g
-                .branch_hints
-                .entry(self.b.function().name.clone())
-                .or_default()
-                .push((branch, block));
+            for dest in self
+                .b
+                .function_mut()
+                .inst_data_mut(branch)
+                .branch_dests_mut()
+            {
+                dest.cold = dest.block == block;
+            }
+            if self.g.share_inline_regions && self.b.function().attrs.alwaysinline {
+                self.g
+                    .branch_hints
+                    .entry(self.b.function().name.clone())
+                    .or_default()
+                    .push((branch, block));
+            }
         }
         self.terminated = true;
     }

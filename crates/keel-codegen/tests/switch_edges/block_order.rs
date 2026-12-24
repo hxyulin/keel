@@ -153,3 +153,29 @@ block5:
         assert_eq!(blocks.last(), Some(&2), "{target:?} {blocks:?}");
     }
 }
+
+#[test]
+fn the_expected_edge_falls_through() {
+    let source = "decl @g(i64) -> i64
+func @f(i64) -> i64 {
+block0(v0: i64):
+    brif v0, block1A, block2B
+block1:
+    v1 = call @g(v0)
+    jump block3(v1)
+block2:
+    v4 = call @g(v0)
+    jump block3(v4)
+block3(v2: i64):
+    v3 = iadd v2, v0
+    return v3
+}";
+    for target in TARGETS {
+        for (first, second, cold) in [("[cold]", "", 1), ("", "[cold]", 2)] {
+            let source = source.replace("1A", &format!("1{first}"));
+            let source = source.replace("2B", &format!("2{second}"));
+            let after = order(&source, target, placed());
+            assert_eq!(after.last(), Some(&cold), "{target:?} {after:?}");
+        }
+    }
+}
