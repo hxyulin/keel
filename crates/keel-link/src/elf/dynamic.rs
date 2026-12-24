@@ -180,6 +180,9 @@ impl<'data> Library<'data> {
     }
 }
 
+/// The address and output section index of each definition in `.dynsym`.
+pub(super) type Addresses<'a> = crate::fx::Map<&'a str, (u64, u32)>;
+
 /// Inspect the loader's REL/RELA and PLT tables, not section names or
 /// Object::dynamic_relocations (which silently skips bad sh_link/tails).
 /// This interface reader requires runtime tables to have matching allocated
@@ -888,6 +891,10 @@ impl<'a> Dynamic<'a> {
             lifecycle,
         })
     }
+    /// The names of the definitions in `.dynsym`.
+    pub fn definitions(&self) -> impl Iterator<Item = &'a str> {
+        self.definitions.iter().map(|d| d.name)
+    }
     pub fn has_stubs(&self) -> bool {
         self.has_stubs
     }
@@ -924,10 +931,7 @@ impl<'a> Dynamic<'a> {
             .find(|h| h.index == index)
             .map(|h| (h.kind, h.link, h.info, h.entsize))
     }
-    pub(super) fn extended_sections(
-        &self,
-        definitions: &BTreeMap<&str, (u64, u32)>,
-    ) -> (usize, Vec<u32>) {
+    pub(super) fn extended_sections(&self, definitions: &Addresses<'_>) -> (usize, Vec<u32>) {
         let mut indexes = vec![0; self.undefined + self.hashed.len() + 1];
         for d in &self.definitions {
             let index = definitions[d.name].1;
@@ -941,7 +945,7 @@ impl<'a> Dynamic<'a> {
         &mut self,
         bytes: &mut [u8],
         sections: &[Section],
-        definitions: &BTreeMap<&str, (u64, u32)>,
+        definitions: &Addresses<'_>,
         headers: &[usize],
         resolvers: Vec<(u64, u32, u32, i64)>,
     ) -> Result<()> {

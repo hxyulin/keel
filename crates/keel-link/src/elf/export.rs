@@ -26,6 +26,10 @@ impl Patterns {
         }
     }
 
+    fn is_empty(&self) -> bool {
+        !self.all && self.exact.is_empty() && self.globs.is_empty()
+    }
+
     fn matches(&self, name: &str) -> bool {
         self.all
             || self.exact.iter().any(|n| n == name)
@@ -93,6 +97,11 @@ impl Policy {
             [only] if only.name.is_empty() => &[],
             nodes => nodes,
         }
+    }
+
+    /// Whether options name any dynamic symbol.
+    pub fn selects(&self) -> bool {
+        !self.symbols.is_empty() || self.list.is_some()
     }
 
     /// Whether an option names `name` as a dynamic symbol.

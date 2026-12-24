@@ -631,6 +631,11 @@ impl<'a> Globals<'a> {
     fn get(&self, name: &str) -> Option<(usize, usize)> {
         self.at(*self.ids.get(name)?)
     }
+    /// The definition with the name as the inputs hold it.
+    fn entry(&self, name: &str) -> Option<(&'a str, (usize, usize))> {
+        let id = *self.ids.get(name)?;
+        Some((self.names[id as usize], self.at(id)?))
+    }
     fn contains_key(&self, name: &str) -> bool {
         self.get(name).is_some()
     }
@@ -806,7 +811,7 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
     }
     // GOT keys retain selected raw identities, including independent locals.
     // Build after the final symbol/section rewrites; address validation stays lazy.
-    let selected = selected::Index::new(&units, &globals, &imports);
+    let selected = selected::Index::new(&units, &globals, &imports, arm);
     check_property_references(&units, &globals, &selected, libraries)?;
     let got = plan_got(
         &mut sections,
@@ -851,7 +856,7 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
         let exports = Exports::new(&options, &policy, libraries);
         let definitions = dynamic_definitions(
             &units,
-            &ordered,
+            &globals,
             &common_sizes,
             exports,
             &versions,
@@ -989,20 +994,20 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
             base,
         )?;
     }
+    let exported = dynamic
+        .as_ref()
+        .map(|d| placed.dynamic_exports(d))
+        .transpose()?
+        .unwrap_or_default();
     if let Some(d) = dynamic.as_mut() {
-        d.emit(
-            &mut bytes,
-            &sections,
-            &placed.dynamic_exports()?,
-            &headers.of,
-            resolvers,
-        )?;
+        d.emit(&mut bytes, &sections, &exported, &headers.of, resolvers)?;
     }
     if let Some(header) = unwind_header {
         unwind::emit(&mut bytes, &sections, &unwind_sections, header, base)?;
     }
     let debug = debug::Layout::new(&units);
-    let (shoff, section_headers) = placed.tables(&mut bytes, dynamic.as_ref(), &debug, &options)?;
+    let (shoff, section_headers) =
+        placed.tables(&mut bytes, dynamic.as_ref(), &exported, &debug, &options)?;
     let phdrs = program_headers(
         &sections,
         &segments,
@@ -2032,9 +2037,16 @@ fn plan_imports<'a>(
     for u in units {
         let relocated = std::cell::OnceCell::new();
         let referenced = |si: usize| {
-            relocated
-                .get_or_init(|| u.relocs.iter().map(|r| r.symbol).collect::<BTreeSet<_>>())
-                .contains(&si)
+            let marks: &Vec<bool> = relocated.get_or_init(|| {
+                let mut marks = vec![false; u.symbols.bound()];
+                for r in &u.relocs {
+                    if let Some(mark) = marks.get_mut(r.symbol) {
+                        *mark = true;
+                    }
+                }
+                marks
+            });
+            marks[si]
         };
         for (si, s) in u.symbols.iter() {
             if !s.global()
@@ -2122,7 +2134,7 @@ fn plan_imports<'a>(
     if shared {
         preemptible_definitions(units, globals, bounds, policy, &mut imports);
     }
-    plan_bindings(units, arm, &mut imports);
+    plan_bindings(units, globals, arm, &mut imports);
     for (i, import) in imports.values_mut().enumerate() {
         import.index = (i + 1) as u32;
     }
@@ -2203,17 +2215,28 @@ fn preemptible_definitions<'a>(
 /// absolute word uses the stub, which jumps through the slot.
 fn plan_bindings<'a>(
     units: &[Unit<'a>],
+    globals: &Globals<'a>,
     arm: bool,
     imports: &mut BTreeMap<&'a str, dynamic::Import<'a>>,
 ) {
+    // Whether each symbol of the unit names an import, once known.
+    let mut known: Vec<Option<bool>> = Vec::new();
+    let replaceable = imports.values().any(|import| import.defined);
     for u in units {
+        known.clear();
+        known.resize(u.symbols.bound(), None);
         for r in &u.relocs {
             let Some(s) = u.symbols.get(&r.symbol).filter(|s| s.global()) else {
                 continue;
             };
-            let Some(import) = imports.get_mut(s.name) else {
+            let imported = *known[r.symbol].get_or_insert_with(|| {
+                (replaceable || s.global_definition(globals).is_none())
+                    && imports.contains_key(s.name)
+            });
+            if !imported {
                 continue;
-            };
+            }
+            let import = imports.get_mut(s.name).expect("known import");
             let (got, absolute) = if arm {
                 (aarch64::got(r.kind), r.kind == object::elf::R_AARCH64_ABS64)
             } else {
@@ -2241,7 +2264,7 @@ fn check_property_references(
     libraries: &[dynamic::Library<'_>],
 ) -> Result<()> {
     for (ui, u) in units.iter().enumerate() {
-        for r in &u.relocs {
+        for r in selected.special(ui, u) {
             let selection = selected.get(ui, r.symbol)?;
             let target_unit = selection.key.0;
             let target = selection.definition;
@@ -2294,7 +2317,7 @@ fn plan_got(
     let tls = tls::Plan::prepare(sections, units, selected, arm, pie, shared)?;
     let mut got = BTreeMap::new();
     for (ui, u) in units.iter().enumerate() {
-        for r in &u.relocs {
+        for r in selected.special(ui, u) {
             if if arm {
                 aarch64::got(r.kind)
             } else {
@@ -2352,6 +2375,19 @@ impl<'a> Exports<'a> {
         }
     }
 
+    /// The defined globals that can be exported. Unless everything is, few
+    /// names qualify, so the lists of names lead.
+    fn candidates<'b>(&self, globals: &Globals<'b>) -> Vec<(&'b str, (usize, usize))> {
+        if self.all || self.policy.is_some_and(export::Policy::selects) {
+            return globals.iter().collect();
+        }
+        let names = self.libraries.iter().flat_map(|l| &l.references);
+        let mut found: Vec<_> = names.filter_map(|name| globals.entry(name)).collect();
+        found.sort_unstable();
+        found.dedup();
+        found
+    }
+
     /// Whether a definition named `name` with `st_other` visibility `other`
     /// is exported.
     pub(super) fn contains(&self, name: &str, other: u8) -> bool {
@@ -2366,14 +2402,16 @@ impl<'a> Exports<'a> {
 /// retained section.
 fn dynamic_definitions<'a>(
     units: &[Unit<'a>],
-    ordered: &OrderedGlobals<'a>,
+    globals: &Globals<'a>,
     common_sizes: &BTreeMap<&'a str, u64>,
     exports: Exports<'_>,
     versions: &crate::fx::Map<&str, u16>,
     iplt: Option<&ifunc::Plan>,
 ) -> Vec<dynamic::Definition<'a>> {
     let mut definitions = Vec::new();
-    for &(name, (ui, si)) in ordered {
+    let mut candidates = exports.candidates(globals);
+    candidates.sort_unstable_by_key(|&(name, _)| name);
+    for (name, (ui, si)) in candidates {
         let s = &units[ui].symbols[&si];
         if !exports.contains(name, s.other) {
             continue;
@@ -2442,7 +2480,7 @@ fn absolute_imports<'a>(
     let mut copied = BTreeSet::new();
     let mut functions = BTreeSet::new();
     for (ui, u) in units.iter().enumerate() {
-        for r in &u.relocs {
+        for r in selected.special(ui, u) {
             if let Some(name) = selected.get(ui, r.symbol)?.import
                 && imports
                     .get(name)
@@ -2459,7 +2497,7 @@ fn absolute_imports<'a>(
     }
     let mut absolute = 0;
     for (ui, u) in units.iter().enumerate() {
-        for r in &u.relocs {
+        for r in selected.special(ui, u) {
             if let Some(name) = selected.get(ui, r.symbol)?.import {
                 if selected.get(ui, r.symbol)?.definition.info & 15 == object::elf::STT_TLS {
                     if tls::model(r.kind, arm).is_some() {
@@ -3223,7 +3261,7 @@ impl<'a> Placed<'a> {
         };
         let (at, data, width) = result().map_err(|e| e.with_context(&u.name))?;
         bytes[at..at + width].copy_from_slice(&data[..width]);
-        if self.relative.relocations.contains(&(ui, ri)) {
+        if width == 8 && self.relative.contains(ui, ri) {
             let address = self.base + sections[r.section].offset + r.offset;
             return Ok(Some((
                 address,
@@ -3265,16 +3303,16 @@ impl<'a> Placed<'a> {
         Ok(relocations)
     }
 
-    /// Section index and address of every exported global, for `.dynsym`.
-    fn dynamic_exports(&self) -> Result<BTreeMap<&'a str, (u64, u32)>> {
+    /// Section index and address of each definition in `.dynsym`.
+    fn dynamic_exports(&self, dynamic: &dynamic::Dynamic<'a>) -> Result<dynamic::Addresses<'a>> {
         let Self {
             units,
-            ordered,
+            globals,
             common_locations,
             ..
         } = self;
-        let mut definitions = BTreeMap::new();
-        for &(name, (ui, si)) in *ordered {
+        let mut definitions = dynamic::Addresses::default();
+        for (name, (ui, si)) in dynamic.definitions().filter_map(|name| globals.entry(name)) {
             let s = &units[ui].symbols[&si];
             let index = match s.section {
                 SymbolSection::Absolute => u32::MAX as usize,
@@ -3313,12 +3351,14 @@ impl<'a> Placed<'a> {
         &self,
         bytes: &mut Vec<u8>,
         dynamic: Option<&dynamic::Dynamic>,
+        exported: &dynamic::Addresses<'_>,
         debug: &debug::Layout,
         options: &Options,
     ) -> Result<(u64, usize)> {
         let Self {
             sections,
             units,
+            globals,
             ordered,
             linker_symbols,
             common_locations,
@@ -3381,7 +3421,7 @@ impl<'a> Placed<'a> {
             self.debug_address(debug, ui, si, addend)
         })?;
         if let Some(d) = dynamic {
-            let (symtab, indexes) = d.extended_sections(&self.dynamic_exports()?);
+            let (symtab, indexes) = d.extended_sections(exported);
             extended_symbol_sections(
                 bytes,
                 &mut headers,
@@ -3482,12 +3522,18 @@ impl<'a> Placed<'a> {
             }
         }
         // Linker-defined section bounds are hidden too, and absent from .dynsym.
+        let mut referenced = vec![false; globals.names.len()];
+        for s in units.iter().flat_map(|u| u.symbols.values()) {
+            if s.id != UNBOUND && s.section == SymbolSection::Undefined {
+                referenced[s.id as usize] = true;
+            }
+        }
         for (name, &(index, value)) in *linker_symbols {
-            if !units.iter().any(|u| {
-                u.symbols
-                    .values()
-                    .any(|s| s.global() && s.section == SymbolSection::Undefined && s.name == *name)
-            }) {
+            if !globals
+                .ids
+                .get(name.as_str())
+                .is_some_and(|&id| referenced[id as usize])
+            {
                 continue;
             }
             let kind = u8::from(linker_owned(name));

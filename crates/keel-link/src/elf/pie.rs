@@ -8,15 +8,21 @@ use std::collections::BTreeSet;
 /// The words that hold link-time addresses of the image itself.
 #[derive(Default)]
 pub(super) struct Plan {
-    /// Input relocations, as `(unit, relocation)`.
-    pub relocations: BTreeSet<(usize, usize)>,
+    /// The input relocations of each unit, in ascending order.
+    relocations: Vec<Vec<usize>>,
     /// GOT slots of definitions in the image, as their `Got::slots` keys.
     pub slots: BTreeSet<(usize, usize)>,
 }
 
 impl Plan {
     pub fn count(&self) -> usize {
-        self.relocations.len() + self.slots.len()
+        self.relocations.iter().map(Vec::len).sum::<usize>() + self.slots.len()
+    }
+
+    /// Whether relocation `ri` of unit `ui` needs `R_*_RELATIVE`.
+    pub fn contains(&self, ui: usize, ri: usize) -> bool {
+        let unit = self.relocations.get(ui);
+        unit.is_some_and(|relocations| relocations.binary_search(&ri).is_ok())
     }
 }
 
@@ -56,7 +62,8 @@ pub(super) fn plan(
 ) -> Result<Plan> {
     let mut plan = Plan::default();
     for (ui, u) in units.iter().enumerate() {
-        for (ri, r) in u.relocs.iter().enumerate() {
+        let mut words = Vec::new();
+        for (ri, r) in selected.special_indices(ui, u) {
             let selection = selected.get(ui, r.symbol)?;
             // Copied imported data lives in the image's `.dynbss`.
             let moving = match selection.import {
@@ -89,9 +96,10 @@ pub(super) fn plan(
                 .into());
             }
             if word {
-                plan.relocations.insert((ui, ri));
+                words.push(ri);
             }
         }
+        plan.relocations.push(words);
     }
     for &key in got.slots.keys() {
         let definition = selected.get(key.0, key.1)?.definition;

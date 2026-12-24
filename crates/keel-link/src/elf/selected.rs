@@ -1,7 +1,8 @@
 //! Immutable post-GC symbol selection. This never evaluates symbol addresses:
 //! omitted sections and unresolved locals must still fail at their original use.
-use super::{Symbol, Unit, dynamic};
+use super::{Reloc, Symbol, Unit, dynamic};
 use crate::Result;
+use object::SymbolSection;
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy)]
@@ -13,6 +14,22 @@ pub(super) struct Selection<'a> {
     pub import: Option<&'a str>,
 }
 
+/// Whether a relocation is only a PC-relative reference to its target.
+fn ordinary(kind: u32, arm: bool) -> bool {
+    use object::elf;
+    if arm {
+        matches!(
+            kind,
+            elf::R_AARCH64_CALL26
+                | elf::R_AARCH64_JUMP26
+                | elf::R_AARCH64_ADR_PREL_PG_HI21
+                | elf::R_AARCH64_PREL32
+        )
+    } else {
+        matches!(kind, elf::R_X86_64_PC32 | elf::R_X86_64_PLT32)
+    }
+}
+
 pub(super) struct Index<'a> {
     units: &'a [Unit<'a>],
     globals: &'a super::Globals<'a>,
@@ -21,6 +38,8 @@ pub(super) struct Index<'a> {
     /// can be an import.
     replaceable: bool,
     dense: Vec<Vec<Option<Selection<'a>>>>,
+    /// See [`Index::special`].
+    special: Vec<Vec<u32>>,
 }
 
 impl<'a> Index<'a> {
@@ -28,27 +47,51 @@ impl<'a> Index<'a> {
         units: &'a [Unit<'a>],
         globals: &'a super::Globals<'a>,
         imports: &'a BTreeMap<&'a str, dynamic::Import<'a>>,
+        arm: bool,
     ) -> Self {
         let mut index = Self {
             units,
             globals,
             imports,
             replaceable: imports.values().any(|import| import.defined),
-            dense: Vec::with_capacity(units.len()),
+            dense: Vec::new(),
+            special: Vec::new(),
         };
-        for (ui, unit) in units.iter().enumerate() {
-            // Symbol indices are dense, so the cache is bounded by the input
-            // symbol table. Units without relocations select on demand.
-            let mut dense = Vec::new();
-            if !unit.relocs.is_empty() {
-                dense.resize(unit.symbols.bound(), None);
-                for (si, symbol) in unit.symbols.iter() {
-                    dense[si] = Some(index.select(ui, si, symbol));
-                }
-            }
-            index.dense.push(dense);
-        }
+        const RELOCATIONS_PER_WORKER: usize = 1 << 15;
+        let parts = super::parallel_map(
+            units.iter().enumerate().collect(),
+            |(_, unit)| unit.relocs.len(),
+            RELOCATIONS_PER_WORKER,
+            |(ui, unit)| index.unit(ui, unit, arm),
+        );
+        (index.dense, index.special) = parts.into_iter().unzip();
         index
+    }
+
+    /// The selections of a unit's symbols and its special relocations.
+    fn unit(
+        &self,
+        ui: usize,
+        unit: &'a Unit<'a>,
+        arm: bool,
+    ) -> (Vec<Option<Selection<'a>>>, Vec<u32>) {
+        // Symbol indices are dense, so the cache is bounded by the input
+        // symbol table. Units without relocations select on demand.
+        if unit.relocs.is_empty() {
+            return Default::default();
+        }
+        let mut dense = vec![None; unit.symbols.bound()];
+        let mut plain = vec![false; dense.len()];
+        for (si, symbol) in unit.symbols.iter() {
+            let selection = self.select(ui, si, symbol);
+            plain[si] = self.plain(&selection);
+            dense[si] = Some(selection);
+        }
+        let special =
+            |r: &Reloc| !ordinary(r.kind, arm) || !plain.get(r.symbol).copied().unwrap_or(false);
+        let relocs = unit.relocs.iter().enumerate();
+        let special = relocs.filter(|(_, r)| special(r)).map(|(ri, _)| ri as u32);
+        (dense, special.collect())
     }
 
     fn select(&self, ui: usize, si: usize, symbol: &'a Symbol<'a>) -> Selection<'a> {
@@ -65,6 +108,31 @@ impl<'a> Index<'a> {
                 && self.imports.contains_key(symbol.name))
             .then_some(symbol.name),
         }
+    }
+
+    /// Whether a direct reference to `selection` needs no planning: it is a
+    /// definition in a section that note parsing did not consume.
+    fn plain(&self, selection: &Selection<'_>) -> bool {
+        selection.import.is_none()
+            && matches!(selection.definition.section, SymbolSection::Section(i)
+                if !self.units[selection.key.0].consumed_properties.contains(&i.0))
+    }
+
+    /// The relocations of a unit that the GOT, TLS, import and PIE plans must
+    /// look at. The others are PC-relative references to code or data in the
+    /// output, which are most of an input.
+    pub fn special_indices<'b>(
+        &'b self,
+        ui: usize,
+        unit: &'b Unit<'_>,
+    ) -> impl Iterator<Item = (usize, &'b Reloc)> {
+        self.special[ui]
+            .iter()
+            .map(|&ri| (ri as usize, &unit.relocs[ri as usize]))
+    }
+
+    pub fn special<'b>(&'b self, ui: usize, unit: &'b Unit<'_>) -> impl Iterator<Item = &'b Reloc> {
+        self.special_indices(ui, unit).map(|(_, r)| r)
     }
 
     pub fn get(&self, ui: usize, si: usize) -> Result<Selection<'a>> {
@@ -88,7 +156,6 @@ impl<'a> Index<'a> {
 mod tests {
     use super::*;
     use crate::elf::slots::Slots;
-    use object::SymbolSection;
     use std::collections::BTreeSet;
 
     fn symbol(name: &'static str, info: u8, section: SymbolSection) -> Symbol<'static> {
@@ -145,7 +212,7 @@ mod tests {
         ];
         let globals = crate::elf::Globals::default();
         let imports = BTreeMap::new();
-        let index = Index::new(&units, &globals, &imports);
+        let index = Index::new(&units, &globals, &imports, false);
         assert_eq!(index.dense[0].len(), 4);
         for (ui, si) in [(0, 0), (0, 2), (0, 4), (0, usize::MAX), (1, 0), (1, 2)] {
             assert_eq!(
@@ -197,7 +264,7 @@ mod tests {
                 // Units without relocations select on demand.
                 units[0].relocs.clear();
             }
-            let index = Index::new(&units, &globals, &imports);
+            let index = Index::new(&units, &globals, &imports, false);
             assert_eq!(index.dense[0].is_empty(), !relocations);
             assert_eq!(index.get(0, 0).unwrap().key, (1, 0));
             assert!(std::ptr::eq(

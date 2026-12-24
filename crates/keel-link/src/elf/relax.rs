@@ -50,7 +50,7 @@ pub(super) fn got_loads<'a>(
     imports: &BTreeMap<&'a str, dynamic::Import<'a>>,
     branches: bool,
 ) -> Result<()> {
-    let selected = selected::Index::new(units, globals, imports);
+    let selected = selected::Index::new(units, globals, imports, false);
     let mut edits = Vec::new();
     for (ui, unit) in units.iter().enumerate() {
         let fields = Fields::new(unit);
@@ -229,8 +229,12 @@ pub(super) fn tls_general(
     units: &mut [Unit],
     globals: &Globals,
 ) -> Result<()> {
+    let general = |unit: &Unit| unit.relocs.iter().any(|r| r.kind == elf::R_X86_64_TLSGD);
+    if !units.iter().any(general) {
+        return Ok(());
+    }
     let imports = BTreeMap::new();
-    let selected = selected::Index::new(units, globals, &imports);
+    let selected = selected::Index::new(units, globals, &imports, false);
     let mut edits = Vec::new();
     for (ui, unit) in units.iter().enumerate() {
         let fields = std::cell::OnceCell::new();
