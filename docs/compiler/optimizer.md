@@ -504,6 +504,9 @@ exceptions:
   one that every backend folds: a non-negative multiple of the access size,
   below 4096 times it. Accesses in a block where another instruction uses the
   address keep the original, which is computed there anyway.
+- In an innermost loop of more than 64 instructions, a block that some
+  iterations skip keeps its computations. Hoisting from an interpreter's rare
+  handler adds work and usually a spill to every entry.
 
 Balanced runs `gcm-balanced` once, on the final IR. Apart from constants and
 the addresses of single accesses, it only moves instructions out of loops.

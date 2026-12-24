@@ -12,7 +12,8 @@
 //! Every block on the dominator-tree path from late up to early is
 //! correct; GCM picks the one in the fewest loops, and among those the
 //! latest, so a computation leaves loops when it can, and otherwise moves
-//! into the branch that needs it, off the paths that do not.
+//! into the branch that needs it, off the paths that do not. Long loops keep
+//! the computations of their conditional blocks (`LONG_LOOP`).
 //!
 //! An instruction whose block does not change keeps its place: the order
 //! within a block is already valid, and moving each instruction to just
@@ -53,10 +54,12 @@ use keel_ir::{
 /// No instruction or block, in the dense per-instruction arrays below.
 const NONE: u32 = u32::MAX;
 const LARGE_STACK_SLOT_COUNT: usize = 512;
-/// `gcm-balanced` hoists out of loops of at most this many instructions. A
-/// hoisted value holds a register through the whole loop, and in a longer one,
-/// such as an interpreter's, the allocator often spills it.
-const BALANCED_LOOP_LIMIT: u32 = 64;
+/// A hoisted value holds a register through the whole loop, and in a loop of
+/// more instructions than this, such as an interpreter's, the allocator often
+/// spills it. `gcm-balanced` hoists nothing out of such a loop. `gcm` hoists
+/// only from blocks that every iteration runs: a handler's expression would
+/// cost work and a spill on each entry, for a path that may not run.
+const LONG_LOOP: u32 = 64;
 
 #[derive(Clone, Copy)]
 enum Policy {
@@ -513,16 +516,26 @@ fn run_with_policy(func: &mut Function, policy: Policy) -> bool {
     // no loop information and no earliest placement to bound hoisting.
     let loops = (!native_size).then(|| analysis.loops(func));
     let mut loop_size = Scratch::new();
+    let mut every_iteration = Scratch::new();
     let mut dom_depth = Scratch::new();
     let mut shallower = Scratch::new();
     if let Some(loops) = loops {
-        if balanced {
-            // Instructions in the innermost loop around each block.
+        if !size {
+            // Instructions in the innermost loop around each block, and
+            // whether each of its iterations runs the block.
             loop_size.resize(func.num_blocks(), 0);
+            every_iteration.resize(func.num_blocks(), true);
             for l in loops.loops() {
                 let size: usize = l.blocks.iter().map(|&b| func.block_insts(b).len()).sum();
-                for block in l.blocks {
+                let latch = l
+                    .latches
+                    .iter()
+                    .copied()
+                    .reduce(|a, b| domtree.common_dominator(a, b))
+                    .expect("a loop has a latch");
+                for &block in l.blocks {
                     loop_size[block.index()] = u32::try_from(size).unwrap_or(u32::MAX);
+                    every_iteration[block.index()] = domtree.dominates(block, latch);
                 }
             }
         }
@@ -731,7 +744,9 @@ fn run_with_policy(func: &mut Function, policy: Policy) -> bool {
         while !native_size && offset.is_none() && shallower[best.index()] != NONE {
             let up = Block::new(shallower[best.index()] as usize);
             if dom_depth[up.index()] < dom_depth[early.index()]
-                || balanced && loop_size[best.index()] > BALANCED_LOOP_LIMIT
+                || !size
+                    && loop_size[best.index()] > LONG_LOOP
+                    && (balanced || !every_iteration[best.index()])
             {
                 break;
             }

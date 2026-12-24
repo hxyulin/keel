@@ -874,6 +874,66 @@ block3:
 }
 
 #[test]
+fn long_loops_keep_the_invariants_of_conditional_blocks() {
+    // Every iteration runs block1, which uses v5. Only some run block2, which
+    // uses v6.
+    let function = |padding: usize| {
+        let mut last = "v3".to_string();
+        let mut body = String::new();
+        for i in 0..padding {
+            let next = format!("v{}", 100 + i);
+            body += &format!("    {next} = xor {last}, v2\n");
+            last = next;
+        }
+        format!(
+            "func @f(i64, i64) -> i64 {{
+block0(v0: i64, v1: i64):
+    v20 = iconst.i64 0
+    jump block1(v0, v1)
+block1(v2: i64, v3: i64):
+    v5 = smulhi v0, v1
+{body}    v7 = xor {last}, v5
+    v21 = iconst.i64 1
+    v8 = isub v2, v21
+    v9 = and v2, v21
+    brif v9, block2, block3(v7)
+block2:
+    v6 = imul v0, v1
+    v10 = xor v7, v6
+    jump block3(v10)
+block3(v11: i64):
+    v12 = icmp.sgt v8, v20
+    brif v12, block1(v8, v11), block4
+block4:
+    return v11
+}}"
+        )
+    };
+    for (padding, handler) in [(0, 0), (80, 2)] {
+        let original = keel_ir::parse(&function(padding)).unwrap();
+        let mut module = original.clone();
+        keel_opt::run_passes(&mut module, &["gcm"]).unwrap();
+        keel_ir::verify_module(&module).unwrap();
+        let f = &module.functions[0];
+        let block_of = |wanted: keel_ir::BinaryOp| {
+            f.layout_insts()
+                .find(|&(_, i)| {
+                    matches!(f.inst_data(i), keel_ir::InstData::Binary { op, .. } if *op == wanted)
+                })
+                .and_then(|(block, _)| f.blocks().position(|b| b == block))
+        };
+        assert_eq!(block_of(keel_ir::BinaryOp::Smulhi), Some(0));
+        assert_eq!(block_of(keel_ir::BinaryOp::Imul), Some(handler));
+        for n in [1, 2, 5] {
+            assert_eq!(
+                execute(f, &[n, 77]),
+                execute(&original.functions[0], &[n, 77])
+            );
+        }
+    }
+}
+
+#[test]
 fn balanced_motion_does_not_sink_past_branches() {
     // The loop's exit test skips v5, the branch after the loop skips v10, and
     // only one path after the loop uses v6.
