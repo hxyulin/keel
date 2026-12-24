@@ -24,8 +24,9 @@ pub fn merge_modules(modules: Vec<Module>) -> Result<Module, String> {
     let renamable: Vec<HashSet<String>> = modules
         .iter()
         .map(|module| {
+            let texts: Vec<&str> = assembly_texts(module).collect();
             locals(module)
-                .filter(|name| !assembly_texts(module).any(|text| may_name(text, name)))
+                .filter(|name| !texts.iter().any(|text| may_name(text, name)))
                 .map(str::to_string)
                 .collect()
         })
