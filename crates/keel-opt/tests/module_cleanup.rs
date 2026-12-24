@@ -8,6 +8,8 @@ mod constant_returns;
 mod devirtualize;
 #[path = "module_cleanup/outline_cold.rs"]
 mod outline_cold;
+#[path = "module_cleanup/switch_operand.rs"]
+mod switch_operand;
 
 use keel_ir::{Module, parse, verify_module};
 

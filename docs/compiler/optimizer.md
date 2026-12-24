@@ -213,6 +213,7 @@ exit. Direct calls to `Pass::run` bypass it, and a caller-built context leaves
 | `discard-inline-only` | Replace bodies that another unit or a GNU external definition provides with declarations, after the last inliner |
 | `inline-guards` | Inline bounded scalar no-op guards while retaining the original slow call |
 | `private-aggregate-cleanup` | Pass private two-word by-value aggregates as word pairs |
+| `switch-operand` | Replace a second copy of a switch's operand with each case's value |
 | `internal-fast-calls` | Final private transport for contained direct calls; see [internal fast calls](#internal-fast-calls) |
 | `tail-calls`, `tail-calls-size` | Replace adjacent call/return pairs; see [tail calls](#tail-calls) |
 | `branch-facts` | Fold branches and selections whose integer comparison the edges into their block decide |

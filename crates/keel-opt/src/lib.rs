@@ -141,6 +141,7 @@ mod stack_forward;
 mod stack_notrap;
 mod stack_promote;
 mod switch_membership;
+mod switch_operand;
 mod switch_tables;
 mod switch_values;
 mod thread_constant_edges;
@@ -788,6 +789,7 @@ register_passes! {
     TAIL_CALLS_SIZE = &tail_calls::TAIL_CALLS_SIZE,
     OUTLINE_COLD = &outline_cold::OUTLINE_COLD,
     OUTLINE_DIAMONDS = &outline_diamonds::OUTLINE_DIAMONDS,
+    SWITCH_OPERAND = &switch_operand::SWITCH_OPERAND,
     SWITCH_TABLES = &switch_tables::SWITCH_TABLES,
     SWITCH_VALUES = &switch_values::SWITCH_VALUES,
     BRANCH_FACTS = &BuiltinPass::new(
@@ -1041,9 +1043,10 @@ const BALANCED_ROUND_MEMORY: [&str; 6] = release_round_memory("stack-promote-bal
 const SIZE_ROUND_MEMORY: [&str; 6] = release_round_memory("stack-promote-size");
 const RELEASE_PROLOGUE: [&str; 3] = ["constant-data", "private-aggregate-cleanup", "known-bits"];
 /// Known-bit, call and reachability cleanup closing Balanced and Size.
-const fn release_epilogue(tail: &'static str) -> [&'static str; 13] {
+const fn release_epilogue(tail: &'static str) -> [&'static str; 14] {
     [
         "constant-args",
+        "switch-operand",
         "known-bits",
         "instcombine",
         "simplify-cfg",
@@ -1059,8 +1062,8 @@ const fn release_epilogue(tail: &'static str) -> [&'static str; 13] {
         tail,
     ]
 }
-const BALANCED_EPILOGUE: [&str; 13] = release_epilogue("tail-calls");
-const SIZE_EPILOGUE: [&str; 13] = release_epilogue("tail-calls-size");
+const BALANCED_EPILOGUE: [&str; 14] = release_epilogue("tail-calls");
+const SIZE_EPILOGUE: [&str; 14] = release_epilogue("tail-calls-size");
 
 const BALANCED_ROUND: [&str; 12] = concat(&[
     &["inline-noninterposable"],
@@ -1181,7 +1184,7 @@ const FULL_FIRST_LOOPS: [&str; 5] = [
 const FULL_ROUND: [&str; 13] =
     concat(&[&FULL_ROUND_MEMORY, &FULL_ROUND_CLEANUP, &["loop-vectorize"]]);
 
-const FULL_EPILOGUE: [&str; 43] = [
+const FULL_EPILOGUE: [&str; 44] = [
     "load-reuse",
     "stack-promote-large",
     "phi-simplify",
@@ -1197,6 +1200,7 @@ const FULL_EPILOGUE: [&str; 43] = [
     "loop-copy",
     "phi-simplify",
     "constant-args",
+    "switch-operand",
     "known-bits",
     "simplify-cfg",
     "loop-unroll-exact",
