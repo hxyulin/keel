@@ -293,6 +293,7 @@ fn sink_steps(
         (constant && operand != step).then_some(operand)
     };
     let mut moved = vec![false; result.num_insts()];
+    let mut flow = None;
     for block in blocks {
         let mut at = 0;
         loop {
@@ -307,21 +308,37 @@ fn sink_steps(
             if moved[inst.index()] {
                 continue;
             }
-            // An operand used only by its step, or past this block, stays.
+            // An operand used only by its step stays.
             let total = uses.count[operand.index()];
-            if total < 2 || uses.block[operand.index()] != block.index() as u32 {
+            if total < 2 {
                 continue;
             }
             // The operand must die at its last use here, before the
             // terminator.
             let end = (at + WINDOW).min(order.len() - 1);
-            let mut remaining = total - 1;
             let mut last = None;
-            for (i, &later) in order.iter().enumerate().take(end).skip(at) {
-                remaining = remaining.saturating_sub(uses_value(result, later, operand));
-                if remaining == 0 {
-                    last = Some(i);
-                    break;
+            if uses.block[operand.index()] == block.index() as u32 {
+                let mut remaining = total - 1;
+                for (i, &later) in order.iter().enumerate().take(end).skip(at) {
+                    remaining = remaining.saturating_sub(uses_value(result, later, operand));
+                    if remaining == 0 {
+                        last = Some(i);
+                        break;
+                    }
+                }
+            } else if order.len() - at <= WINDOW
+                && uses_value(result, order[order.len() - 1], operand) == 0
+            {
+                last = (at..end).rfind(|&i| uses_value(result, order[i], operand) != 0);
+                if last.is_some() {
+                    let (cfg, dom) = flow.get_or_insert_with(|| {
+                        let cfg = ControlFlowGraph::compute(result);
+                        let dom = DominatorTree::compute(result, &cfg);
+                        (cfg, dom)
+                    });
+                    if !ends_in(result, cfg, dom, block, operand) {
+                        continue;
+                    }
                 }
             }
             let Some(last) = last else {
@@ -355,6 +372,28 @@ fn sink_steps(
     }
 }
 
+/// Whether no path from the end of `block` reads `value` before defining it
+/// again. A path to another use stays in blocks that the definition
+/// dominates, so only such successors can carry the value.
+fn ends_in(
+    func: &Function,
+    cfg: &ControlFlowGraph,
+    dom: &DominatorTree,
+    block: Block,
+    value: Value,
+) -> bool {
+    let home = match func.value_def(value) {
+        ValueDef::Param(home, _) => home,
+        ValueDef::Result(inst, _) => func.inst_block(inst),
+        ValueDef::Alias(_) => return false,
+    };
+    dom.is_reachable(block)
+        && cfg
+            .succs(block)
+            .iter()
+            .all(|&next| next == home || !dom.dominates(home, next))
+}
+
 fn eligible(func: &Function) -> bool {
     if func.sig.returns_twice
         || func.personality.is_some()
@@ -385,7 +424,8 @@ fn eligible(func: &Function) -> bool {
             )
             || (matches!(func.inst_data(inst), InstData::Intrinsic { id, .. }
                 if !matches!(id, keel_ir::Intrinsic::Memcpy | keel_ir::Intrinsic::Memmove
-                    | keel_ir::Intrinsic::Memset | keel_ir::Intrinsic::Memcmp))
+                    | keel_ir::Intrinsic::Memset | keel_ir::Intrinsic::Memcmp
+                    | keel_ir::Intrinsic::StackAlloc))
                 && !func.inst_data(inst).is_lifetime_marker())
             || crate::lowering::returns_twice(func, func.inst_data(inst))
     })
@@ -476,6 +516,22 @@ mod tests {
             .iter()
             .map(|inst| old.iter().position(|o| o == inst).unwrap())
             .collect()
+    }
+
+    #[test]
+    fn a_step_sinks_when_its_input_ends_in_the_block_but_is_used_elsewhere() {
+        // An interpreter's handler. The cold arm of block1 also reads `v2`,
+        // but the dispatch block2 returns to does not see it, unless the
+        // branch goes to block3, which stores through it again.
+        let source = |next: &str| {
+            format!(
+                "decl @cold(ptr)\nfunc @f(ptr, i64) -> ptr {{\nblock0(v0:ptr, v1:i64):\n v9 = intrinsic stack_alloc(v1)\n jump block1(v0, v1)\nblock1(v2:ptr, v3:i64):\n brif v3, block2, block4\nblock2:\n v4 = iconst.i64 8\n v5 = ptradd v2, v4\n v6 = load.i64 v2\n {next}\nblock3:\n store v6, v2\n return v5\nblock4:\n call @cold(v2)\n return v2\n}}"
+            )
+        };
+        let ends = keel_ir::parse(&source("brif v6, block1(v5, v6), block1(v9, v6)")).unwrap();
+        assert_eq!(order(&ends.functions[0], 2), [0, 2, 1, 3]);
+        let lives = keel_ir::parse(&source("brif v6, block1(v5, v6), block3")).unwrap();
+        assert_eq!(order(&lives.functions[0], 2), [0, 1, 2, 3]);
     }
 
     #[test]

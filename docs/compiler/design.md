@@ -863,11 +863,13 @@ move before call-free loops. At each position it examines at most
 64 instructions and moves only ready wrapping i32/i64 operations that strictly
 reduce live-value pressure. An input does not count as ending at an operation
 when a back edge carries it into the next iteration, or when a later load or
-store folds the address computation that reads it. It preserves arithmetic
-dependencies and memory order;
+store folds the address computation that reads it. A pointer step also sinks
+below the last use of its input when other blocks read that input, provided no
+successor needs it: an interpreter's handler can then advance the bytecode
+pointer in place. It preserves arithmetic dependencies and memory order;
 it can complete a reduction before an ordinary call. Debug locations, function
 policies requesting None/Fast/Size, inline assembly, EH, returns-twice and opaque
-intrinsics disable it. Producer facts survive moves.
+intrinsics other than a stack allocation disable it. Producer facts survive moves.
 
 With pressure scheduling and the Speed goal, AArch64 also handles a
 read-only sum over an unsigned zero-based range. An invariant branch

@@ -5,7 +5,7 @@ use crate::select::Selection;
 use keel_ir::fxhash::FxHashMap as HashMap;
 use keel_ir::{Block, Function, Inst, InstData, Module, Type};
 
-const MAX_SITES: usize = 128;
+const MAX_SITES: usize = 256;
 
 pub(crate) fn large_switch(func: &Function, block: Block) -> Option<Inst> {
     let [switch] = *func.block_insts(block) else {

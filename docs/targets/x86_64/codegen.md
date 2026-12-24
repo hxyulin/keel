@@ -115,7 +115,7 @@ value only when the entire field still fits in 32 bits after scaling.
 
 At `-O2` and `-O3`, a jump into a block containing only a dense switch
 can run the switch at the jump site after establishing the original block
-arguments. Up to 128 sites per function share the switch's jump table and case
+arguments. Up to 256 sites per function share the switch's jump table and case
 landing pads. The original switch still handles incoming conditional edges.
 
 For a chain of switch comparisons, the last match can fall through to the
