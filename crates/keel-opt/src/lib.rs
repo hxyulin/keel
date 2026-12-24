@@ -699,7 +699,7 @@ register_passes! {
     STACK_PROMOTE_LARGE = &BuiltinPass::new(
         "stack-promote-large",
         "promote initialized private fields with pruned SSA and larger CFG budgets",
-        |f, context| stack_promote::run_large(f, context.layout),
+        |f, context| stack_promote::run_large_with_gvn(f, context.layout),
     ),
     STACK_PROMOTE_BALANCED = &BuiltinPass::new(
         "stack-promote-balanced",

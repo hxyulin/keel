@@ -36,6 +36,28 @@ pub fn run_large(f: &mut Function, layout: Option<DataLayout>) -> bool {
     crate::stack_cache::promote(f) || changed
 }
 
+/// [`run_large`], then number the expressions that the promoted loads made
+/// equivalent. Full runs this after its last value numbering pass.
+pub(crate) fn run_large_with_gvn(f: &mut Function, layout: Option<DataLayout>) -> bool {
+    if f.stack_slots().next().is_none() {
+        return run_large(f, layout);
+    }
+    let loads: Vec<_> = f
+        .layout_insts()
+        .filter(|&(_, i)| matches!(f.inst_data(i), InstData::Load { .. }))
+        .map(|(_, i)| f.first_result(i))
+        .filter(|&v| f.resolve(v) == v)
+        .collect();
+    let changed = run_large(f, layout);
+    if changed {
+        let promoted: Vec<_> = loads.into_iter().filter(|&v| f.resolve(v) != v).collect();
+        if !promoted.is_empty() {
+            crate::gvn::run_late(f, &promoted);
+        }
+    }
+    changed
+}
+
 pub(crate) fn run_aarch64_size(f: &mut Function, layout: Option<DataLayout>) -> bool {
     // A fixed stack home can be smaller than keeping a value live through
     // many calls, where promotion can add spills or callee-save traffic.

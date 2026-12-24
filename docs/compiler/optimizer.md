@@ -178,7 +178,7 @@ exit. Direct calls to `Pass::run` bypass it, and a caller-built context leaves
 | `constant-data` | Fold scalar reads from bounded local immutable initializers |
 | `terminal-merge`, `terminal-merge-size` | Share equivalent terminal blocks with nonescaping local definitions. Size can pass a few varying scalar inputs on x86 |
 | `stack-promote` | Promote private fixed stack fields to SSA |
-| `stack-promote-large` | Promote private fields with pruned SSA and larger release budgets |
+| `stack-promote-large` | Promote private fields with pruned SSA and larger release budgets, then number the expressions this made equal |
 | `stack-promote-balanced` | Select native promotion budgets for Balanced |
 | `stack-promote-size` | Limit stack-field promotion across calls on AArch64 |
 | `stack-cleanup-size` | Late x86 Size cleanup of private fixed slots |

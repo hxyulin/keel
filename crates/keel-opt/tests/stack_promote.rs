@@ -1269,3 +1269,24 @@ block0(v0: i8, v1: i64, v2: i64):
         assert!(m.to_string().contains("select v0, v3, v4"), "{m}");
     }
 }
+
+#[test]
+fn promoted_loads_share_the_expressions_they_make_equal() {
+    let src = "func @f(ptr, i64) -> i64 {
+ ss0 = stack_slot 8, align 8
+block0(v0: ptr, v1: i64):
+ v2 = stack_addr ss0
+ store v1, v2
+ v3 = load.i64 v2
+ v4 = umulhi v3, v3
+ store v4, v0
+ v5 = load.i64 v2
+ v6 = umulhi v5, v5
+ v7 = umulhi v1, v6
+ v8 = umulhi v1, v6
+ v9 = iadd v7, v8
+ return v9
+}";
+    let after = optimize_with_pass(src, "stack-promote-large").to_string();
+    assert_eq!(after.matches("umulhi").count(), 2, "{after}");
+}
