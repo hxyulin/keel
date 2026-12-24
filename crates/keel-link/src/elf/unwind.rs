@@ -536,19 +536,26 @@ pub(super) fn emit(
         let address = base + section.offset;
         let data =
             &bytes[section.file_offset as usize..(section.file_offset + section.size) as usize];
-        for f in &records.frames {
+        let entry = |f: &Frame| -> Result<Option<(u64, u64)>> {
             let pc = f.pc.value(data, address)?;
             let range = f.range.value(data, address)?;
             let end = pc.checked_add(range).ok_or("unwind FDE range overflow")?;
             // A function without code has no address to look up. It shares its
             // start with the next function or lies at the end of a section.
             if range == 0 {
-                continue;
+                return Ok(None);
             }
             if !executable.contains(pc, end) {
                 return Err("unwind FDE range is outside executable section data".into());
             }
-            entries.push((pc, address + f.record as u64));
+            Ok(Some((pc, address + f.record as u64)))
+        };
+        let found = super::parallel_chunks(&records.frames, |_, frames| {
+            let found = frames.iter().filter_map(|f| entry(f).transpose());
+            vec![found.collect::<Result<Vec<_>>>()]
+        });
+        for found in found {
+            entries.append(&mut found?);
         }
     }
     entries.sort_unstable();

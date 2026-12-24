@@ -5,15 +5,11 @@
 #[derive(Clone, Debug)]
 pub(super) struct Slots<T> {
     slots: Vec<Option<T>>,
-    len: usize,
 }
 
 impl<T> Default for Slots<T> {
     fn default() -> Self {
-        Self {
-            slots: Vec::new(),
-            len: 0,
-        }
+        Self { slots: Vec::new() }
     }
 }
 
@@ -22,11 +18,7 @@ impl<T> Slots<T> {
     pub fn with_bound(bound: usize) -> Self {
         Self {
             slots: Vec::with_capacity(bound),
-            len: 0,
         }
-    }
-    pub fn len(&self) -> usize {
-        self.len
     }
     /// One past the largest key ever inserted.
     pub fn bound(&self) -> usize {
@@ -49,18 +41,10 @@ impl<T> Slots<T> {
         if key >= self.slots.len() {
             self.slots.resize_with(key + 1, || None);
         }
-        let previous = self.slots[key].replace(value);
-        if previous.is_none() {
-            self.len += 1;
-        }
-        previous
+        self.slots[key].replace(value)
     }
     pub fn remove(&mut self, key: &usize) -> Option<T> {
-        let previous = self.slots.get_mut(*key)?.take();
-        if previous.is_some() {
-            self.len -= 1;
-        }
-        previous
+        self.slots.get_mut(*key)?.take()
     }
     pub fn iter(&self) -> impl Iterator<Item = (usize, &T)> {
         self.slots
@@ -80,7 +64,6 @@ impl<T> Slots<T> {
                 && !keep(&key, value)
             {
                 *slot = None;
-                self.len -= 1;
             }
         }
     }

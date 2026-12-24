@@ -16,6 +16,11 @@ fn section_group(section: &Section) -> Option<usize> {
     named.then(|| group(&section.name)).flatten()
 }
 
+/// Whether a section belongs to a lifecycle group.
+pub(super) fn member(section: &Section) -> bool {
+    section_group(section).is_some()
+}
+
 fn group(name: &str) -> Option<usize> {
     if name == ".tm_clone_table" {
         return Some(5);
@@ -99,13 +104,9 @@ pub(super) fn validate(
     Ok(true)
 }
 
-pub(super) fn order(sections: &[Section], permissions: u32, bss: bool) -> Vec<usize> {
-    let indices: Vec<_> = sections
-        .iter()
-        .enumerate()
-        .filter(|(_, s)| s.permissions() == permissions && s.bss == bss)
-        .map(|(i, _)| i)
-        .collect();
+/// Gather the sections of each lifecycle group at the first one's position,
+/// arrays by priority.
+pub(super) fn order(sections: &[Section], indices: Vec<usize>) -> Vec<usize> {
     let groups: Vec<_> = indices
         .iter()
         .map(|&i| section_group(&sections[i]))

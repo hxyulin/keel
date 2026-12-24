@@ -4,8 +4,8 @@ use super::{Assignment, Command, Expr, Output, Phdr, Script};
 use crate::{
     Result,
     elf::{
-        Executable, Machine, Options, PAGE, Section, Symbol, Unit, end, os_abi, reloc::x86_64,
-        shdr, string, symbol_and_section_tables, symbol_record, write_file_header,
+        Executable, Machine, Options, PAGE, Section, Symbol, SymbolPart, Unit, end, os_abi,
+        reloc::x86_64, shdr, string, symbol_and_section_tables, symbol_record, write_file_header,
         write_program_header,
     },
 };
@@ -1185,10 +1185,12 @@ fn emit(
         &mut bytes,
         &mut headers,
         names,
-        &symbols,
-        &strings,
+        &[SymbolPart {
+            symbols,
+            strings,
+            extended: Vec::new(),
+        }],
         locals,
-        &[],
     )?;
     end(0, bytes.len() as u64)?;
     write_file_header(

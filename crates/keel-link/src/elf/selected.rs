@@ -1,6 +1,6 @@
 //! Immutable post-GC symbol selection. This never evaluates symbol addresses:
 //! omitted sections and unresolved locals must still fail at their original use.
-use super::{Reloc, Symbol, Unit, dynamic};
+use super::{Reloc, Symbol, Unit, aarch64, dynamic, tls};
 use crate::Result;
 use object::SymbolSection;
 use std::collections::BTreeMap;
@@ -30,6 +30,21 @@ fn ordinary(kind: u32, arm: bool) -> bool {
     }
 }
 
+/// Whether a relocation loads through a GOT slot that holds an address, not a
+/// TLS offset.
+pub(super) fn uses_got(kind: u32, arm: bool) -> bool {
+    if arm {
+        aarch64::got(kind)
+    } else {
+        matches!(
+            kind,
+            object::elf::R_X86_64_GOTPCREL
+                | object::elf::R_X86_64_GOTPCRELX
+                | object::elf::R_X86_64_REX_GOTPCRELX
+        )
+    }
+}
+
 pub(super) struct Index<'a> {
     units: &'a [Unit<'a>],
     globals: &'a super::Globals<'a>,
@@ -38,8 +53,21 @@ pub(super) struct Index<'a> {
     /// can be an import.
     replaceable: bool,
     dense: Vec<Vec<Option<Selection<'a>>>>,
-    /// See [`Index::special`].
-    special: Vec<Vec<u32>>,
+    special: Vec<Special>,
+}
+
+/// The relocations of a unit that the GOT, TLS, import and PIE plans look at.
+/// The others are PC-relative references to code or data in the output, which
+/// are most of an input.
+#[derive(Clone, Default)]
+struct Special {
+    all: Vec<u32>,
+    /// Those that refer to an import.
+    imported: Vec<u32>,
+    /// Those that may need a GOT slot.
+    slots: Vec<u32>,
+    /// Whether one refers to a missing symbol or a consumed section.
+    invalid: bool,
 }
 
 impl<'a> Index<'a> {
@@ -81,7 +109,7 @@ impl<'a> Index<'a> {
             imports,
             replaceable: imports.values().any(|import| import.defined),
             dense: vec![Vec::new(); units.len()],
-            special: vec![Vec::new(); units.len()],
+            special: vec![Special::default(); units.len()],
         }
     }
 
@@ -91,7 +119,7 @@ impl<'a> Index<'a> {
         ui: usize,
         unit: &'a Unit<'a>,
         arm: bool,
-    ) -> (Vec<Option<Selection<'a>>>, Vec<u32>) {
+    ) -> (Vec<Option<Selection<'a>>>, Special) {
         // Symbol indices are dense, so the cache is bounded by the input
         // symbol table. Units without relocations select on demand.
         if unit.relocs.is_empty() {
@@ -104,11 +132,30 @@ impl<'a> Index<'a> {
             plain[si] = self.plain(&selection);
             dense[si] = Some(selection);
         }
-        let special =
-            |r: &Reloc| !ordinary(r.kind, arm) || !plain.get(r.symbol).copied().unwrap_or(false);
-        let relocs = unit.relocs.iter().enumerate();
-        let special = relocs.filter(|(_, r)| special(r)).map(|(ri, _)| ri as u32);
-        (dense, special.collect())
+        let mut special = Special::default();
+        for (ri, r) in unit.relocs.iter().enumerate() {
+            let plain = plain.get(r.symbol).copied().unwrap_or(false);
+            if plain && ordinary(r.kind, arm) {
+                continue;
+            }
+            special.all.push(ri as u32);
+            if tls::model(r.kind, arm).is_some() || uses_got(r.kind, arm) {
+                special.slots.push(ri as u32);
+            }
+            if plain {
+                continue;
+            }
+            match dense.get(r.symbol).and_then(Option::as_ref) {
+                Some(selection) => {
+                    if selection.import.is_some() {
+                        special.imported.push(ri as u32);
+                    }
+                    special.invalid |= self.consumed(selection);
+                }
+                None => special.invalid = true,
+            }
+        }
+        (dense, special)
     }
 
     fn select(&self, ui: usize, si: usize, symbol: &'a Symbol<'a>) -> Selection<'a> {
@@ -131,25 +178,45 @@ impl<'a> Index<'a> {
     /// definition in a section that note parsing did not consume.
     fn plain(&self, selection: &Selection<'_>) -> bool {
         selection.import.is_none()
-            && matches!(selection.definition.section, SymbolSection::Section(i)
-                if !self.units[selection.key.0].consumed_properties.contains(&i.0))
+            && matches!(selection.definition.section, SymbolSection::Section(_))
+            && !self.consumed(selection)
     }
 
-    /// The relocations of a unit that the GOT, TLS, import and PIE plans must
-    /// look at. The others are PC-relative references to code or data in the
-    /// output, which are most of an input.
-    pub fn special_indices<'b>(
+    fn consumed(&self, selection: &Selection<'_>) -> bool {
+        matches!(selection.definition.section, SymbolSection::Section(i)
+            if self.units[selection.key.0].consumed_properties.contains(&i.0))
+    }
+
+    /// The special relocations of a unit, with their indices. See [`Special`].
+    pub fn special<'b>(
         &'b self,
         ui: usize,
         unit: &'b Unit<'_>,
     ) -> impl Iterator<Item = (usize, &'b Reloc)> {
-        self.special[ui]
-            .iter()
-            .map(|&ri| (ri as usize, &unit.relocs[ri as usize]))
+        let special = self.special[ui].all.iter();
+        special.map(|&ri| (ri as usize, &unit.relocs[ri as usize]))
     }
 
-    pub fn special<'b>(&'b self, ui: usize, unit: &'b Unit<'_>) -> impl Iterator<Item = &'b Reloc> {
-        self.special_indices(ui, unit).map(|(_, r)| r)
+    /// The special relocations that refer to an import.
+    pub fn imported<'b>(
+        &'b self,
+        ui: usize,
+        unit: &'b Unit<'_>,
+    ) -> impl Iterator<Item = &'b Reloc> {
+        let imported = self.special[ui].imported.iter();
+        imported.map(|&ri| &unit.relocs[ri as usize])
+    }
+
+    /// The special relocations that may need a GOT slot.
+    pub fn slots<'b>(&'b self, ui: usize, unit: &'b Unit<'_>) -> impl Iterator<Item = &'b Reloc> {
+        let slots = self.special[ui].slots.iter();
+        slots.map(|&ri| &unit.relocs[ri as usize])
+    }
+
+    /// Whether a special relocation of a unit refers to a missing symbol or a
+    /// section that note parsing consumed.
+    pub fn has_invalid(&self, ui: usize) -> bool {
+        self.special[ui].invalid
     }
 
     pub fn get(&self, ui: usize, si: usize) -> Result<Selection<'a>> {

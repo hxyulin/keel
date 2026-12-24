@@ -78,7 +78,7 @@ impl Plan {
         let mut size = 0;
         {
             for (ui, unit) in units.iter().enumerate() {
-                for r in selected.special(ui, unit) {
+                for r in selected.slots(ui, unit) {
                     if let Some(model) = model(r.kind, arm) {
                         let selection = selected.get(ui, r.symbol)?;
                         if model != Model::Local && selection.definition.info & 15 != STT_TLS {

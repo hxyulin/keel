@@ -670,6 +670,7 @@ impl Table {
     pub fn order(&self, targets: &Bindings, sections: &[Section]) -> Vec<usize> {
         let mut ranks = vec![0; sections.len()];
         let mut rank = 0;
+        let mut shapes = None;
         for permissions in [4, 5, 6] {
             for bss in [false, true] {
                 // Usually only code has functions.
@@ -680,10 +681,8 @@ impl Table {
                 if !used {
                     continue;
                 }
-                for i in super::bounds::order(
-                    sections,
-                    super::lifecycle::order(sections, permissions, bss),
-                ) {
+                let shapes = shapes.get_or_insert_with(|| super::Shapes::new(sections));
+                for i in shapes.order(sections, permissions, bss) {
                     ranks[i] = rank;
                     rank += 1;
                 }

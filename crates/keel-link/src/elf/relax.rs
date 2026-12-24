@@ -4,7 +4,7 @@ use crate::Result;
 use object::{SymbolSection, elf};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// The relocated fields of one unit, by section and offset.
+/// The relocated fields of one unit or section, by section and offset.
 struct Fields<'u> {
     relocs: &'u [Reloc],
     /// The relocations in order, unless they already are.
@@ -57,23 +57,48 @@ impl<'u> Fields<'u> {
     }
 }
 
-/// Section bytes that keep one more thread busy while copying them.
-const COPIED_PER_WORKER: usize = 1 << 20;
+/// The direct forms of the GOT instructions of each unit, by relocation.
+#[derive(Default)]
+pub(super) struct Direct(Vec<Vec<Patch>>);
+
+/// The new first bytes of the instruction that holds a relocated field.
+struct Patch {
+    relocation: usize,
+    start: usize,
+    bytes: [u8; 2],
+}
+
+impl Direct {
+    /// Rewrite the instructions of these relocations of a unit in `section`,
+    /// the bytes of their section.
+    pub fn apply(&self, unit: usize, relocations: &std::ops::Range<usize>, section: &mut [u8]) {
+        let Some(patches) = self.0.get(unit) else {
+            return;
+        };
+        let first = patches.partition_point(|patch| patch.relocation < relocations.start);
+        for patch in &patches[first..] {
+            if patch.relocation >= relocations.end {
+                break;
+            }
+            section[patch.start..patch.start + 2].copy_from_slice(&patch.bytes);
+        }
+    }
+}
 
 /// Replace canonical RIP-relative 64-bit MOV loads from the GOT with LEA, and
 /// indirect calls and jumps through it with direct ones, for definitions inside
 /// this output. Its default layout fits in 512 MiB, so any two section/common
 /// addresses are within PC32 reach. Absolute, undefined and imported symbols
-/// keep GOT addressing, including undefined weak symbols.
+/// keep GOT addressing, including undefined weak symbols. The sections keep
+/// their bytes: whoever writes them applies the result.
 pub(super) fn got<'a>(
-    sections: &mut [Section<'_>],
+    sections: &[Section<'_>],
     units: &mut [Unit<'a>],
     globals: &Globals<'a>,
     imports: &BTreeMap<&'a str, dynamic::Import<'a>>,
-) -> Result<()> {
+) -> Result<Direct> {
     let edits = {
         let selected = selected::Index::on_demand(units, globals, imports);
-        let sections = &*sections;
         super::parallel_map(
             units.iter().enumerate().collect(),
             |(_, unit)| unit.relocs.len(),
@@ -81,77 +106,76 @@ pub(super) fn got<'a>(
             |(ui, unit)| got_edits(sections, units, &selected, ui, unit),
         )
     };
-    let mut patches = vec![Vec::new(); sections.len()];
-    for (unit, edits) in units.iter_mut().zip(edits) {
-        for (ri, start, bytes) in edits? {
-            let r = &mut unit.relocs[ri];
-            r.kind = elf::R_X86_64_PC32;
-            patches[r.section].push((start, bytes));
-        }
-    }
-    let patched = sections.iter_mut().zip(patches);
+    let edits = edits.into_iter().collect::<Result<Vec<_>>>()?;
     super::parallel_map(
-        patched.filter(|(_, patches)| !patches.is_empty()).collect(),
-        |(section, _)| section.data.len(),
-        COPIED_PER_WORKER,
-        |(section, patches)| {
-            // The first patch copies the section.
-            let data = section.data.to_mut();
-            for (start, bytes) in patches {
-                data[start..start + 2].copy_from_slice(&bytes);
+        units.iter_mut().zip(&edits).collect(),
+        |(_, edits)| edits.len(),
+        super::gc::RELOCATIONS_PER_WORKER,
+        |(unit, edits)| {
+            for patch in edits {
+                unit.relocs[patch.relocation].kind = elf::R_X86_64_PC32;
             }
         },
     );
-    Ok(())
+    Ok(Direct(edits))
 }
 
-/// `(relocation, instruction offset, new first bytes)` of the GOT references
-/// of unit `ui` that can be direct.
+/// The GOT references of unit `ui` that can be direct, in relocation order.
 fn got_edits(
     sections: &[Section<'_>],
     units: &[Unit<'_>],
     selected: &selected::Index<'_>,
     ui: usize,
     unit: &Unit<'_>,
-) -> Result<Vec<(usize, usize, [u8; 2])>> {
+) -> Result<Vec<Patch>> {
     let mut edits = Vec::new();
-    let mut fields = None;
-    for (ri, r) in unit.relocs.iter().enumerate() {
-        // Keel's assembler and older ones emit plain GOTPCREL. The checks
-        // of the instruction below hold for it as well.
-        let load = matches!(r.kind, elf::R_X86_64_GOTPCREL | elf::R_X86_64_REX_GOTPCRELX);
-        let branch = matches!(r.kind, elf::R_X86_64_GOTPCREL | elf::R_X86_64_GOTPCRELX);
-        if !(load || branch) || r.addend != -4 {
-            continue;
+    let mut next = 0;
+    // Only relocations of the same section can overlap.
+    for relocs in unit.relocs.chunk_by(|a, b| a.section == b.section) {
+        let first = next;
+        next += relocs.len();
+        let mut fields = None;
+        for (at, r) in relocs.iter().enumerate() {
+            // Keel's assembler and older ones emit plain GOTPCREL. The checks
+            // of the instruction below hold for it as well.
+            let load = matches!(r.kind, elf::R_X86_64_GOTPCREL | elf::R_X86_64_REX_GOTPCRELX);
+            let branch = matches!(r.kind, elf::R_X86_64_GOTPCREL | elf::R_X86_64_GOTPCRELX);
+            if !(load || branch) || r.addend != -4 {
+                continue;
+            }
+            let selection = selected.get(ui, r.symbol)?;
+            if selection.import.is_some() {
+                continue;
+            }
+            let defined = match selection.definition.section {
+                SymbolSection::Common => true,
+                SymbolSection::Section(index) => units[selection.key.0]
+                    .sections
+                    .get(&index.0)
+                    .is_some_and(|&index| selection.definition.value <= sections[index].size),
+                _ => false,
+            };
+            let section = &sections[r.section];
+            if !defined || section.flags & u64::from(elf::SHF_EXECINSTR) == 0 {
+                continue;
+            }
+            let Some((start, bytes)) = direct_form(&section.data, r.offset as usize, load, branch)
+            else {
+                continue;
+            };
+            if fields
+                .get_or_insert_with(|| Fields::new(relocs))
+                .overlapping(at, start as u64, r.offset + 4)
+                .any(|index| index != at)
+            {
+                continue;
+            }
+            edits.push(Patch {
+                relocation: first + at,
+                start,
+                bytes,
+            });
         }
-        let selection = selected.get(ui, r.symbol)?;
-        if selection.import.is_some() {
-            continue;
-        }
-        let defined = match selection.definition.section {
-            SymbolSection::Common => true,
-            SymbolSection::Section(index) => units[selection.key.0]
-                .sections
-                .get(&index.0)
-                .is_some_and(|&index| selection.definition.value <= sections[index].size),
-            _ => false,
-        };
-        let section = &sections[r.section];
-        if !defined || section.flags & u64::from(elf::SHF_EXECINSTR) == 0 {
-            continue;
-        }
-        let Some((start, bytes)) = direct_form(&section.data, r.offset as usize, load, branch)
-        else {
-            continue;
-        };
-        if fields
-            .get_or_insert_with(|| Fields::new(&unit.relocs))
-            .overlapping(ri, start as u64, r.offset + 4)
-            .any(|index| index != ri)
-        {
-            continue;
-        }
-        edits.push((ri, start, bytes));
     }
     Ok(edits)
 }
@@ -279,8 +303,9 @@ impl Consumed {
             return;
         }
         let mut index = 0;
+        let mut consumed = self.relocations.iter().peekable();
         unit.relocs.retain(|_| {
-            let keep = !self.relocations.contains(&index);
+            let keep = consumed.next_if_eq(&&index).is_none();
             index += 1;
             keep
         });
@@ -321,7 +346,7 @@ pub(super) fn tls(sections: &mut [Section], units: &mut [Unit], globals: &Global
         },
     );
     if uses.iter().any(|uses| uses.general) {
-        tls_general(sections, units, globals)?;
+        tls_general(sections, units, &uses, globals)?;
     }
     tls_local(sections, units, &uses);
     Ok(())
@@ -329,11 +354,16 @@ pub(super) fn tls(sections: &mut [Section], units: &mut [Unit], globals: &Global
 
 /// Relax the ABI's padded GD sequence without changing section sizes. Other
 /// instruction forms keep their resolver call and ordinary dynamic TLS records.
-fn tls_general(sections: &mut [Section], units: &mut [Unit], globals: &Globals) -> Result<()> {
+fn tls_general(
+    sections: &mut [Section],
+    units: &mut [Unit],
+    uses: &[TlsUse],
+    globals: &Globals,
+) -> Result<()> {
     let imports = BTreeMap::new();
-    let selected = selected::Index::new(units, globals, &imports, false);
+    let selected = selected::Index::on_demand(units, globals, &imports);
     let mut edits = Vec::new();
-    for (ui, unit) in units.iter().enumerate() {
+    for (ui, unit) in units.iter().enumerate().filter(|&(ui, _)| uses[ui].general) {
         let fields = std::cell::OnceCell::new();
         for (ri, r) in unit.relocs.iter().enumerate() {
             if r.kind != elf::R_X86_64_TLSGD {
@@ -383,27 +413,35 @@ fn tls_general(sections: &mut [Section], units: &mut [Unit], globals: &Globals) 
 
 /// Relax complete local-dynamic units so DTPOFF users keep a consistent base.
 fn tls_local(sections: &mut [Section], units: &mut [Unit], uses: &[TlsUse]) {
-    for (unit, _) in units.iter_mut().zip(uses).filter(|(_, uses)| uses.local) {
+    let pairs = |unit: &Unit| {
         // Descriptor code adds DTPOFF values to the template start instead.
         if unit.symbols.values().any(|s| s.name == TLS_MODULE_BASE) {
-            continue;
+            return None;
         }
         let fields = Fields::new(&unit.relocs);
-        let edits = unit
-            .relocs
-            .iter()
-            .enumerate()
-            .filter(|(_, r)| r.kind == elf::R_X86_64_TLSLD)
-            .map(|(index, _)| {
-                tls_pair(unit, &fields, sections, index, TlsModel::LocalDynamic)
-                    .map(|pair| (index, pair))
-            })
-            .collect::<Option<Vec<_>>>();
-        let Some(edits) = edits else {
+        let relocs = unit.relocs.iter().enumerate();
+        let accesses = relocs.filter(|(_, r)| r.kind == elf::R_X86_64_TLSLD);
+        let pairs = accesses.map(|(index, _)| {
+            tls_pair(unit, &fields, sections, index, TlsModel::LocalDynamic)
+                .map(|pair| (index, pair))
+        });
+        pairs.collect::<Option<Vec<_>>>()
+    };
+    let users = units.iter_mut().zip(uses).filter(|(_, uses)| uses.local);
+    let mut users: Vec<&mut Unit> = users.map(|(unit, _)| unit).collect();
+    let pairs = super::parallel_map(
+        users.iter().map(|unit| &**unit).collect(),
+        |unit| unit.relocs.len(),
+        super::SYMBOLS_PER_WORKER,
+        pairs,
+    );
+    let mut relaxed = Vec::new();
+    for (unit, pairs) in users.drain(..).zip(pairs) {
+        let Some(pairs) = pairs else {
             continue;
         };
         let mut consumed = Consumed::default();
-        for (index, pair) in edits {
+        for (index, pair) in pairs {
             // Padding followed by mov %fs:0,%rax leaves the thread pointer as
             // the base for the converted TPOFF relocations.
             let section = &mut sections[unit.relocs[index].section];
@@ -417,15 +455,23 @@ fn tls_local(sections: &mut [Section], units: &mut [Unit], uses: &[TlsUse]) {
             consumed.relocations.insert(index);
             consumed.call(&pair);
         }
-        consumed.remove(unit);
-        for r in &mut unit.relocs {
-            r.kind = match r.kind {
-                elf::R_X86_64_DTPOFF32 => elf::R_X86_64_TPOFF32,
-                elf::R_X86_64_DTPOFF64 => elf::R_X86_64_TPOFF64,
-                other => other,
-            };
-        }
+        relaxed.push((unit, consumed));
     }
+    super::parallel_map(
+        relaxed,
+        |(unit, _)| unit.relocs.len(),
+        super::SYMBOLS_PER_WORKER,
+        |(unit, consumed)| {
+            consumed.remove(unit);
+            for r in &mut unit.relocs {
+                r.kind = match r.kind {
+                    elf::R_X86_64_DTPOFF32 => elf::R_X86_64_TPOFF32,
+                    elf::R_X86_64_DTPOFF64 => elf::R_X86_64_TPOFF64,
+                    other => other,
+                };
+            }
+        },
+    );
 }
 
 #[cfg(test)]

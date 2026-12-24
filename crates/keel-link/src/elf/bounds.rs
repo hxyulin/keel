@@ -1,6 +1,5 @@
-//! Registration-table boundaries and the grouping of sections by output name.
+//! Registration-table boundaries.
 use super::{Result, Section, Unit};
-use crate::fx::Map;
 use std::collections::{BTreeMap, BTreeSet};
 
 fn identifier(name: &str) -> bool {
@@ -10,39 +9,24 @@ fn identifier(name: &str) -> bool {
         .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
         && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
-pub(super) fn ordinary(s: &Section) -> bool {
+fn ordinary(s: &Section) -> bool {
     identifier(&s.name) && matches!(s.kind, 1 | 8)
 }
 
-/// Gather sections that share an output section name (see
-/// [`super::output_name`]) at the first one's position, preserving input
-/// order within a name. All indices, symbols and relocations still refer to
-/// their original section.
-pub(super) fn order(sections: &[Section], indices: Vec<usize>) -> Vec<usize> {
-    // Number the names in the order they appear. Neighbours mostly share one.
-    let mut numbers = Map::<&str, usize>::default();
-    let mut groups: Vec<Vec<usize>> = Vec::new();
-    let mut last = ("", None);
-    for i in indices {
-        let name = super::output_name(&sections[i].name);
-        let number = match last {
-            (previous, Some(number)) if previous == name => number,
-            _ => *numbers.entry(name).or_insert(groups.len()),
-        };
-        if number == groups.len() {
-            groups.push(Vec::new());
-        }
-        groups[number].push(i);
-        last = (name, Some(number));
-    }
-    groups.concat()
+/// The sections that `__start_` and `__stop_` symbols can bound.
+pub(super) fn registrations(sections: &[Section]) -> Vec<usize> {
+    super::parallel_chunks(sections, |first, chunk| {
+        let found = chunk.iter().enumerate().filter(|(_, s)| ordinary(s));
+        found.map(|(i, _)| first + i).collect()
+    })
 }
 
 /// An output group's start observes the strongest contribution alignment.
 /// Do not round its end, or alter individual input section headers.
 pub(super) fn alignments(sections: &[Section]) -> BTreeMap<usize, u64> {
     let mut groups: BTreeMap<&str, (usize, u64)> = BTreeMap::new();
-    for (i, s) in sections.iter().enumerate().filter(|(_, s)| ordinary(s)) {
+    for i in registrations(sections) {
+        let s = &sections[i];
         let entry = groups.entry(&s.name).or_insert((i, 1));
         entry.1 = entry.1.max(s.align);
     }
@@ -128,7 +112,8 @@ pub(super) fn symbols(
     dynamic: bool,
 ) -> Result<Symbols> {
     let mut groups: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
-    for (i, s) in sections.iter().enumerate().filter(|(_, s)| ordinary(s)) {
+    for i in registrations(sections) {
+        let s = &sections[i];
         let span = groups.entry(&s.name).or_insert((i, i));
         let first = &sections[span.0];
         let retain = u64::from(object::elf::SHF_GNU_RETAIN);

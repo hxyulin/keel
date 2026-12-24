@@ -93,22 +93,6 @@ pub(crate) fn map_with_workers<T: Send, R: Send>(
 /// How often a thread asks for more work while mapping.
 const SHARES_PER_WORKER: usize = 8;
 
-/// Run both, the second on another thread when `parallel`.
-pub(crate) fn join<A, B: Send>(
-    parallel: bool,
-    first: impl FnOnce() -> A,
-    second: impl FnOnce() -> B + Send,
-) -> (A, B) {
-    if !parallel {
-        return (first(), second());
-    }
-    std::thread::scope(|scope| {
-        let second = scope.spawn(second);
-        let first = first();
-        (first, second.join().expect("link worker panicked"))
-    })
-}
-
 mod pool {
     //! Threads that stay for the next phase of a link.
     //!

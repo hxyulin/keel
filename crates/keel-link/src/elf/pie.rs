@@ -57,13 +57,12 @@ pub(super) fn plan(
     selected: &selected::Index<'_>,
     got: &Got,
     copied: &BTreeSet<&str>,
-    linker_symbol: &dyn Fn(&str) -> bool,
+    linker_symbol: &(dyn Fn(&str) -> bool + Sync),
     arm: bool,
 ) -> Result<Plan> {
-    let mut plan = Plan::default();
-    for (ui, u) in units.iter().enumerate() {
+    let words = |(ui, u): (usize, &Unit)| -> Result<Vec<usize>> {
         let mut words = Vec::new();
-        for (ri, r) in selected.special_indices(ui, u) {
+        for (ri, r) in selected.special(ui, u) {
             let selection = selected.get(ui, r.symbol)?;
             // Copied imported data lives in the image's `.dynbss`.
             let moving = match selection.import {
@@ -99,8 +98,19 @@ pub(super) fn plan(
                 words.push(ri);
             }
         }
-        plan.relocations.push(words);
-    }
+        Ok(words)
+    };
+    let mut plan = Plan {
+        relocations: super::parallel_map(
+            units.iter().enumerate().collect(),
+            |(_, unit)| unit.relocs.len(),
+            super::gc::RELOCATIONS_PER_WORKER,
+            words,
+        )
+        .into_iter()
+        .collect::<Result<_>>()?,
+        slots: BTreeSet::new(),
+    };
     for &key in got.slots.keys() {
         let definition = selected.get(key.0, key.1)?.definition;
         if moves(definition, linker_symbol) {

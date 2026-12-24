@@ -3,7 +3,7 @@
 //! Unlike executable linking, undefined symbols, common storage and relocations
 //! remain in the output. No instruction or address relocation is applied here.
 use super::{
-    Executable, LIMIT, Machine, definition_rank, input, merge_visibility, os_abi, shdr,
+    Executable, LIMIT, Machine, SymbolPart, definition_rank, input, merge_visibility, os_abi, shdr,
     symbol_and_section_tables, symbol_record, write_file_header,
 };
 use crate::{Input, Result};
@@ -468,10 +468,12 @@ fn link_prepared(prepared: &super::Prepared<'_>, machine: Machine) -> Result<Exe
         &mut bytes,
         &mut headers,
         names,
-        &symbol_data,
-        &strings,
+        &[SymbolPart {
+            symbols: symbol_data,
+            strings,
+            extended: Vec::new(),
+        }],
         first_global as u32,
-        &[],
     )?;
     debug_assert_eq!(bytes.len(), total as usize);
     let abi = os_abi(sections.iter().map(|section| section.flags));

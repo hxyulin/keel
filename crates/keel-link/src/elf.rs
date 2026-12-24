@@ -23,6 +23,7 @@ pub mod relocatable;
 mod script;
 mod selected;
 mod sframe;
+mod shape;
 mod slots;
 mod tls;
 mod unwind;
@@ -32,6 +33,7 @@ use object::{
     Object, ObjectSection, ObjectSymbol, RelocationFlags, RelocationTarget, SectionFlags,
     SymbolFlags, SymbolSection,
 };
+use shape::{Shapes, output_name};
 use slots::Slots;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -691,19 +693,91 @@ impl<'a> FromIterator<(&'a str, (usize, usize))> for Globals<'a> {
 /// The selected globals in name order, for output that lists them.
 type OrderedGlobals<'a> = Vec<(&'a str, (usize, usize))>;
 
-/// The contents of `.symtab`, `.strtab` and `.symtab_shndx`.
-struct SymbolTable {
+/// Consecutive records of `.symtab` with their parts of `.strtab` and
+/// `.symtab_shndx`.
+#[derive(Default)]
+struct SymbolPart {
+    /// Each name counts from the start of `strings`.
     symbols: Vec<u8>,
     strings: Vec<u8>,
+    extended: Vec<u32>,
+}
+
+impl SymbolPart {
+    /// The null record.
+    fn null() -> Self {
+        Self {
+            symbols: vec![0; 24],
+            strings: vec![0],
+            extended: vec![0],
+        }
+    }
+
+    fn push(&mut self, name: &str, entry: Entry) -> Result<()> {
+        let (info, other, index, absolute, value, size) = entry;
+        self.symbols.extend_from_slice(&symbol_record(
+            string(&mut self.strings, name),
+            info,
+            other,
+            symbol_section(index, absolute, &mut self.extended)?,
+            value,
+            size,
+        ));
+        Ok(())
+    }
+}
+
+/// The output symbol table.
+struct SymbolTable {
+    parts: Vec<SymbolPart>,
     /// The index of the first symbol that is not local.
     first_global: u32,
-    extended: Vec<u32>,
 }
 
 fn ordered<'a>(globals: &Globals<'a>) -> OrderedGlobals<'a> {
     let mut ordered: OrderedGlobals<'a> = globals.iter().collect();
     ordered.sort_unstable_by(|a, b| a.0.cmp(b.0));
     ordered
+}
+
+/// The selected globals as consecutive runs of the same order as [`ordered`].
+fn ordered_runs<'a>(globals: &Globals<'a>) -> Vec<OrderedGlobals<'a>> {
+    /// Names that keep one more thread busy while sorting them.
+    const NAMES_PER_WORKER: usize = 1 << 11;
+    /// Names read for each boundary between runs, so that the runs are even.
+    const SAMPLES: usize = 16;
+    let count = globals.definitions.len();
+    let runs = 4 * crate::parallel::workers(count, NAMES_PER_WORKER).min(MAX_WORKERS);
+    if runs <= 4 {
+        return vec![ordered(globals)];
+    }
+    let names = globals.names.list();
+    let samples = names.iter().step_by((count / (runs * SAMPLES)).max(1));
+    let mut samples: Vec<_> = samples.map(|name| name.text).collect();
+    samples.sort_unstable();
+    let bounds = samples.chunks(SAMPLES).skip(1).map(|chunk| chunk[0]);
+    let bounds: Vec<_> = bounds.take(runs - 1).collect();
+    let parts = parallel_chunks(&globals.definitions, |first, chunk| {
+        let mut parts = vec![Vec::new(); bounds.len() + 1];
+        for (name, key) in names[first..].iter().zip(chunk) {
+            if let Some((unit, symbol)) = *key {
+                let run = bounds.partition_point(|&bound| bound <= name.text);
+                parts[run].push((name.text, (unit as usize, symbol as usize)));
+            }
+        }
+        vec![parts]
+    });
+    parallel_map(
+        (0..=bounds.len()).collect(),
+        |&run| parts.iter().map(|part| part[run].len()).sum(),
+        NAMES_PER_WORKER,
+        |run| {
+            let names = parts.iter().map(|part| &part[run][..]);
+            let mut names = names.collect::<Vec<_>>().concat();
+            names.sort_unstable_by(|a, b| a.0.cmp(b.0));
+            names
+        },
+    )
 }
 /// Size and alignment of each common symbol.
 type Commons<'a> = BTreeMap<&'a str, (u64, u64)>;
@@ -827,9 +901,11 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
     // The first instructions of a static PIE run before its GOT is relocated,
     // so they must not depend on it.
     let static_pie = !arm && options.pie && options.no_interpreter;
-    if !arm && options.relax_got || static_pie {
-        relax::got(&mut sections, &mut units, &globals, &imports)?;
-    }
+    let direct_got = if !arm && options.relax_got || static_pie {
+        relax::got(&sections, &mut units, &globals, &imports)?
+    } else {
+        relax::Direct::default()
+    };
     // GOT keys retain selected raw identities, including independent locals.
     // Build after the final symbol/section rewrites; address validation stays lazy.
     let selected = selected::Index::new(&units, &globals, &imports, arm);
@@ -924,10 +1000,27 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
         + if protect { 5 } else { 1 };
     let header_space = (64 + 56 * phnum) as u64;
     let linked = linked_sections(&units);
-    let mut laid_out = layout(&mut sections, &linked, page, header_space, protect, base)?;
+    let shapes = Shapes::new(&sections);
+    let mut laid_out = layout(
+        &mut sections,
+        &shapes,
+        &linked,
+        page,
+        header_space,
+        protect,
+        base,
+    )?;
     if let Some(erratum) = &mut erratum {
         while erratum.scan(&mut sections, &units)? {
-            laid_out = layout(&mut sections, &linked, page, header_space, protect, base)?;
+            laid_out = layout(
+                &mut sections,
+                &shapes,
+                &linked,
+                page,
+                header_space,
+                protect,
+                base,
+            )?;
         }
     }
     let Layout {
@@ -949,7 +1042,7 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
             (Some(d.table), base + sections[d.table].offset),
         );
     }
-    let headers = Headers::new(&sections, placement, dynamic.as_ref());
+    let headers = Headers::new(&sections, &shapes, placement, dynamic.as_ref());
     let placed = Placed {
         tls: tls_header(&sections),
         sections: &sections,
@@ -961,6 +1054,7 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
         common_locations: &common_locations,
         common_sizes: &common_sizes,
         relative: &relative,
+        direct_got: &direct_got,
         base,
         headers: &headers,
         segments: &segments,
@@ -979,13 +1073,8 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
         .unwrap_or(header_space)
         .max(header_space);
     let mut bytes = placed.blank_image(file_end, arm);
-    // The symbol table needs only addresses, so another thread builds it.
-    let symbols = globals.definitions.len() + units.iter().map(|u| u.symbols.len()).sum::<usize>();
-    let (written, symbols) = crate::parallel::join(
-        crate::parallel::workers(symbols, SYMBOLS_PER_WORKER) > 1,
-        || placed.write_sections(&mut bytes, &got, dynamic.as_ref(), arm),
-        || (!options.strip_all).then(|| placed.symbols(options.discard)),
-    );
+    let written = placed.write_sections(&mut bytes, &got, dynamic.as_ref(), arm);
+    let symbols = (!options.strip_all).then(|| placed.symbols(options.discard));
     // Report failures in the order of the serial phases: GOT slots, TLS
     // slots, then relocations. Import relocations follow the TLS ones.
     let slot_relocations = placed.got_slots(&mut bytes, &got)?;
@@ -1101,9 +1190,42 @@ fn tree_digest(bytes: &[u8]) -> [u8; 20] {
     Sha1::digest(digests.concat()).into()
 }
 
+/// Map consecutive parts of `items`, given with the index of their first item,
+/// to lists, and join those in order.
+fn parallel_chunks<T: Sync, R: Send>(
+    items: &[T],
+    apply: impl Fn(usize, &[T]) -> Vec<R> + Sync,
+) -> Vec<R> {
+    /// Items that keep one more thread busy.
+    const ITEMS_PER_WORKER: usize = 1 << 13;
+    let workers = crate::parallel::workers(items.len(), ITEMS_PER_WORKER).min(MAX_WORKERS);
+    if workers <= 1 {
+        return apply(0, items);
+    }
+    let size = items.len().div_ceil(4 * workers).max(1);
+    let chunks = items.chunks(size).enumerate();
+    let mut parts = crate::parallel::map_with_workers(
+        chunks.map(|(i, chunk)| (i * size, chunk)).collect(),
+        |(_, chunk)| chunk.len(),
+        workers,
+        |(first, chunk)| apply(first, chunk),
+    );
+    if parts.len() == 1 {
+        return parts.remove(0);
+    }
+    let mut joined = Vec::with_capacity(parts.iter().map(Vec::len).sum());
+    for mut part in parts {
+        joined.append(&mut part);
+    }
+    joined
+}
+
 /// The most threads one phase uses. The phases read inputs and fill new memory,
 /// so more threads add page faults and allocator arenas but no speed.
 const MAX_WORKERS: usize = 8;
+
+/// Symbols that keep one more thread busy while writing their records.
+const NAMED_PER_WORKER: usize = 1 << 12;
 
 /// Symbols or relocations that keep one more thread busy while scanning them.
 const SYMBOLS_PER_WORKER: usize = 1 << 15;
@@ -2389,7 +2511,10 @@ fn check_property_references(
     libraries: &[dynamic::Library<'_>],
 ) -> Result<()> {
     for (ui, u) in units.iter().enumerate() {
-        for r in selected.special(ui, u) {
+        if !selected.has_invalid(ui) {
+            continue;
+        }
+        for (_, r) in selected.special(ui, u) {
             let selection = selected.get(ui, r.symbol)?;
             let target_unit = selection.key.0;
             let target = selection.definition;
@@ -2442,12 +2567,8 @@ fn plan_got(
     let tls = tls::Plan::prepare(sections, units, selected, arm, pie, shared)?;
     let mut got = BTreeMap::new();
     for (ui, u) in units.iter().enumerate() {
-        for r in selected.special(ui, u) {
-            if if arm {
-                aarch64::got(r.kind)
-            } else {
-                matches!(r.kind, 9 | 41 | 42)
-            } {
+        for r in selected.slots(ui, u) {
+            if selected::uses_got(r.kind, arm) {
                 let selection = selected.get(ui, r.symbol)?;
                 if selection.import.is_none() {
                     let next = got.len() as u64 * 8;
@@ -2605,7 +2726,7 @@ fn absolute_imports<'a>(
     let mut copied = BTreeSet::new();
     let mut functions = BTreeSet::new();
     for (ui, u) in units.iter().enumerate() {
-        for r in selected.special(ui, u) {
+        for r in selected.imported(ui, u) {
             if let Some(name) = selected.get(ui, r.symbol)?.import
                 && imports
                     .get(name)
@@ -2622,7 +2743,7 @@ fn absolute_imports<'a>(
     }
     let mut absolute = 0;
     for (ui, u) in units.iter().enumerate() {
-        for r in selected.special(ui, u) {
+        for r in selected.imported(ui, u) {
             if let Some(name) = selected.get(ui, r.symbol)?.import {
                 if selected.get(ui, r.symbol)?.definition.info & 15 == object::elf::STT_TLS {
                     if tls::model(r.kind, arm).is_some() {
@@ -2699,52 +2820,6 @@ fn tls_header(sections: &[Section]) -> Option<ProgramHeader> {
     ))
 }
 
-/// Assign file offsets, keeping initialized and zero-filled TLS adjacent.
-/// The output section an input section belongs to, following the GNU ld
-/// default script: `.text.*` goes in `.text`, `.rodata.*` in `.rodata`, and so
-/// on. Other names, including lifecycle arrays, are their own output section.
-fn output_name(name: &str) -> &str {
-    // Large links ask this of every section several times.
-    let candidates: &[&str] = match name.as_bytes().get(1) {
-        Some(b't') => &[".text", ".tdata", ".tbss"],
-        Some(b'r') => &[".rodata"],
-        Some(b'd') => &[".data.rel.ro", ".data"],
-        Some(b'b') => &[".bss"],
-        Some(b'g') => &[".gcc_except_table"],
-        _ => &[],
-    };
-    candidates
-        .iter()
-        .copied()
-        .find(|p| {
-            name.strip_prefix(p)
-                .is_some_and(|s| s.is_empty() || s.starts_with('.'))
-        })
-        .unwrap_or(name)
-}
-
-/// Whether a writable section is only written while relocations are applied,
-/// so the loader can make it read-only afterwards (GNU_RELRO). Imports bind
-/// eagerly, so the import GOT qualifies.
-fn relro_section(s: &Section) -> bool {
-    let name = output_name(&s.name);
-    s.flags & 1 != 0
-        && !s.bss
-        && !is_tls(s)
-        && (matches!(
-            name,
-            ".data.rel.ro" | ".dynamic" | ".got" | ".got.tls" | ".got.imports"
-        ) || [
-            ".init_array",
-            ".fini_array",
-            ".preinit_array",
-            ".ctors",
-            ".dtors",
-        ]
-        .iter()
-        .any(|p| name == *p || name.strip_prefix(p).is_some_and(|r| r.starts_with('.'))))
-}
-
 /// Each `SHF_LINK_ORDER` section and the section its `sh_link` names.
 fn linked_sections(units: &[Unit]) -> BTreeMap<usize, usize> {
     let output = |unit: &Unit, raw| unit.sections.get(&raw).copied();
@@ -2763,7 +2838,12 @@ type Class = (u32, Vec<usize>, Vec<usize>);
 
 /// Within each output section, put the `SHF_LINK_ORDER` sections in the order
 /// of the sections they link to.
-fn order_linked(sections: &[Section], linked: &BTreeMap<usize, usize>, classes: &mut [Class]) {
+fn order_linked(
+    sections: &[Section],
+    shapes: &Shapes,
+    linked: &BTreeMap<usize, usize>,
+    classes: &mut [Class],
+) {
     if linked.is_empty() {
         return;
     }
@@ -2776,9 +2856,7 @@ fn order_linked(sections: &[Section], linked: &BTreeMap<usize, usize>, classes: 
     }
     for (_, data, zero) in classes {
         for order in [data, zero] {
-            let same = |a: &usize, b: &usize| {
-                output_name(&sections[*a].name) == output_name(&sections[*b].name)
-            };
+            let same = |a: &usize, b: &usize| shapes.same_output(sections, *a, *b);
             for run in order.chunk_by_mut(same) {
                 let mut members: Vec<_> = run
                     .iter()
@@ -2814,6 +2892,7 @@ struct Layout {
 /// modulo the page size, and the address gap is the segment's `skip`.
 fn layout(
     sections: &mut [Section],
+    shapes: &Shapes,
     linked: &BTreeMap<usize, usize>,
     page: u64,
     header_space: u64,
@@ -2831,21 +2910,21 @@ fn layout(
     // (permissions, initialized sections, zero-filled sections) per segment.
     let mut classes = Vec::new();
     for permissions in [4, 5, 6] {
-        let [mut data, mut zero] = [false, true]
-            .map(|bss| bounds::order(sections, lifecycle::order(sections, permissions, bss)));
+        let [mut data, mut zero] =
+            [false, true].map(|bss| shapes.order(sections, permissions, bss));
         // TLS data ends the initialized sections and TLS zero-fill begins the
         // zero-filled ones, so the TLS template is contiguous.
-        data.sort_by_key(|&i| is_tls(&sections[i]));
-        zero.sort_by_key(|&i| !is_tls(&sections[i]));
+        data.sort_by_key(|&i| shapes.is_tls(i));
+        zero.sort_by_key(|&i| !shapes.is_tls(i));
         if permissions == 6 && protect {
             let (relro, rest): (Vec<_>, Vec<_>) =
-                data.into_iter().partition(|&i| relro_section(&sections[i]));
+                data.into_iter().partition(|&i| shapes.is_relro(i));
             classes.push((permissions, relro, Vec::new()));
             data = rest;
         }
         classes.push((permissions, data, zero));
     }
-    order_linked(sections, linked, &mut classes);
+    order_linked(sections, shapes, linked, &mut classes);
     let mut segments: Vec<Segment> = Vec::new();
     let mut placement = Vec::with_capacity(sections.len());
     let mut relro = None;
@@ -2933,7 +3012,7 @@ struct Written {
 }
 
 /// Consecutive relocations of one unit that apply to one section.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct RelocationRun {
     unit: usize,
     relocations: std::ops::Range<usize>,
@@ -2948,23 +3027,39 @@ struct RelocationRuns {
 
 impl RelocationRuns {
     fn new(units: &[Unit<'_>], sections: usize) -> Self {
-        let mut found = Vec::new();
+        let found = parallel_map(
+            units.iter().enumerate().collect(),
+            |(_, unit)| unit.relocs.len(),
+            gc::RELOCATIONS_PER_WORKER,
+            |(unit, u)| {
+                let mut found = Vec::new();
+                let mut start = 0;
+                for run in u.relocs.chunk_by(|a, b| a.section == b.section) {
+                    let relocations = start..start + run.len();
+                    start = relocations.end;
+                    found.push((run[0].section, RelocationRun { unit, relocations }));
+                }
+                found
+            },
+        );
         let mut starts = vec![0; sections + 1];
-        for (unit, u) in units.iter().enumerate() {
-            let mut start = 0;
-            for run in u.relocs.chunk_by(|a, b| a.section == b.section) {
-                let relocations = start..start + run.len();
-                start = relocations.end;
-                starts[run[0].section + 1] += 1;
-                found.push((run[0].section, RelocationRun { unit, relocations }));
-            }
+        let mut count = 0;
+        for &(section, _) in found.iter().flatten() {
+            starts[section] += 1;
+            count += 1;
         }
-        for i in 0..sections {
-            starts[i + 1] += starts[i];
+        // The end of each section's runs, which filling them backwards turns
+        // into the start.
+        let mut end = 0;
+        for start in &mut starts {
+            end += *start;
+            *start = end;
         }
-        // The sort is stable and keeps input order within a section.
-        found.sort_by_key(|&(section, _)| section);
-        let runs = found.into_iter().map(|(_, run)| run).collect();
+        let mut runs = vec![RelocationRun::default(); count];
+        for (section, run) in found.into_iter().flatten().rev() {
+            starts[section] -= 1;
+            runs[starts[section]] = run;
+        }
         Self { starts, runs }
     }
 
@@ -2999,6 +3094,7 @@ struct Placed<'a> {
     common_locations: &'a CommonLocations<'a>,
     common_sizes: &'a BTreeMap<&'a str, u64>,
     relative: &'a pie::Plan,
+    direct_got: &'a relax::Direct,
     /// The address of image offset 0.
     base: u64,
     headers: &'a Headers,
@@ -3019,30 +3115,29 @@ struct Headers {
 impl Headers {
     fn new(
         sections: &[Section],
+        shapes: &Shapes,
         placement: Vec<usize>,
         dynamic: Option<&dynamic::Dynamic>,
     ) -> Self {
         let alone = |i: usize| dynamic.is_some_and(|d| d.section_header(i).is_some());
-        let key = |i: usize| {
-            let s = &sections[i];
-            (output_name(&s.name), s.kind, s.flags & 0x407)
+        let same = |a: usize, b: usize| {
+            let (first, second) = (&sections[a], &sections[b]);
+            first.kind == second.kind
+                && (first.flags ^ second.flags) & 0x407 == 0
+                && shapes.same_output(sections, a, b)
         };
         let mut groups: Vec<Vec<usize>> = Vec::new();
-        // The key of the last group, unless its section stays alone.
-        let mut open = None;
+        let mut of = vec![0; sections.len()];
+        // Whether the last group accepts more sections.
+        let mut open = false;
         for i in placement {
-            let key = (!alone(i)).then(|| key(i));
+            let shared = !alone(i);
             match groups.last_mut() {
-                Some(last) if key.is_some() && key == open => last.push(i),
+                Some(last) if open && shared && same(last[0], i) => last.push(i),
                 _ => groups.push(vec![i]),
             }
-            open = key;
-        }
-        let mut of = vec![0; sections.len()];
-        for (header, members) in groups.iter().enumerate() {
-            for &i in members {
-                of[i] = header + 1;
-            }
+            of[i] = groups.len();
+            open = shared;
         }
         Self { of, groups }
     }
@@ -3289,7 +3384,11 @@ impl<'a> Placed<'a> {
             let s = &self.sections[i];
             if !s.bss && !s.data.is_empty() {
                 let at = s.file_offset as usize - base;
-                bytes[at..at + s.data.len()].copy_from_slice(&s.data);
+                let bytes = &mut bytes[at..at + s.data.len()];
+                bytes.copy_from_slice(&s.data);
+                for run in runs.of(i) {
+                    self.direct_got.apply(run.unit, &run.relocations, bytes);
+                }
             }
         };
         let mut written = Written::default();
@@ -3632,10 +3731,8 @@ impl<'a> Placed<'a> {
                 bytes,
                 &mut headers,
                 names,
-                &table.symbols,
-                &table.strings,
+                &table.parts,
                 table.first_global,
-                &table.extended,
             )?,
             None => name_and_section_tables(bytes, &mut headers, names)?,
         };
@@ -3653,46 +3750,31 @@ impl<'a> Placed<'a> {
             common_sizes,
             ..
         } = self;
-        let ordered = ordered(globals);
-        let mut strings = vec![0];
-        let mut symbols = vec![0; 24];
-        let mut extended = vec![0u32];
-        let mut push = |name: &str, entry: Entry| -> Result<()> {
-            let (info, other, index, absolute, value, size) = entry;
-            symbols.extend_from_slice(&symbol_record(
-                string(&mut strings, name),
-                info,
-                other,
-                symbol_section(index, absolute, &mut extended)?,
-                value,
-                size,
-            ));
-            Ok(())
-        };
         // The output header, address and size of an input symbol. Nonallocated
         // metadata symbols are not part of the executable image.
-        let resolve = |ui: usize, name, s: &Symbol<'_>| -> Result<Option<(usize, u64, u64)>> {
-            let index = match s.section {
-                SymbolSection::Absolute => 0xfff1,
-                SymbolSection::Common if s.global() => common_locations
-                    .get(name)
-                    .map(|(i, _)| self.headers.of[*i])
-                    .unwrap_or(0),
-                _ => s
-                    .mapped_section(&units[ui].sections)
-                    .map_or(0, |i| self.headers.of[i]),
+        let resolve =
+            |ui: usize, name: &str, s: &Symbol<'_>| -> Result<Option<(usize, u64, u64)>> {
+                let index = match s.section {
+                    SymbolSection::Absolute => 0xfff1,
+                    SymbolSection::Common if s.global() => common_locations
+                        .get(name)
+                        .map(|(i, _)| self.headers.of[*i])
+                        .unwrap_or(0),
+                    _ => s
+                        .mapped_section(&units[ui].sections)
+                        .map_or(0, |i| self.headers.of[i]),
+                };
+                if index == 0 {
+                    return Ok(None);
+                }
+                let size = if s.global() {
+                    common_sizes.get(name).copied().unwrap_or(s.size)
+                } else {
+                    s.size
+                };
+                Ok(Some((index, self.definition_address(ui, s)?, size)))
             };
-            if index == 0 {
-                return Ok(None);
-            }
-            let size = if s.global() {
-                common_sizes.get(name).copied().unwrap_or(s.size)
-            } else {
-                s.size
-            };
-            Ok(Some((index, self.definition_address(ui, s)?, size)))
-        };
-        let record = |ui, name, s: &Symbol<'_>, binding: u8| -> Result<Option<Entry>> {
+        let record = |ui, name: &str, s: &Symbol<'_>, binding: u8| -> Result<Option<Entry>> {
             Ok(resolve(ui, name, s)?.map(|(index, value, size)| {
                 let absolute = s.section == SymbolSection::Absolute;
                 (
@@ -3708,72 +3790,103 @@ impl<'a> Placed<'a> {
         // A hidden or internal definition binds within the executable, so
         // the gABI makes it local in the output.
         let hidden = |s: &Symbol<'_>| matches!(s.other & 3, 1 | 2);
+        // The linker-defined symbols that inputs could refer to.
+        let named = linker_symbols.keys();
+        let named = named.filter_map(|name| globals.names.get(input::Name::new(name)));
+        let named: Vec<u32> = named.collect();
         // Keep local names for debugger function bounds and prologue unwinding.
         // ELF requires all local records to precede the first nonlocal record.
-        let mut locals = 1usize;
-        for (ui, symbol) in local_symbols(units) {
-            // GAS keeps `.L` temporaries only where relocations must name a
-            // position in a mergeable section. GNU ld and LLD drop them.
-            if match discard {
-                Discard::Merged => {
-                    symbol.name.starts_with(".L")
-                        && symbol
-                            .mapped_section(&units[ui].sections)
-                            .is_some_and(|i| sections[i].merge.is_some())
+        let locals = |(ui, unit): (usize, &Unit<'_>)| -> (Result<SymbolPart>, Vec<u32>) {
+            let mut part = SymbolPart::default();
+            let mut referenced = Vec::new();
+            for symbol in unit.symbols.values() {
+                if symbol.global() {
+                    if symbol.section == SymbolSection::Undefined && named.contains(&symbol.id) {
+                        referenced.push(symbol.id);
+                    }
+                    continue;
                 }
-                Discard::Temporaries => symbol.name.starts_with(".L"),
-                Discard::All => true,
-            } {
-                continue;
+                if symbol.name.is_empty() {
+                    continue;
+                }
+                // GAS keeps `.L` temporaries only where relocations must name a
+                // position in a mergeable section. GNU ld and LLD drop them.
+                if match discard {
+                    Discard::Merged => {
+                        symbol.name.starts_with(".L")
+                            && symbol
+                                .mapped_section(&unit.sections)
+                                .is_some_and(|i| sections[i].merge.is_some())
+                    }
+                    Discard::Temporaries => symbol.name.starts_with(".L"),
+                    Discard::All => true,
+                } {
+                    continue;
+                }
+                let entry = record(ui, symbol.name, symbol, 0);
+                if let Err(error) = entry
+                    .and_then(|entry| entry.map_or(Ok(()), |entry| part.push(symbol.name, entry)))
+                {
+                    return (Err(error), referenced);
+                }
             }
-            if let Some(entry) = record(ui, symbol.name, symbol, 0)? {
-                push(symbol.name, entry)?;
-                locals += 1;
-            }
+            (Ok(part), referenced)
+        };
+        let locals = parallel_map(
+            units.iter().enumerate().collect(),
+            |(_, unit)| unit.symbols.bound(),
+            NAMED_PER_WORKER,
+            locals,
+        );
+        let (locals, referenced): (Vec<_>, Vec<_>) = locals.into_iter().unzip();
+        let referenced = referenced.concat();
+        // One part for the hidden symbols of a run, and one for the others.
+        let run = |run: OrderedGlobals<'_>| {
+            [true, false].map(|local| -> Result<SymbolPart> {
+                let mut part = SymbolPart::default();
+                for &(name, (ui, si)) in &run {
+                    let symbol = &units[ui].symbols[&si];
+                    if hidden(symbol) != local {
+                        continue;
+                    }
+                    let binding = if local { 0 } else { symbol.info >> 4 };
+                    if let Some(entry) = record(ui, name, symbol, binding)? {
+                        part.push(name, entry)?;
+                    }
+                }
+                Ok(part)
+            })
+        };
+        let globals = parallel_map(ordered_runs(globals), Vec::len, NAMED_PER_WORKER, run);
+        let mut parts = vec![SymbolPart::null()];
+        let mut visible = Vec::with_capacity(globals.len());
+        for local in locals {
+            parts.push(local?);
         }
-        for &(name, (ui, si)) in &ordered {
-            let symbol = &units[ui].symbols[&si];
-            if hidden(symbol)
-                && let Some(entry) = record(ui, name, symbol, 0)?
-            {
-                push(name, entry)?;
-                locals += 1;
-            }
+        for [hidden, other] in globals {
+            parts.push(hidden?);
+            visible.push(other);
         }
         // Linker-defined section bounds are hidden too, and absent from .dynsym.
-        let mut referenced = vec![false; globals.definitions.len()];
-        for s in units.iter().flat_map(|u| u.symbols.values()) {
-            if s.id != UNBOUND && s.section == SymbolSection::Undefined {
-                referenced[s.id as usize] = true;
-            }
-        }
+        let mut bounds = SymbolPart::default();
         for (name, &(index, value)) in *linker_symbols {
-            if !globals
-                .names
-                .get(input::Name::new(name))
-                .is_some_and(|id| referenced[id as usize])
-            {
+            let id = self.globals.names.get(input::Name::new(name));
+            if !id.is_some_and(|id| referenced.contains(&id)) {
                 continue;
             }
             let kind = u8::from(linker_owned(name));
             let header = index.map_or(usize::from(object::elf::SHN_ABS), |i| self.headers.of[i]);
-            push(name, (kind, 2, header, index.is_none(), value, 0))?;
-            locals += 1;
+            bounds.push(name, (kind, 2, header, index.is_none(), value, 0))?;
         }
+        parts.push(bounds);
+        let locals: usize = parts.iter().map(|part| part.extended.len()).sum();
         let first_global = u32::try_from(locals).map_err(|_| "too many local symbols")?;
-        for &(name, (ui, si)) in &ordered {
-            let symbol = &units[ui].symbols[&si];
-            if !hidden(symbol)
-                && let Some(entry) = record(ui, name, symbol, symbol.info >> 4)?
-            {
-                push(name, entry)?;
-            }
+        for part in visible {
+            parts.push(part?);
         }
         Ok(SymbolTable {
-            symbols,
-            strings,
+            parts,
             first_global,
-            extended,
         })
     }
 }
@@ -3946,14 +4059,23 @@ fn symbol_and_section_tables(
     bytes: &mut Vec<u8>,
     headers: &mut Vec<[u8; 64]>,
     mut names: Vec<u8>,
-    symbols: &[u8],
-    strings: &[u8],
+    parts: &[SymbolPart],
     locals: u32,
-    extended: &[u32],
 ) -> Result<u64> {
     let sym_offset = align(bytes.len() as u64, 8)?;
     bytes.resize(sym_offset as usize, 0);
-    bytes.extend_from_slice(symbols);
+    let mut strings = 0;
+    for part in parts {
+        let start = bytes.len();
+        bytes.extend_from_slice(&part.symbols);
+        for record in bytes[start..].as_chunks_mut::<24>().0 {
+            let [name, ..] = record.as_chunks_mut::<4>().0 else {
+                unreachable!("a record starts with its name");
+            };
+            *name = (u32::from_le_bytes(*name) + strings).to_le_bytes();
+        }
+        strings += part.strings.len() as u32;
+    }
     let sym_index = headers.len();
     let str_index = sym_index + 1;
     headers.push(shdr(
@@ -3962,31 +4084,34 @@ fn symbol_and_section_tables(
         0,
         0,
         sym_offset,
-        symbols.len() as u64,
+        bytes.len() as u64 - sym_offset,
         str_index as u32,
         locals,
         8,
         24,
     ));
     let str_offset = bytes.len() as u64;
-    bytes.extend_from_slice(strings);
+    for part in parts {
+        bytes.extend_from_slice(&part.strings);
+    }
     headers.push(shdr(
         string(&mut names, ".strtab"),
         object::elf::SHT_STRTAB,
         0,
         0,
         str_offset,
-        strings.len() as u64,
+        u64::from(strings),
         0,
         0,
         1,
         0,
     ));
+    let extended = parts.iter().map(|part| &part.extended[..]);
     extended_symbol_sections(
         bytes,
         headers,
         &mut names,
-        extended,
+        &extended.collect::<Vec<_>>().concat(),
         sym_index,
         ".symtab_shndx",
     )?;

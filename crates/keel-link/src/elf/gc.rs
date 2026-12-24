@@ -5,80 +5,118 @@ use std::collections::{BTreeMap, BTreeSet};
 
 type Key = (usize, usize);
 
-// An allocated symbol ID cannot equal usize::MAX. Raw keys still may.
-const NO_SYMBOL: usize = usize::MAX;
+/// No symbol, or no section.
+const NONE: u32 = u32::MAX;
+/// The target of an undefined `__start_` or `__stop_` symbol, which is a whole
+/// group of sections.
+const BOUNDARY: u32 = u32::MAX - 1;
 
-/// Raw ELF indices can be sparse, including after COMDAT pruning. Use direct
-/// lookup only when its allocation is bounded by twice the actual symbol count;
-/// otherwise binary-search the actual keys. Neither path validates symbols.
-enum SymbolLookup {
-    Dense(Vec<usize>),
-    Sparse(Vec<(usize, usize)>),
-}
-impl SymbolLookup {
-    fn new(keys: Vec<(usize, usize)>) -> Self {
-        let count = keys.last().and_then(|(key, _)| key.checked_add(1));
-        if let Some(count) = count.filter(|&count| count <= keys.len().saturating_mul(2)) {
-            let mut ids = vec![NO_SYMBOL; count];
-            for (key, id) in keys {
-                ids[key] = id;
-            }
-            Self::Dense(ids)
-        } else {
-            Self::Sparse(keys)
-        }
+/// The name of the sections that an undefined symbol bounds.
+fn boundary<'a>(symbol: &Symbol<'a>) -> Option<&'a str> {
+    if symbol.section != SymbolSection::Undefined {
+        return None;
     }
-
-    fn get(&self, key: usize) -> Option<usize> {
-        match self {
-            Self::Dense(ids) => ids.get(key).copied().filter(|&id| id != NO_SYMBOL),
-            Self::Sparse(keys) => keys
-                .binary_search_by_key(&key, |&(key, _)| key)
-                .ok()
-                .map(|at| keys[at].1),
-        }
-    }
+    let name = symbol.name;
+    name.strip_prefix("__start_")
+        .or_else(|| name.strip_prefix("__stop_"))
 }
 
-struct SelectedSymbol<'a> {
-    symbol: &'a Symbol<'a>,
-    canonical: usize,
-    target: Option<usize>,
-}
-
-/// Dense IDs preserve (unit, raw symbol) order. Prebinding existing symbols is
+/// The symbols of all units, numbered in `(unit, raw symbol)` order with a
+/// number for every hole in a symbol table. Prebinding existing symbols is
 /// infallible: missing relocation symbols are still diagnosed only on demand,
 /// and unselected section mappings remain absent rather than being validated.
-fn selected_symbols<'a>(
-    units: &'a [Unit<'a>],
-    globals: &super::Globals,
-) -> (Vec<SymbolLookup>, Vec<SelectedSymbol<'a>>) {
-    let mut selected = Vec::with_capacity(units.iter().map(|unit| unit.symbols.len()).sum());
-    let lookups: Vec<_> = units
-        .iter()
-        .map(|unit| {
-            SymbolLookup::new(
-                unit.symbols
-                    .iter()
-                    .map(|(raw, symbol)| {
-                        let id = selected.len();
-                        selected.push(SelectedSymbol {
-                            symbol,
-                            canonical: id,
-                            target: symbol.mapped_section(&unit.sections),
-                        });
-                        (raw, id)
-                    })
-                    .collect(),
-            )
-        })
-        .collect();
-    for entry in &mut selected {
-        if let Some((unit, raw)) = entry.symbol.global_definition(globals) {
-            entry.canonical = lookups[unit].get(raw).expect("selected global symbol");
+struct Symbols {
+    /// The number of each unit's first symbol, and the count of all.
+    starts: Vec<u32>,
+    /// The number of the selected definition, or `NONE` at a hole.
+    canonical: Vec<u32>,
+    /// The section of each symbol, `NONE` or `BOUNDARY`.
+    targets: Vec<u32>,
+}
+impl Symbols {
+    fn new(units: &[Unit], globals: &super::Globals) -> Self {
+        let mut starts = Vec::with_capacity(units.len() + 1);
+        let mut count = 0;
+        for unit in units {
+            starts.push(count as u32);
+            count += unit.symbols.bound();
+        }
+        starts.push(count as u32);
+        let mut canonical = vec![NONE; count];
+        let mut targets = vec![NONE; count];
+        let (mut selected, mut sections) = (&mut canonical[..], &mut targets[..]);
+        let mut parts = Vec::with_capacity(units.len());
+        for (unit, start) in units.iter().zip(&starts) {
+            let bound = unit.symbols.bound();
+            let part = (
+                selected.split_off_mut(..bound).expect("room for a unit"),
+                sections.split_off_mut(..bound).expect("room for a unit"),
+            );
+            parts.push((unit, *start, part));
+        }
+        super::parallel_map(
+            parts,
+            |(unit, ..)| unit.symbols.bound(),
+            super::SYMBOLS_PER_WORKER,
+            |(unit, start, (canonical, targets))| {
+                for (raw, symbol) in unit.symbols.iter() {
+                    canonical[raw] = match symbol.global_definition(globals) {
+                        Some((unit, raw)) => starts[unit] + raw as u32,
+                        None => start + raw as u32,
+                    };
+                    targets[raw] = match symbol.mapped_section(&unit.sections) {
+                        Some(section) => section as u32,
+                        None if boundary(symbol).is_some() => BOUNDARY,
+                        None => NONE,
+                    };
+                }
+            },
+        );
+        Self {
+            starts,
+            canonical,
+            targets,
         }
     }
-    (lookups, selected)
+
+    /// The number of a symbol.
+    fn id(&self, unit: usize, raw: usize) -> Option<usize> {
+        let range = self.starts[unit] as usize..self.starts[unit + 1] as usize;
+        let id = range.start.checked_add(raw)?;
+        (id < range.end && self.canonical[id] != NONE).then_some(id)
+    }
+
+    /// The number of the definition that a relocation refers to.
+    fn canonical(&self, unit: usize, raw: usize) -> Result<usize> {
+        let id = self.id(unit, raw).ok_or("invalid GC relocation symbol")?;
+        Ok(self.canonical[id] as usize)
+    }
+
+    /// The section that holds a symbol.
+    fn target(&self, id: usize) -> Option<usize> {
+        let section = self.targets[id];
+        (section < BOUNDARY).then_some(section as usize)
+    }
+
+    /// The unit and raw index of a symbol.
+    fn key(&self, id: usize) -> Key {
+        let unit = self.starts.partition_point(|&start| start as usize <= id) - 1;
+        (unit, id - self.starts[unit] as usize)
+    }
+}
+
+/// What the relocations of one unit refer to.
+struct References {
+    /// The number of the definition each relocation refers to, or `NONE` in
+    /// metadata sections, whose references are not edges.
+    symbols: Vec<u32>,
+    /// The relocations in unwind sections.
+    unwind: Vec<((usize, u64), Key)>,
+    /// The relocations that refer to a rewritten section or, in an unwind
+    /// section, to a missing symbol.
+    rewritten: Vec<u32>,
+    /// The unwind sections that the unit contributes to.
+    frames: Vec<usize>,
 }
 
 /// Section indices are the selected contribution indices used by edges and
@@ -159,17 +197,15 @@ impl UnwindRelocations {
     }
 }
 
-/// The symbols that each section's relocations refer to, by section.
+/// The symbols that the unwind records of each section refer to, by section.
 struct Edges {
     starts: Vec<u32>,
     symbols: Vec<u32>,
 }
 impl Edges {
-    /// `pairs` holds `(section, symbol)`, usually in section order already.
+    /// `pairs` holds `(section, symbol)`.
     fn new(sections: usize, mut pairs: Vec<(u32, u32)>) -> Self {
-        if !pairs.is_sorted_by_key(|&(section, _)| section) {
-            pairs.sort_by_key(|&(section, _)| section);
-        }
+        pairs.sort_by_key(|&(section, _)| section);
         let mut starts = Vec::with_capacity(sections + 1);
         for (at, &(section, _)) in pairs.iter().enumerate() {
             starts.resize(starts.len().max(section as usize + 1), at as u32);
@@ -210,22 +246,6 @@ impl ReferenceTargets {
                     index.error = Some(error);
                     break;
                 }
-            }
-        }
-        index
-    }
-
-    /// The index of consecutive scans, which ends at the first error.
-    fn join(parts: Vec<Self>) -> Self {
-        let mut index = Self {
-            sections: BTreeSet::new(),
-            error: None,
-        };
-        for part in parts {
-            index.sections.extend(part.sections);
-            if part.error.is_some() {
-                index.error = part.error;
-                break;
             }
         }
         index
@@ -330,31 +350,25 @@ pub(super) fn collect(
         undefined,
         exports,
     } = roots;
-    let (lookups, selected) = selected_symbols(units, globals);
-    let canonical = |u: usize, s: usize| -> Result<usize> {
-        let id = lookups[u].get(s).ok_or("invalid GC relocation symbol")?;
-        Ok(selected[id].canonical)
-    };
-    let target = |id: usize| selected[id].target;
+    let ids = Symbols::new(units, globals);
     let mut live = LiveSections::new(sections.len());
-    let mut symbols = vec![false; selected.len()];
-    let mut mark_symbol = |id, live: &mut LiveSections| {
+    let mut symbols = vec![false; ids.targets.len()];
+    let mut mark_symbol = |id: usize, live: &mut LiveSections| {
         if !std::mem::replace(&mut symbols[id], true)
-            && let Some(section) = target(id)
+            && let Some(section) = ids.target(id)
         {
             live.insert(section);
         }
     };
     for name in std::iter::once(entry).chain(undefined.iter().map(String::as_str)) {
         if let Some((u, s)) = globals.get(name) {
-            mark_symbol(lookups[u].get(s).expect("root symbol"), &mut live);
+            mark_symbol(ids.id(u, s).expect("root symbol"), &mut live);
         }
     }
     // Dynamic exports, including common symbols, are roots.
     for (name, (u, s)) in exports.candidates(globals) {
-        let id = lookups[u].get(s).expect("export symbol");
-        if exports.contains(name, selected[id].symbol.other) {
-            mark_symbol(id, &mut live);
+        if exports.contains(name, units[u].symbols[&s].other) {
+            mark_symbol(ids.id(u, s).expect("export symbol"), &mut live);
         }
     }
     for (i, s) in sections.iter().enumerate() {
@@ -372,40 +386,59 @@ pub(super) fn collect(
     for &section in frames.keys() {
         unwinds[section] = true;
     }
-    let references = super::parallel_map(
+    let sframe_section = sframe.as_ref().map(|(section, _)| *section);
+    let scan = |(ui, unit): (usize, &Unit)| -> Result<References> {
+        let mut found = References {
+            symbols: vec![NONE; unit.relocs.len()],
+            unwind: Vec::new(),
+            rewritten: Vec::new(),
+            frames: Vec::new(),
+        };
+        let mut start = 0;
+        for relocs in unit.relocs.chunk_by(|a, b| a.section == b.section) {
+            let first = start;
+            start += relocs.len();
+            let section = relocs[0].section;
+            if unwinds[section] {
+                let fields = relocs.iter().enumerate();
+                let fields = fields.map(|(i, r)| ((section, r.offset), (ui, first + i)));
+                found.unwind.extend(fields);
+            }
+            let metadata = unwinds[section] || sframe_section == Some(section);
+            for (ri, r) in (first..).zip(relocs) {
+                let id = ids.canonical(ui, r.symbol);
+                if !metadata {
+                    found.symbols[ri] = *id.as_ref().map_err(Clone::clone)? as u32;
+                }
+                let target = id.map(|id| ids.target(id));
+                if !target.is_ok_and(|target| {
+                    target.is_none_or(|at| !unwinds[at] && sframe_section != Some(at))
+                }) {
+                    found.rewritten.push(ri as u32);
+                }
+            }
+        }
+        // Index actual mappings, not raw ELF indices: sparse input indices
+        // must never determine allocation size. A unit may contribute several
+        // unwind sections (or several mappings to one), so deduplicate.
+        let mapped = unit.sections.values().copied();
+        found.frames.extend(mapped.filter(|&at| unwinds[at]));
+        found.frames.sort_unstable();
+        found.frames.dedup();
+        Ok(found)
+    };
+    let mut references = super::parallel_map(
         units.iter().enumerate().collect(),
         |(_, unit)| unit.relocs.len(),
         RELOCATIONS_PER_WORKER,
-        |(ui, unit)| -> Result<_> {
-            let mut pairs = Vec::with_capacity(unit.relocs.len());
-            let mut unwind = Vec::new();
-            let mut start = 0;
-            for relocs in unit.relocs.chunk_by(|a, b| a.section == b.section) {
-                let first = start;
-                start += relocs.len();
-                let section = relocs[0].section;
-                if unwinds[section] {
-                    let fields = relocs.iter().enumerate();
-                    unwind.extend(fields.map(|(i, r)| ((section, r.offset), (ui, first + i))));
-                    continue;
-                }
-                if sframe.as_ref().is_some_and(|(i, _)| *i == section) {
-                    continue;
-                }
-                for r in relocs {
-                    pairs.push((r.section as u32, canonical(ui, r.symbol)? as u32));
-                }
-            }
-            Ok((pairs, unwind))
-        },
-    );
-    let references: (Vec<_>, Vec<_>) = references
-        .into_iter()
-        .collect::<Result<Vec<_>>>()?
-        .into_iter()
-        .unzip();
-    let edges = Edges::new(sections.len(), references.0.concat());
-    let relocations = UnwindRelocations::new(references.1.concat());
+        scan,
+    )
+    .into_iter()
+    .collect::<Result<Vec<_>>>()?;
+    let runs = super::RelocationRuns::new(units, sections.len());
+    let relocations = references.iter_mut();
+    let relocations = relocations.map(|unit| std::mem::take(&mut unit.unwind));
+    let relocations = UnwindRelocations::new(relocations.collect::<Vec<_>>().concat());
     // Share each group's membership list rather than copying it per member.
     let mut section_groups = vec![Vec::new(); sections.len()];
     let mut groups = Vec::new();
@@ -448,16 +481,22 @@ pub(super) fn collect(
                 .first(section, pc)
                 .ok_or("--gc-sections requires a relocation for every FDE initial location")?;
             let r = &units[ui].relocs[ri];
-            let resolved = canonical(ui, r.symbol)?;
-            let raw = lookups[ui].get(r.symbol).expect("resolved owner symbol");
-            let original = if target(raw).is_some() { raw } else { resolved };
-            let owner =
-                target(original).ok_or("--gc-sections requires a selected section FDE owner")?;
+            let resolved = ids.canonical(ui, r.symbol)?;
+            let raw = ids.id(ui, r.symbol).expect("resolved owner symbol");
+            let original = if ids.target(raw).is_some() {
+                raw
+            } else {
+                resolved
+            };
+            let owner = ids
+                .target(original)
+                .ok_or("--gc-sections requires a selected section FDE owner")?;
             // Validate the original code range before deciding whether to drop
             // its FDE. Layout-time validation cannot see discarded metadata.
-            let start =
-                u64::try_from(i128::from(selected[original].symbol.value) + i128::from(r.addend))
-                    .map_err(|_| "unwind FDE range is outside executable section data")?;
+            let (unit, symbol) = ids.key(original);
+            let value = units[unit].symbols[&symbol].value;
+            let start = u64::try_from(i128::from(value) + i128::from(r.addend))
+                .map_err(|_| "unwind FDE range is outside executable section data")?;
             if sections[owner].flags & 4 == 0
                 || start
                     .checked_add(range)
@@ -465,11 +504,11 @@ pub(super) fn collect(
             {
                 return Err("unwind FDE range is outside executable section data".into());
             }
-            let rebound = target(resolved) != Some(owner);
+            let rebound = ids.target(resolved) != Some(owner);
             for (ui, ri) in relocations.edges(section, pc, &fields) {
                 owned.push((
                     owner as u32,
-                    canonical(ui, units[ui].relocs[ri].symbol)? as u32,
+                    ids.canonical(ui, units[ui].relocs[ri].symbol)? as u32,
                 ));
             }
             list.push((record, owner, rebound));
@@ -488,18 +527,10 @@ pub(super) fn collect(
         .into_iter()
         .unzip();
     let owned = Edges::new(sections.len(), owned.concat());
-    // Index actual mappings, not raw ELF indices: sparse input indices must
-    // never determine allocation size. A unit may contribute several unwind
-    // sections (or several mappings to one), so deduplicate per unit.
     let mut frame_units = BTreeMap::<usize, Vec<usize>>::new();
-    if !frames.is_empty() {
-        for (ui, unit) in units.iter().enumerate() {
-            let mut contributed = BTreeSet::new();
-            for &section in unit.sections.values() {
-                if frames.contains_key(&section) && contributed.insert(section) {
-                    frame_units.entry(section).or_default().push(ui);
-                }
-            }
+    for (ui, unit) in references.iter().enumerate() {
+        for &section in &unit.frames {
+            frame_units.entry(section).or_default().push(ui);
         }
     }
     // Only relocation edges trigger synthesized boundary retention, including
@@ -508,15 +539,18 @@ pub(super) fn collect(
     // must not repeatedly scan all selected contributions.
     let boundaries = || {
         let mut boundaries = BTreeMap::<&str, Vec<usize>>::new();
-        for (section, contribution) in sections.iter().enumerate() {
-            if super::bounds::ordinary(contribution) {
-                let members = boundaries.entry(&contribution.name).or_default();
-                members.push(section);
-            }
+        for section in super::bounds::registrations(sections) {
+            let members = boundaries.entry(&sections[section].name).or_default();
+            members.push(section);
         }
         boundaries
     };
     let mut boundaries = std::cell::LazyCell::new(boundaries);
+    let referenced_by = |section: usize| {
+        let runs = runs.of(section).iter();
+        let symbols = runs.flat_map(|run| &references[run.unit].symbols[run.relocations.clone()]);
+        symbols.filter(|&&id| id != NONE).map(|&id| id as usize)
+    };
     while let Some(section) = live.pending.pop() {
         for &group in &section_groups[section] {
             if let Some(members) = groups[group].take() {
@@ -528,25 +562,22 @@ pub(super) fn collect(
         for member in dependents.remove(&section).into_iter().flatten() {
             live.insert(member);
         }
-        for key in edges.of(section).chain(owned.of(section)) {
-            mark_symbol(key, &mut live);
-            let symbol = selected[key].symbol;
-            if symbol.section == SymbolSection::Undefined
-                && let Some(group) = symbol
-                    .name
-                    .strip_prefix("__start_")
-                    .or_else(|| symbol.name.strip_prefix("__stop_"))
-                && let Some(members) = boundaries.remove(group)
-            {
-                for member in members {
+        let mut mark = |id: usize| {
+            mark_symbol(id, &mut live);
+            if ids.targets[id] == BOUNDARY {
+                let (unit, symbol) = ids.key(id);
+                let group = boundary(&units[unit].symbols[&symbol]).expect("a boundary symbol");
+                for member in boundaries.remove(group).into_iter().flatten() {
                     live.insert(member);
                 }
             }
-        }
+        };
+        referenced_by(section).for_each(&mut mark);
+        owned.of(section).for_each(&mut mark);
     }
     // Keep constant-time membership through validation and compaction. Only
     // SFrame needs an ordered-set adapter at its existing API boundary.
-    let mut references = None;
+    let mut rewritten = None;
     let mut exported = None;
     for section in owners
         .keys()
@@ -560,7 +591,7 @@ pub(super) fn collect(
                 .candidates(globals)
                 .into_iter()
                 .filter_map(|(name, key)| {
-                    let section = target(lookups[key.0].get(key.1).expect("export symbol"))?;
+                    let section = ids.target(ids.id(key.0, key.1).expect("export symbol"))?;
                     let rewritten = owners.contains_key(&section)
                         || sframe.as_ref().is_some_and(|(i, _)| *i == section);
                     (rewritten && exports.contains(name, units[key.0].symbols[&key.1].other))
@@ -580,8 +611,8 @@ pub(super) fn collect(
         // consult those edges too before SFrame anchors can be reset/pruned.
         if sframe.as_ref().is_some_and(|(i, _)| *i == section)
             && live.iter().any(|owner| {
-                let mut keys = edges.of(owner).chain(owned.of(owner));
-                keys.any(|key| target(key) == Some(section))
+                let mut keys = referenced_by(owner).chain(owned.of(owner));
+                keys.any(|key| ids.target(key) == Some(section))
             })
         {
             return Err("--gc-sections references into rewritten .sframe are unsupported".into());
@@ -590,39 +621,30 @@ pub(super) fn collect(
         // checks. Cache targets in input traversal order and defer the first
         // symbol error so each metadata section keeps its original precedence.
         // Retain only rewritten targets, bounding this cache by metadata count.
-        let references = references.get_or_insert_with(|| {
-            let sframe = sframe.as_ref().map(|(i, _)| *i);
-            let rewritten = |(ui, unit): (usize, &Unit)| {
-                ReferenceTargets::new(
-                    unit.relocs
-                        .iter()
-                        .filter(|r| live.contains(&r.section))
-                        .map(|r| {
-                            canonical(ui, r.symbol).map(|key| {
-                                target(key).filter(|&section| {
-                                    // Only absolute addresses have an unambiguous
-                                    // byte offset. Translate them after compaction.
-                                    let absolute = matches!(
-                                        r.kind,
-                                        object::elf::R_X86_64_64
-                                            | object::elf::R_X86_64_32
-                                            | object::elf::R_X86_64_32S
-                                    );
-                                    unwinds[section] && (!absolute || unwinds[r.section])
-                                        || sframe == Some(section)
-                                })
-                            })
-                        }),
-                )
-            };
-            ReferenceTargets::join(super::parallel_map(
-                units.iter().enumerate().collect(),
-                |(_, unit)| unit.relocs.len(),
-                RELOCATIONS_PER_WORKER,
-                rewritten,
-            ))
+        let rewritten = rewritten.get_or_insert_with(|| {
+            let relocs = units.iter().zip(&references).enumerate();
+            let relocs = relocs.flat_map(|(ui, (unit, found))| {
+                let found = found.rewritten.iter();
+                found.map(move |&ri| (ui, &unit.relocs[ri as usize]))
+            });
+            let relocs = relocs.filter(|(_, r)| live.contains(&r.section));
+            ReferenceTargets::new(relocs.map(|(ui, r)| {
+                let id = ids.canonical(ui, r.symbol)?;
+                Ok(ids.target(id).filter(|&section| {
+                    // Only absolute addresses have an unambiguous byte
+                    // offset. Translate them after compaction.
+                    let absolute = matches!(
+                        r.kind,
+                        object::elf::R_X86_64_64
+                            | object::elf::R_X86_64_32
+                            | object::elf::R_X86_64_32S
+                    );
+                    unwinds[section] && (!absolute || unwinds[r.section])
+                        || sframe_section == Some(section)
+                }))
+            }))
         });
-        if references.contains(section)? {
+        if rewritten.contains(section)? {
             return Err(format!(
                 "--gc-sections references into rewritten {} are unsupported",
                 sections[section].name
@@ -630,8 +652,6 @@ pub(super) fn collect(
             .into());
         }
     }
-    // Release symbol borrows before metadata mutates/removes input symbols.
-    drop(selected);
     // A section already live before its FDEs are retained has an incoming
     // reference. Keep its mapping until all relocation sources are compacted.
     let filter = |(&section, list): (&usize, &Vec<(usize, usize, bool)>)| {
@@ -652,9 +672,10 @@ pub(super) fn collect(
                 .binary_search_by_key(&offset, |&((_, at), _)| at)
                 .is_ok()
         })?;
-        Ok((section, filtered))
+        let compacted = frames[&section].compacted(&filtered);
+        Ok((section, (filtered, compacted)))
     };
-    let mut filtered = super::parallel_map(
+    let filtered = super::parallel_map(
         owners.iter().collect(),
         |(section, _)| frames[section].field_count(),
         FIELDS_PER_WORKER,
@@ -681,7 +702,7 @@ pub(super) fn collect(
         RELOCATIONS_PER_WORKER,
         |(unit, sections)| {
             for section in sections {
-                let filtered = &filtered[section];
+                let (filtered, _) = &filtered[section];
                 unit.relocs.retain_mut(|r| {
                     if r.section != *section {
                         return true;
@@ -701,9 +722,14 @@ pub(super) fn collect(
     );
     let mut referenced = BTreeMap::new();
     let mut compacted = BTreeMap::new();
-    for (&section, filtered) in &mut filtered {
+    let mut unwind = Vec::with_capacity(filtered.len());
+    for (section, (filtered, records)) in filtered {
+        compacted.insert(section, records);
+        unwind.push((section, filtered));
+    }
+    for (section, filtered) in &mut unwind {
+        let section = *section;
         let data = std::mem::take(&mut filtered.data);
-        compacted.insert(section, frames[&section].compacted(filtered));
         if live.contains(&section) {
             referenced.insert(section, (sections[section].size != 0).then_some(&*filtered));
         }
@@ -764,10 +790,10 @@ pub(super) fn collect(
     let mut marks = live.marked.iter();
     sections.retain(|_| *marks.next().expect("one mark for each section"));
     super::parallel_map(
-        units.iter_mut().zip(&lookups).collect(),
-        |(unit, _)| unit.relocs.len() + unit.symbols.bound(),
+        units.iter_mut().enumerate().collect(),
+        |(_, unit)| unit.relocs.len() + unit.symbols.bound(),
         RELOCATIONS_PER_WORKER,
-        |(u, lookup)| {
+        |(ui, u)| {
             // Preserve the symbols of live relocations as well as canonical
             // winners.
             let mut related = vec![false; u.symbols.bound()];
@@ -791,8 +817,7 @@ pub(super) fn collect(
                 }
             });
             u.symbols.retain(|&si, s| {
-                let wanted =
-                    related[si] || symbols[lookup.get(si).expect("original symbol identity")];
+                let wanted = related[si] || symbols[ids.id(ui, si).expect("original symbol")];
                 match s.section {
                     SymbolSection::Section(i) => {
                         // Offsets between debug sections name their symbols.
@@ -925,31 +950,6 @@ mod tests {
     }
 
     #[test]
-    fn symbol_lookup_is_bounded_and_preserves_holes() {
-        for keys in [vec![], vec![0, 2, 3], vec![0, 1000], vec![usize::MAX]] {
-            let pairs: Vec<_> = keys
-                .iter()
-                .enumerate()
-                .map(|(id, &key)| (key, id))
-                .collect();
-            let index = SymbolLookup::new(pairs.clone());
-            match &index {
-                SymbolLookup::Dense(ids) => assert!(ids.len() <= pairs.len() * 2),
-                SymbolLookup::Sparse(entries) => assert_eq!(entries.len(), pairs.len()),
-            }
-            for raw in [0, 1, 2, 3, 1000, usize::MAX - 1, usize::MAX] {
-                assert_eq!(
-                    index.get(raw),
-                    pairs
-                        .iter()
-                        .find(|&&(key, _)| key == raw)
-                        .map(|&(_, id)| id)
-                );
-            }
-        }
-    }
-
-    #[test]
     fn prebinding_matches_lazy_symbol_and_section_selection() {
         let symbol = |name: &'static str, section, info| Symbol {
             name,
@@ -996,7 +996,7 @@ mod tests {
             });
         }
         let globals = crate::elf::Globals::from_iter([("choice", (1, 1000)), ("common", (0, 2))]);
-        let (lookups, selected) = selected_symbols(&units, &globals);
+        let ids = Symbols::new(&units, &globals);
         for (ui, unit) in units.iter().enumerate() {
             for (raw, symbol) in unit.symbols.iter() {
                 let key = if symbol.global() {
@@ -1004,18 +1004,21 @@ mod tests {
                 } else {
                     (ui, raw)
                 };
-                let id = lookups[ui].get(raw).unwrap();
-                let winner = lookups[key.0].get(key.1).unwrap();
-                assert_eq!(selected[id].canonical, winner);
-                assert!(std::ptr::eq(selected[id].symbol, symbol));
+                let id = ids.id(ui, raw).unwrap();
+                assert_eq!(ids.key(id), (ui, raw));
+                let winner = ids.id(key.0, key.1).unwrap();
+                assert_eq!(ids.canonical(ui, raw).unwrap(), winner);
                 let expected = match units[key.0].symbols[&key.1].section {
                     SymbolSection::Section(input) => units[key.0].sections.get(&input.0).copied(),
                     _ => None,
                 };
-                assert_eq!(selected[winner].target, expected);
+                assert_eq!(ids.target(winner), expected);
             }
-            assert!(lookups[ui].get(5000).is_none());
+            for hole in [5000, usize::MAX] {
+                assert!(ids.id(ui, hole).is_none());
+            }
         }
+        assert!(ids.id(1, 0).is_none(), "a hole before the first symbol");
     }
 
     #[test]
