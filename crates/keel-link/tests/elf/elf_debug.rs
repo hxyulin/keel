@@ -43,33 +43,40 @@ fn string(strings: &[u8], at: u32) -> &str {
 
 #[test]
 fn debug_sections_are_concatenated_relocated_and_pooled() {
-    let start = object(".text\n.globl _start\n_start: call first\ncall second\nret\n");
-    let exe = link(
-        &[start, unit("first", "a", ""), unit("second", "b", "")],
-        Default::default(),
-    );
-    assert!(exe.warnings.is_empty(), "{:?}", exe.warnings);
-    let file = object::File::parse(exe.bytes.as_slice()).unwrap();
-    let info = section(&file, ".debug_info");
-    let strings = section(&file, ".debug_str");
-    assert_eq!(info.len(), 40);
-    // Equal strings are stored once.
-    assert_eq!(strings, b"shared\0a\0b\0");
-    let header = file.section_by_name(".debug_str").unwrap();
-    assert_eq!(header.address(), 0);
-    let address = |name| {
-        file.symbols()
-            .find(|s| s.name() == Ok(name))
-            .unwrap()
-            .address()
-    };
-    for (record, (function, own)) in [("first", "a"), ("second", "b")].into_iter().enumerate() {
-        let at = record * 20;
-        assert_eq!(read64(info, at), address(function));
-        assert_eq!(string(strings, read32(info, at + 8)), "shared");
-        assert_eq!(string(strings, read32(info, at + 12)), own);
-        // Each unit's abbreviations follow the previous unit's.
-        assert_eq!(read32(info, at + 16), 2 * record as u32);
+    let objects = [
+        object(".text\n.globl _start\n_start: call first\ncall second\nret\n"),
+        unit("first", "a", ""),
+        unit("second", "b", ""),
+    ];
+    for gc_sections in [false, true] {
+        let options = elf::Options {
+            gc_sections,
+            ..Default::default()
+        };
+        let exe = link(&objects, options);
+        assert!(exe.warnings.is_empty(), "{:?}", exe.warnings);
+        let file = object::File::parse(exe.bytes.as_slice()).unwrap();
+        let info = section(&file, ".debug_info");
+        let strings = section(&file, ".debug_str");
+        assert_eq!(info.len(), 40);
+        // Equal strings are stored once.
+        assert_eq!(strings, b"shared\0a\0b\0");
+        let header = file.section_by_name(".debug_str").unwrap();
+        assert_eq!(header.address(), 0);
+        let address = |name| {
+            file.symbols()
+                .find(|s| s.name() == Ok(name))
+                .unwrap()
+                .address()
+        };
+        for (record, (function, own)) in [("first", "a"), ("second", "b")].into_iter().enumerate() {
+            let at = record * 20;
+            assert_eq!(read64(info, at), address(function));
+            assert_eq!(string(strings, read32(info, at + 8)), "shared");
+            assert_eq!(string(strings, read32(info, at + 12)), own);
+            // Each unit's abbreviations follow the previous unit's.
+            assert_eq!(read32(info, at + 16), 2 * record as u32);
+        }
     }
 }
 

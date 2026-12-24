@@ -646,7 +646,11 @@ pub(super) fn collect(
             let id = lookups[ui].get(si).expect("original symbol identity");
             let keep = match s.section {
                 SymbolSection::Section(i) => {
-                    if u.sections.contains_key(&i.0) || u.consumed_properties.contains(&i.0) {
+                    // Offsets between debug sections name their symbols.
+                    if u.sections.contains_key(&i.0)
+                        || u.consumed_properties.contains(&i.0)
+                        || u.debug.iter().any(|d| d.section == i.0)
+                    {
                         true
                     } else if s.global() && symbols[id] {
                         s.section = SymbolSection::Undefined;
