@@ -691,6 +691,15 @@ impl<'a> FromIterator<(&'a str, (usize, usize))> for Globals<'a> {
 /// The selected globals in name order, for output that lists them.
 type OrderedGlobals<'a> = Vec<(&'a str, (usize, usize))>;
 
+/// The contents of `.symtab`, `.strtab` and `.symtab_shndx`.
+struct SymbolTable {
+    symbols: Vec<u8>,
+    strings: Vec<u8>,
+    /// The index of the first symbol that is not local.
+    first_global: u32,
+    extended: Vec<u32>,
+}
+
 fn ordered<'a>(globals: &Globals<'a>) -> OrderedGlobals<'a> {
     let mut ordered: OrderedGlobals<'a> = globals.iter().collect();
     ordered.sort_unstable_by(|a, b| a.0.cmp(b.0));
@@ -776,7 +785,6 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
         Exports::new(&options, &policy, libraries),
     )?;
     merge_metadata(&mut parsed, &mut sframe_targets, options.gc_sections)?;
-    let ordered = ordered(&globals);
     let Parsed {
         mut sections,
         mut units,
@@ -947,7 +955,6 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
         sections: &sections,
         units: &units,
         globals: &globals,
-        ordered: &ordered,
         selected: &selected,
         linker_symbols: &linker_symbols,
         iplt: iplt.as_ref(),
@@ -972,7 +979,13 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
         .unwrap_or(header_space)
         .max(header_space);
     let mut bytes = placed.blank_image(file_end, arm);
-    let written = placed.write_sections(&mut bytes, &got, dynamic.as_ref(), arm);
+    // The symbol table needs only addresses, so another thread builds it.
+    let symbols = globals.definitions.len() + units.iter().map(|u| u.symbols.len()).sum::<usize>();
+    let (written, symbols) = crate::parallel::join(
+        crate::parallel::workers(symbols, SYMBOLS_PER_WORKER) > 1,
+        || placed.write_sections(&mut bytes, &got, dynamic.as_ref(), arm),
+        || (!options.strip_all).then(|| placed.symbols(options.discard)),
+    );
     // Report failures in the order of the serial phases: GOT slots, TLS
     // slots, then relocations. Import relocations follow the TLS ones.
     let slot_relocations = placed.got_slots(&mut bytes, &got)?;
@@ -1020,7 +1033,7 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
     }
     let debug = debug::Layout::new(&units);
     let (shoff, section_headers) =
-        placed.tables(&mut bytes, dynamic.as_ref(), &exported, &debug, &options)?;
+        placed.tables(&mut bytes, dynamic.as_ref(), &exported, &debug, symbols)?;
     let phdrs = program_headers(
         &sections,
         &segments,
@@ -1251,24 +1264,27 @@ impl<'a> Parsed<'a> {
                 allocated += usize::from(kept(&section));
                 continue;
             }
-            let name = section.name().map_err(|e| e.to_string())?;
+            let name = || section.name().unwrap_or("?");
             let link = raw.sh_link(file.endian());
             if link == 0 || link as usize != file.elf_symbol_table().section().0 {
                 return Err(format!(
-                    "unsupported relocation table {name} sh_link {link}: expected the selected SHT_SYMTAB"
+                    "unsupported relocation table {} sh_link {link}: expected the selected SHT_SYMTAB",
+                    name()
                 ).into());
             }
             let info = raw.sh_info(file.endian());
             let target = file
                 .section_by_index(object::SectionIndex(info as usize))
-                .map_err(|_| format!("invalid relocation table {name} sh_info {info}"))?;
+                .map_err(|_| format!("invalid relocation table {} sh_info {info}", name()))?;
             if info == 0
                 || matches!(
                     target.elf_section_header().sh_type(file.endian()),
                     object::elf::SHT_REL | object::elf::SHT_RELA
                 )
             {
-                return Err(format!("unsupported relocation table {name} sh_info {info}").into());
+                return Err(
+                    format!("unsupported relocation table {} sh_info {info}", name()).into(),
+                );
             }
             if kept(&target) {
                 // Bounded by the file, whatever the header says.
@@ -1292,11 +1308,21 @@ impl<'a> Parsed<'a> {
             if group_plan.discarded.contains(&section.index().0) {
                 continue;
             }
+            let raw = section.elf_section_header();
+            // The sections that relocation tables apply to read them.
+            let allocated = raw.sh_flags(file.endian()) & u64::from(object::elf::SHF_ALLOC) != 0;
+            if raw.sh_type(file.endian()) == object::elf::SHT_RELA && !allocated {
+                let size = section.data().map_err(|e| e.to_string())?.len();
+                if raw.sh_entsize(file.endian()) != 24 || !size.is_multiple_of(24) {
+                    let name = section.name().unwrap_or("?");
+                    return Err(format!("malformed ELF record table {name}").into());
+                }
+                continue;
+            }
             let name = section.name().map_err(|e| e.to_string())?;
             let original_data = section.data().map_err(|e| e.to_string())?;
             let (data, input_size) =
                 input.section_contents(section.index().0, original_data, section.size());
-            let raw = section.elf_section_header();
             match raw.sh_type(file.endian()) {
                 object::elf::SHT_REL => {
                     return Err("REL relocations are unsupported; use RELA".into());
@@ -2678,19 +2704,22 @@ fn tls_header(sections: &[Section]) -> Option<ProgramHeader> {
 /// default script: `.text.*` goes in `.text`, `.rodata.*` in `.rodata`, and so
 /// on. Other names, including lifecycle arrays, are their own output section.
 fn output_name(name: &str) -> &str {
-    const PREFIXES: [&str; 8] = [
-        ".text",
-        ".rodata",
-        ".data.rel.ro",
-        ".data",
-        ".bss",
-        ".tdata",
-        ".tbss",
-        ".gcc_except_table",
-    ];
-    PREFIXES
-        .into_iter()
-        .find(|p| name == *p || name.strip_prefix(p).is_some_and(|s| s.starts_with('.')))
+    // Large links ask this of every section several times.
+    let candidates: &[&str] = match name.as_bytes().get(1) {
+        Some(b't') => &[".text", ".tdata", ".tbss"],
+        Some(b'r') => &[".rodata"],
+        Some(b'd') => &[".data.rel.ro", ".data"],
+        Some(b'b') => &[".bss"],
+        Some(b'g') => &[".gcc_except_table"],
+        _ => &[],
+    };
+    candidates
+        .iter()
+        .copied()
+        .find(|p| {
+            name.strip_prefix(p)
+                .is_some_and(|s| s.is_empty() || s.starts_with('.'))
+        })
         .unwrap_or(name)
 }
 
@@ -2963,7 +2992,6 @@ struct Placed<'a> {
     sections: &'a [Section<'a>],
     units: &'a [Unit<'a>],
     globals: &'a Globals<'a>,
-    ordered: &'a OrderedGlobals<'a>,
     selected: &'a selected::Index<'a>,
     /// Output section (absent for absolute symbols) and virtual address.
     linker_symbols: &'a BTreeMap<String, (Option<usize>, u64)>,
@@ -3000,13 +3028,15 @@ impl Headers {
             (output_name(&s.name), s.kind, s.flags & 0x407)
         };
         let mut groups: Vec<Vec<usize>> = Vec::new();
+        // The key of the last group, unless its section stays alone.
+        let mut open = None;
         for i in placement {
+            let key = (!alone(i)).then(|| key(i));
             match groups.last_mut() {
-                Some(last) if !alone(i) && !alone(last[0]) && key(last[0]) == key(i) => {
-                    last.push(i)
-                }
+                Some(last) if key.is_some() && key == open => last.push(i),
                 _ => groups.push(vec![i]),
             }
+            open = key;
         }
         let mut of = vec![0; sections.len()];
         for (header, members) in groups.iter().enumerate() {
@@ -3132,7 +3162,10 @@ impl<'a> Placed<'a> {
     /// The zero-filled file image, with x86-64 code padding between the
     /// executable sections of each lifecycle group.
     fn blank_image(&self, file_end: u64, arm: bool) -> Vec<u8> {
-        let mut bytes = vec![0; file_end as usize];
+        // Leave room for the tables, so that adding them copies nothing. Memory
+        // that stays unused is never touched.
+        let mut bytes = vec![0; (file_end + file_end / 2) as usize];
+        bytes.truncate(file_end as usize);
         if !arm {
             lifecycle::code_padding(&mut bytes, self.sections);
         }
@@ -3161,10 +3194,10 @@ impl<'a> Placed<'a> {
         const JOBS_PER_WORKER: usize = 4;
         let sections = self.sections;
         let runs = RelocationRuns::new(self.units, sections.len());
-        let mut order: Vec<usize> = (0..sections.len())
+        // Groups are in address order, which file offsets follow.
+        let order: Vec<usize> = (self.headers.groups.iter().flatten().copied())
             .filter(|&i| !sections[i].bss && !sections[i].data.is_empty())
             .collect();
-        order.sort_by_key(|&i| sections[i].file_offset);
         let disjoint = order.windows(2).all(|pair| {
             let first = &sections[pair[0]];
             first.file_offset + first.data.len() as u64 <= sections[pair[1]].file_offset
@@ -3523,17 +3556,10 @@ impl<'a> Placed<'a> {
         dynamic: Option<&dynamic::Dynamic>,
         exported: &dynamic::Addresses<'_>,
         debug: &debug::Layout,
-        options: &Options,
+        symbols: Option<Result<SymbolTable>>,
     ) -> Result<(u64, usize)> {
         let Self {
-            sections,
-            units,
-            globals,
-            ordered,
-            linker_symbols,
-            common_locations,
-            common_sizes,
-            ..
+            sections, units, ..
         } = self;
         let mut names = vec![0];
         let mut headers = vec![[0u8; 64]];
@@ -3601,10 +3627,33 @@ impl<'a> Placed<'a> {
                 ".dynsym_shndx",
             )?;
         }
-        if options.strip_all {
-            let shoff = name_and_section_tables(bytes, &mut headers, names)?;
-            return Ok((shoff, headers.len()));
-        }
+        let shoff = match symbols.transpose()? {
+            Some(table) => symbol_and_section_tables(
+                bytes,
+                &mut headers,
+                names,
+                &table.symbols,
+                &table.strings,
+                table.first_global,
+                &table.extended,
+            )?,
+            None => name_and_section_tables(bytes, &mut headers, names)?,
+        };
+        Ok((shoff, headers.len()))
+    }
+
+    /// The output symbol table.
+    fn symbols(&self, discard: Discard) -> Result<SymbolTable> {
+        let Self {
+            sections,
+            units,
+            globals,
+            linker_symbols,
+            common_locations,
+            common_sizes,
+            ..
+        } = self;
+        let ordered = ordered(globals);
         let mut strings = vec![0];
         let mut symbols = vec![0; 24];
         let mut extended = vec![0u32];
@@ -3665,7 +3714,7 @@ impl<'a> Placed<'a> {
         for (ui, symbol) in local_symbols(units) {
             // GAS keeps `.L` temporaries only where relocations must name a
             // position in a mergeable section. GNU ld and LLD drop them.
-            if match options.discard {
+            if match discard {
                 Discard::Merged => {
                     symbol.name.starts_with(".L")
                         && symbol
@@ -3682,7 +3731,7 @@ impl<'a> Placed<'a> {
                 locals += 1;
             }
         }
-        for &(name, (ui, si)) in *ordered {
+        for &(name, (ui, si)) in &ordered {
             let symbol = &units[ui].symbols[&si];
             if hidden(symbol)
                 && let Some(entry) = record(ui, name, symbol, 0)?
@@ -3712,7 +3761,7 @@ impl<'a> Placed<'a> {
             locals += 1;
         }
         let first_global = u32::try_from(locals).map_err(|_| "too many local symbols")?;
-        for &(name, (ui, si)) in *ordered {
+        for &(name, (ui, si)) in &ordered {
             let symbol = &units[ui].symbols[&si];
             if !hidden(symbol)
                 && let Some(entry) = record(ui, name, symbol, symbol.info >> 4)?
@@ -3720,16 +3769,12 @@ impl<'a> Placed<'a> {
                 push(name, entry)?;
             }
         }
-        let shoff = symbol_and_section_tables(
-            bytes,
-            &mut headers,
-            names,
-            &symbols,
-            &strings,
+        Ok(SymbolTable {
+            symbols,
+            strings,
             first_global,
-            &extended,
-        )?;
-        Ok((shoff, headers.len()))
+            extended,
+        })
     }
 }
 

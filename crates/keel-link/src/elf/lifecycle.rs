@@ -9,6 +9,13 @@ const ARRAYS: [(&str, u32, u64, u64); 3] = [
     (".fini_array", 15, 26, 28),
 ];
 
+/// The lifecycle group of a section that [`validate`] accepted. Few sections
+/// have one, and the type and the length tell so without reading the name.
+fn section_group(section: &Section) -> Option<usize> {
+    let named = matches!(section.kind, 14..=16) || matches!(section.name.len(), 5 | 15);
+    named.then(|| group(&section.name)).flatten()
+}
+
 fn group(name: &str) -> Option<usize> {
     if name == ".tm_clone_table" {
         return Some(5);
@@ -99,7 +106,10 @@ pub(super) fn order(sections: &[Section], permissions: u32, bss: bool) -> Vec<us
         .filter(|(_, s)| s.permissions() == permissions && s.bss == bss)
         .map(|(i, _)| i)
         .collect();
-    let groups: Vec<_> = indices.iter().map(|&i| group(&sections[i].name)).collect();
+    let groups: Vec<_> = indices
+        .iter()
+        .map(|&i| section_group(&sections[i]))
+        .collect();
     let mut seen = [false; 6];
     let mut result = Vec::with_capacity(indices.len());
     for (&i, &of) in indices.iter().zip(&groups) {
@@ -161,7 +171,7 @@ impl Plan {
                 .filter(|&g| {
                     sections
                         .iter()
-                        .any(|s| s.size != 0 && group(&s.name) == Some(g))
+                        .any(|s| s.size != 0 && section_group(s) == Some(g))
                 })
                 .count()
                 * 2
@@ -175,7 +185,7 @@ impl Plan {
         for g in 2..5 {
             let mut contributions: Vec<_> = sections
                 .iter()
-                .filter(|s| s.size != 0 && group(&s.name) == Some(g))
+                .filter(|s| s.size != 0 && section_group(s) == Some(g))
                 .collect();
             contributions.sort_by_key(|s| s.offset);
             let Some(first) = contributions.first() else {
@@ -205,7 +215,7 @@ pub(super) fn code_padding(bytes: &mut [u8], sections: &[Section]) {
     for g in 0..2 {
         let mut contributions: Vec<_> = sections
             .iter()
-            .filter(|s| group(&s.name) == Some(g))
+            .filter(|s| section_group(s) == Some(g))
             .collect();
         contributions.sort_by_key(|s| s.file_offset);
         for pair in contributions.windows(2) {

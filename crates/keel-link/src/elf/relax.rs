@@ -1,40 +1,64 @@
 //! Size-preserving x86-64 GOT and TLS relaxation before GOT planning.
-use super::{Globals, Section, TLS_MODULE_BASE, Unit, dynamic, reloc::x86_64, selected};
+use super::{Globals, Reloc, Section, TLS_MODULE_BASE, Unit, dynamic, reloc::x86_64, selected};
 use crate::Result;
 use object::{SymbolSection, elf};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The relocated fields of one unit, by section and offset.
-struct Fields(BTreeMap<usize, Vec<(u64, u64, usize)>>);
+struct Fields<'u> {
+    relocs: &'u [Reloc],
+    /// The relocations in order, unless they already are.
+    order: Option<Vec<usize>>,
+}
 
-impl Fields {
-    fn new(unit: &Unit) -> Self {
-        let mut fields = BTreeMap::<_, Vec<_>>::new();
-        for (index, r) in unit.relocs.iter().enumerate() {
-            let end = r.offset + x86_64::width(r.kind).unwrap_or(8);
-            fields
-                .entry(r.section)
-                .or_default()
-                .push((r.offset, end, index));
-        }
-        for ranges in fields.values_mut() {
-            ranges.sort_unstable();
-        }
-        Self(fields)
+impl<'u> Fields<'u> {
+    fn new(relocs: &'u [Reloc]) -> Self {
+        let place = |r: &Reloc| (r.section, r.offset);
+        let order = (!relocs.is_sorted_by_key(place)).then(|| {
+            let mut order: Vec<_> = (0..relocs.len()).collect();
+            order.sort_by_key(|&index| place(&relocs[index]));
+            order
+        });
+        Self { relocs, order }
     }
 
-    /// The relocations that touch bytes `start..end` of `section`.
-    fn overlapping(&self, section: usize, start: u64, end: u64) -> impl Iterator<Item = usize> {
-        let ranges = &self.0[&section];
+    /// The relocations that touch bytes `start..end` around relocation `near`
+    /// of the same section.
+    fn overlapping(&self, near: usize, start: u64, end: u64) -> impl Iterator<Item = usize> {
+        let Reloc {
+            section, offset, ..
+        } = self.relocs[near];
+        let order = self.order.as_deref();
+        let at = move |position: usize| order.map_or(position, |order| order[position]);
+        let mut first = order.map_or(near, |order| {
+            order.partition_point(|&index| {
+                let r = &self.relocs[index];
+                (r.section, r.offset) < (section, offset)
+            })
+        });
         // A field has at most eight bytes.
-        let first = ranges.partition_point(|&(begin, _, _)| begin < start.saturating_sub(7));
-        ranges[first..]
-            .iter()
-            .take_while(move |&&(begin, _, _)| begin < end)
-            .filter(move |&&(_, field_end, _)| field_end > start)
-            .map(|&(_, _, index)| index)
+        while first > 0
+            && let r = &self.relocs[at(first - 1)]
+            && r.section == section
+            && r.offset + 7 >= start
+        {
+            first -= 1;
+        }
+        (first..self.relocs.len())
+            .map(at)
+            .take_while(move |&index| {
+                let r = &self.relocs[index];
+                r.section == section && r.offset < end
+            })
+            .filter(move |&index| {
+                let r = &self.relocs[index];
+                r.offset + x86_64::width(r.kind).unwrap_or(8) > start
+            })
     }
 }
+
+/// Section bytes that keep one more thread busy while copying them.
+const COPIED_PER_WORKER: usize = 1 << 20;
 
 /// Replace canonical RIP-relative 64-bit MOV loads from the GOT with LEA, and
 /// indirect calls and jumps through it with direct ones, for definitions inside
@@ -57,13 +81,27 @@ pub(super) fn got<'a>(
             |(ui, unit)| got_edits(sections, units, &selected, ui, unit),
         )
     };
-    for (ui, edits) in edits.into_iter().enumerate() {
+    let mut patches = vec![Vec::new(); sections.len()];
+    for (unit, edits) in units.iter_mut().zip(edits) {
         for (ri, start, bytes) in edits? {
-            let r = &mut units[ui].relocs[ri];
+            let r = &mut unit.relocs[ri];
             r.kind = elf::R_X86_64_PC32;
-            sections[r.section].data.to_mut()[start..start + 2].copy_from_slice(&bytes);
+            patches[r.section].push((start, bytes));
         }
     }
+    let patched = sections.iter_mut().zip(patches);
+    super::parallel_map(
+        patched.filter(|(_, patches)| !patches.is_empty()).collect(),
+        |(section, _)| section.data.len(),
+        COPIED_PER_WORKER,
+        |(section, patches)| {
+            // The first patch copies the section.
+            let data = section.data.to_mut();
+            for (start, bytes) in patches {
+                data[start..start + 2].copy_from_slice(&bytes);
+            }
+        },
+    );
     Ok(())
 }
 
@@ -107,8 +145,8 @@ fn got_edits(
             continue;
         };
         if fields
-            .get_or_insert_with(|| Fields::new(unit))
-            .overlapping(r.section, start as u64, r.offset + 4)
+            .get_or_insert_with(|| Fields::new(&unit.relocs))
+            .overlapping(ri, start as u64, r.offset + 4)
             .any(|index| index != ri)
         {
             continue;
@@ -167,7 +205,7 @@ struct TlsPair {
 
 fn tls_pair(
     unit: &Unit,
-    fields: &Fields,
+    fields: &Fields<'_>,
     sections: &[Section],
     index: usize,
     model: TlsModel,
@@ -190,7 +228,7 @@ fn tls_pair(
     }
     // Only the setup and the call may have relocations.
     let mut others = fields
-        .overlapping(r.section, start, end)
+        .overlapping(index, start, end)
         .filter(|&other| other != index);
     let call = others.next().filter(|_| others.next().is_none())?;
     let resolver = &unit.relocs[call];
@@ -284,7 +322,7 @@ fn tls_general(sections: &mut [Section], units: &mut [Unit], globals: &Globals) 
             if r.kind != elf::R_X86_64_TLSGD {
                 continue;
             }
-            let fields = fields.get_or_init(|| Fields::new(unit));
+            let fields = fields.get_or_init(|| Fields::new(&unit.relocs));
             let Some(pair) = tls_pair(unit, fields, sections, ri, TlsModel::GeneralDynamic) else {
                 continue;
             };
@@ -333,7 +371,7 @@ fn tls_local(sections: &mut [Section], units: &mut [Unit], uses: &[TlsUse]) {
         if unit.symbols.values().any(|s| s.name == TLS_MODULE_BASE) {
             continue;
         }
-        let fields = Fields::new(unit);
+        let fields = Fields::new(&unit.relocs);
         let edits = unit
             .relocs
             .iter()
@@ -365,6 +403,45 @@ fn tls_local(sections: &mut [Section], units: &mut [Unit], uses: &[TlsUse]) {
                 elf::R_X86_64_DTPOFF64 => elf::R_X86_64_TPOFF64,
                 other => other,
             };
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overlapping_fields_do_not_depend_on_the_relocation_order() {
+        let places = [
+            (0, 20, elf::R_X86_64_PC32),
+            (1, 0, elf::R_X86_64_64),
+            (1, 9, elf::R_X86_64_PC32),
+            (1, 13, elf::R_X86_64_PC32),
+            (1, 17, elf::R_X86_64_PC32),
+            (2, 14, elf::R_X86_64_PC32),
+        ];
+        for order in [[0, 1, 2, 3, 4, 5], [5, 3, 4, 1, 0, 2]] {
+            let relocs = order.map(|i| {
+                let (section, offset, kind) = places[i];
+                Reloc {
+                    section,
+                    offset,
+                    symbol: 0,
+                    kind,
+                    addend: 0,
+                }
+            });
+            let fields = Fields::new(&relocs);
+            let near = order.iter().position(|&i| i == 3).unwrap();
+            let found = |start, end| {
+                let found = fields.overlapping(near, start, end);
+                found.map(|index| order[index]).collect::<Vec<_>>()
+            };
+            assert_eq!(found(13, 17), [3]);
+            assert_eq!(found(12, 18), [2, 3, 4]);
+            assert_eq!(found(8, 17), [2, 3]);
+            assert_eq!(found(7, 17), [1, 2, 3]);
         }
     }
 }

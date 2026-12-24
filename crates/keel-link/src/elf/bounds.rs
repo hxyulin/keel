@@ -20,26 +20,22 @@ pub(super) fn ordinary(s: &Section) -> bool {
 /// their original section.
 pub(super) fn order(sections: &[Section], indices: Vec<usize>) -> Vec<usize> {
     // Number the names in the order they appear. Neighbours mostly share one.
-    let mut numbers = Map::<&str, u32>::default();
+    let mut numbers = Map::<&str, usize>::default();
+    let mut groups: Vec<Vec<usize>> = Vec::new();
     let mut last = ("", None);
-    let mut numbered: Vec<_> = indices
-        .into_iter()
-        .map(|i| {
-            let name = super::output_name(&sections[i].name);
-            let number = match last {
-                (previous, Some(number)) if previous == name => number,
-                _ => {
-                    let next = numbers.len() as u32;
-                    *numbers.entry(name).or_insert(next)
-                }
-            };
-            last = (name, Some(number));
-            (number, i)
-        })
-        .collect();
-    // The sort is stable.
-    numbered.sort_by_key(|&(number, _)| number);
-    numbered.into_iter().map(|(_, i)| i).collect()
+    for i in indices {
+        let name = super::output_name(&sections[i].name);
+        let number = match last {
+            (previous, Some(number)) if previous == name => number,
+            _ => *numbers.entry(name).or_insert(groups.len()),
+        };
+        if number == groups.len() {
+            groups.push(Vec::new());
+        }
+        groups[number].push(i);
+        last = (name, Some(number));
+    }
+    groups.concat()
 }
 
 /// An output group's start observes the strongest contribution alignment.

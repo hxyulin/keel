@@ -80,6 +80,22 @@ pub(crate) fn map_with_workers<T: Send, R: Send>(
     results.into_iter().map(|(_, result)| result).collect()
 }
 
+/// Run both, the second on another thread when `parallel`.
+pub(crate) fn join<A, B: Send>(
+    parallel: bool,
+    first: impl FnOnce() -> A,
+    second: impl FnOnce() -> B + Send,
+) -> (A, B) {
+    if !parallel {
+        return (first(), second());
+    }
+    std::thread::scope(|scope| {
+        let second = scope.spawn(second);
+        let first = first();
+        (first, second.join().expect("link worker panicked"))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

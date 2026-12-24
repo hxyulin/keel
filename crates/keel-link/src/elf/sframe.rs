@@ -672,6 +672,14 @@ impl Table {
         let mut rank = 0;
         for permissions in [4, 5, 6] {
             for bss in [false, true] {
+                // Usually only code has functions.
+                let used = targets.functions.iter().any(|function| {
+                    let section = &sections[function.section];
+                    section.permissions() == permissions && section.bss == bss
+                });
+                if !used {
+                    continue;
+                }
                 for i in super::bounds::order(
                     sections,
                     super::lifecycle::order(sections, permissions, bss),

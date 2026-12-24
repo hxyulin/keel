@@ -506,15 +506,17 @@ pub(super) fn collect(
     // when the undefined symbol was already seeded by entry/export policy.
     // Remove each name after expansion: start/stop aliases and duplicate edges
     // must not repeatedly scan all selected contributions.
-    let mut boundaries = BTreeMap::<&str, Vec<usize>>::new();
-    for (section, contribution) in sections.iter().enumerate() {
-        if super::bounds::ordinary(contribution) {
-            boundaries
-                .entry(&contribution.name)
-                .or_default()
-                .push(section);
+    let boundaries = || {
+        let mut boundaries = BTreeMap::<&str, Vec<usize>>::new();
+        for (section, contribution) in sections.iter().enumerate() {
+            if super::bounds::ordinary(contribution) {
+                let members = boundaries.entry(&contribution.name).or_default();
+                members.push(section);
+            }
         }
-    }
+        boundaries
+    };
+    let mut boundaries = std::cell::LazyCell::new(boundaries);
     while let Some(section) = live.pending.pop() {
         for &group in &section_groups[section] {
             if let Some(members) = groups[group].take() {
