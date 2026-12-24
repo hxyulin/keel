@@ -1597,9 +1597,24 @@ fn run_elf(args: &[String], machine: keel_link::elf::Machine) -> Result<(), Stri
     if fatal_warnings && !executable.warnings.is_empty() {
         return Err("warnings are errors with --fatal-warnings".into());
     }
-    keel_util::fs::replace(&output, !relocatable, |file| {
-        use std::io::Write;
-        file.write_all(&executable.bytes)
+    // The rules name the inputs, which go away below.
+    let rules = dependency_file.is_some().then(|| {
+        let inputs = owned.iter().flatten().map(|(name, _)| name.as_str());
+        dependency_rules(&output.to_string_lossy(), inputs)
+    });
+    // Unmapping the inputs of a large link takes as long as writing its
+    // output, so another thread does it meanwhile.
+    drop(selection);
+    std::thread::scope(|scope| {
+        let mapped: usize = owned.iter().flatten().map(|(_, s)| s.bytes().len()).sum();
+        if mapped >= UNMAPPED_ALONE {
+            // Without another thread, the inputs go away at once.
+            let _ = std::thread::Builder::new().spawn_scoped(scope, move || drop(owned));
+        }
+        keel_util::fs::replace(&output, !relocatable, |file| {
+            use std::io::Write;
+            file.write_all(&executable.bytes)
+        })
     })
     .map_err(|e| format!("{}: {e}", output.display()))?;
     if let (Some(path), Some(text)) = (map, &executable.map) {
@@ -1609,13 +1624,14 @@ fn run_elf(args: &[String], machine: keel_link::elf::Machine) -> Result<(), Stri
             std::fs::write(&path, text).map_err(|e| format!("{path}: {e}"))?;
         }
     }
-    if let Some(path) = dependency_file {
-        let inputs = owned.iter().flatten().map(|(name, _)| name.as_str());
-        let rules = dependency_rules(&output.to_string_lossy(), inputs);
+    if let (Some(path), Some(rules)) = (dependency_file, rules) {
         std::fs::write(&path, rules).map_err(|e| format!("{}: {e}", path.display()))?;
     }
     Ok(())
 }
+
+/// Bytes of input that keep a thread busy long enough while unmapping them.
+const UNMAPPED_ALONE: usize = 16 << 20;
 
 /// Make rules like those GNU ld and LLD write: the output depends on every
 /// input, and each input has an empty rule, so that it may disappear.
