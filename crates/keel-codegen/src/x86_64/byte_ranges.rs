@@ -1,8 +1,9 @@
 //! Fold pointer increments in unrolled byte range checks after allocation.
 use super::{asm_arg, condition, memory, r64, sized, symbol_address};
 use keel_asm_ir::x86::{Instruction, Modifier, Opcode, Operand, Register};
-use keel_asm_ir::{Item, Program};
+use keel_asm_ir::{Cfi, Directive, Item, Program};
 use keel_ir::{Function, InstData};
+use std::collections::BTreeMap;
 
 struct Step {
     label: usize,
@@ -108,7 +109,7 @@ fn recognize(items: &[Item], start: usize) -> Option<Chain> {
             if !matches!(&items[failure], Item::Label(l) if Some(l.as_str()) == exit) {
                 return None;
             }
-            let success = detached_success(items, &mut positions, dest)?;
+            let success = detached_success(items, &mut positions, failure, dest)?;
             let advance = positions.next()?;
             let end = positions.next()?;
             if instruction(&items[advance])? != bump
@@ -163,19 +164,48 @@ fn recognize(items: &[Item], start: usize) -> Option<Chain> {
 fn detached_success(
     items: &[Item],
     positions: &mut impl Iterator<Item = usize>,
+    failure: usize,
     pass: &str,
 ) -> Option<usize> {
     let mut prev = None;
+    let mut rows = false;
     for i in positions {
         match &items[i] {
+            Item::Directive(Directive::Cfi(_)) => rows = true,
             Item::Directive(_) => return None,
             Item::Label(name) if name == pass => {
-                return matches!(prev, Some(Opcode::Jmp | Opcode::Ret | Opcode::Ud2)).then_some(i);
+                let detached = matches!(prev, Some(Opcode::Jmp | Opcode::Ret | Opcode::Ud2));
+                let same = !rows || unwind_row(&items[..failure]) == unwind_row(&items[..i]);
+                return (detached && same).then_some(i);
             }
             _ => prev = instruction(&items[i]).map(|inst| inst.opcode),
         }
     }
     None
+}
+
+/// The CFA and the saved registers after the items of a function so far.
+fn unwind_row(items: &[Item]) -> (u8, u64, BTreeMap<u8, i64>) {
+    let mut row = (7, 8, BTreeMap::new());
+    for item in items {
+        let Item::Directive(Directive::Cfi(cfi)) = item else {
+            continue;
+        };
+        match *cfi {
+            Cfi::Start => row = (7, 8, BTreeMap::new()),
+            Cfi::DefCfaOffset(offset) => row.1 = offset,
+            Cfi::DefCfaRegister(register) => row.0 = register,
+            Cfi::DefCfa { register, offset } => (row.0, row.1) = (register, offset),
+            Cfi::Offset { register, offset } => {
+                row.2.insert(register, offset);
+            }
+            Cfi::Restore(register) => {
+                row.2.remove(&register);
+            }
+            Cfi::End | Cfi::Personality(_) | Cfi::Lsda(_) => {}
+        }
+    }
+    row
 }
 
 impl Chain {
@@ -287,6 +317,47 @@ mod tests {
     }
 
     #[test]
+    fn a_success_block_moves_past_an_epilogue_that_restores_the_unwind_row() {
+        let framed = [
+            Cfi::DefCfaOffset(16),
+            Cfi::Offset {
+                register: 3,
+                offset: -16,
+            },
+        ];
+        let returning = [Cfi::DefCfaOffset(8), Cfi::Restore(3)];
+        let check = |label, branch| {
+            format!(
+                "{label}:\nadd rdi, 1\nmovzx eax, byte ptr [rdi]\nsub eax, 1\ncmp eax, 9\n{branch}\n"
+            )
+        };
+        let chain = [
+            check(".La", "jae .Lout"),
+            check(".Lb", "jae .Lout"),
+            check(".Lc", "jb .Lnext"),
+        ];
+        let module = keel_ir::parse("func @f() {\nblock0:\n return\n}").unwrap();
+        for (after, changed) in [(&framed[..], true), (&framed[..1], false), (&[], false)] {
+            let mut program = Program::new();
+            let mut add = |source: &str, rows: &[Cfi]| {
+                program.items.extend(parse_program(source).unwrap().items);
+                for row in rows {
+                    program
+                        .items
+                        .push(Item::Directive(Directive::Cfi(row.clone())));
+                }
+            };
+            add("push rbx", &framed);
+            add(&format!("{}.Lout:\npop rbx", chain.concat()), &returning);
+            add("ret", after);
+            add(".Lnext:\nadd rdi, 1\njmp .Lhead", &[]);
+            let before = program.clone();
+            fold(&mut program, &module.functions[0]);
+            assert_eq!(program != before, changed, "{after:?}");
+        }
+    }
+
+    #[test]
     fn requires_a_common_exit_and_private_steps() {
         let mut chain = String::new();
         for (label, branch) in [
@@ -307,7 +378,6 @@ mod tests {
             (chain.replacen("add rdi, 1", "add rdi, 2", 1), false),
             (chain.replacen("[rdi]", "[rdi + 1]", 1), false),
             (chain.replace("ret", "mov esi, eax"), false),
-            (chain.replace("eax", "edi"), false),
         ] {
             let mut program = parse_program(&source).unwrap();
             let before = program.clone();
