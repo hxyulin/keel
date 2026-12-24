@@ -70,10 +70,16 @@ keel link --target x86_64-unknown-linux-gnu --sysroot ubuntu hello.o -lm -o hell
 | `--relax-got`, `--no-relax-got` | Opt-in x86-64 GOT-load relaxation (last option wins). |
 | `--merge-constants`, `--no-merge-constants` | Opt-in record and exact string pooling (last option wins). |
 | `-S`, `--strip-debug` | Omit input `.debug_*` sections. |
+| `-s`, `--strip-all` | Omit `.symtab` and debug sections. |
+| `-X`, `--discard-locals`; `-x`, `--discard-all` | Omit `.L` temporaries, or every local symbol, from `.symtab`. |
 | `-E`, `--export-dynamic`, `--no-export-dynamic` | Export every visible definition in `.dynsym`, or only those a linked shared library looks up (the default; last option wins). |
 | `-shared`, `-soname NAME`, `-h NAME` | Write an x86-64 shared library; see [Shared libraries](#shared-libraries). |
 | `--hash-style=gnu`, `sysv`, `both` | Dynamic symbol hash tables (default `gnu`). |
 | `--build-id`, `--build-id=sha1`, `none`, `0xHEX` | Write `.note.gnu.build-id` with the SHA-1 of the output or the given bytes (default `none`). |
+| `--as-needed`, `--no-as-needed` | List subsequent shared libraries in `DT_NEEDED` only when a strong reference binds to them, or always (the default). |
+| `--push-state`, `--pop-state` | Save and restore the `--as-needed`, `--whole-archive` and `-Bstatic` settings. |
+| `-m elf_x86_64`, `-m aarch64linux` | Select the target, and treat the command line as a compiler driver's; see [Compiler drivers](#compiler-drivers). |
+| `@FILE` | Read more arguments from `FILE`. |
 | `--` | End of options. |
 | `--target aarch64-apple-darwin` | Use the [Mach-O linker](macho.md) instead. |
 | `--system ...` | Forward to the Clang driver instead. |
@@ -85,6 +91,25 @@ one dash: `-entry=SYM` is `--entry=SYM`, and `-export-dynamic` is
 also accepts `--target=TRIPLE` and `-target TRIPLE`. Native Linux links also search the conventional
 x86-64 Linux library directories. Cross links consult only explicit paths and
 `--sysroot`, never host Darwin directories, and nothing is downloaded.
+
+### Compiler drivers
+
+GCC, Clang and rustc run a linker with a complete command line: they name the
+startup objects, `libgcc` and the C library, and always pass `-m`. With `-m`,
+`keel link` therefore adds no runtime of its own, and `AS_NEEDED` in library
+scripts means `--as-needed`.
+
+These driver and build-system options are accepted and change nothing, because
+the output is already that way or because they only tune how a linker works:
+`--eh-frame-hdr`, `--enable-new-dtags`, `--allow-shlib-undefined`,
+`--no-copy-dt-needed-entries`, `--no-add-needed`, `--no-dynamic-linker`,
+`--sort-common`, `-O<N>`, `-EL`, `-rpath-link DIR`, and `-z` with `now`, `relro`,
+`noexecstack`, `separate-code`, `text`, `undefs` or `nostart-stop-gc`. Static
+output has no `GNU_RELRO` range, even with `-z relro`.
+
+`-plugin`, `-plugin-opt` and `-flto` are accepted because GCC passes the first
+two to every link, but no plugin runs: LLVM bitcode and GCC objects that hold
+only LTO data are errors.
 
 The library API is `keel_link::elf::link(&[Input], elf::Options)`, which returns
 image bytes and warnings without filesystem access. The CLI maps or reads the
@@ -280,7 +305,8 @@ object, target and section; compile that code with `-fPIE` or link with
   its buckets, with four symbols per bucket and 12 Bloom filter bits per
   symbol. `--hash-style=sysv` writes the SysV
   `.hash` table instead, and `--hash-style=both` writes both.
-- Every explicitly supplied shared library becomes `DT_NEEDED`, in input order.
+- Every explicitly supplied shared library becomes `DT_NEEDED`, in input order,
+  unless `--as-needed` applies to it and nothing uses it.
   Repeated SONAMEs coalesce; conflicting interfaces for one SONAME are errors.
   A library without a SONAME is named by its input basename. Transitive
   dependencies are left to the runtime loader.
@@ -297,7 +323,8 @@ object, target and section; compile that code with `-fPIE` or link with
   `INPUT`, `GROUP` and `AS_NEEDED` name the inputs, and `OUTPUT_FORMAT` and
   `OUTPUT_ARCH` are ignored. As in GNU ld, absolute names in a script found
   inside the sysroot are looked up inside the sysroot. Every listed DSO,
-  including one inside `AS_NEEDED`, becomes a `DT_NEEDED` entry. Other script
+  including one inside `AS_NEEDED`, becomes a `DT_NEEDED` entry unless `-m` is
+  given. Other script
   commands are errors.
 
 Use `$ORIGIN` to locate adjacent libraries, for example when cross-linking on

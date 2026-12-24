@@ -8,6 +8,9 @@ use std::path::{Path, PathBuf};
 pub(crate) enum ScriptItem {
     StartGroup,
     EndGroup,
+    /// `AS_NEEDED (`, and its closing parenthesis.
+    StartAsNeeded,
+    EndAsNeeded,
     Path(String),
     Library(String),
 }
@@ -89,11 +92,13 @@ pub(crate) fn parse_library_script(text: &str) -> Result<Option<Vec<ScriptItem>>
                     match tokens.get(at).copied() {
                         None => return Err(format!("unterminated `{command}`")),
                         Some(")") if depth == 0 => break,
-                        Some(")") => depth -= 1,
+                        Some(")") => {
+                            depth -= 1;
+                            items.push(ScriptItem::EndAsNeeded);
+                        }
                         Some(",") => {}
                         Some("AS_NEEDED") if tokens.get(at + 1) == Some(&"(") => {
-                            // Keel records every DSO as needed, so the
-                            // listed libraries are linked like plain inputs.
+                            items.push(ScriptItem::StartAsNeeded);
                             depth += 1;
                             at += 1;
                         }
@@ -246,7 +251,9 @@ mod tests {
                 StartGroup,
                 Path("/lib/x86_64-linux-gnu/libc.so.6".into()),
                 Path("/usr/lib/x86_64-linux-gnu/libc_nonshared.a".into()),
+                StartAsNeeded,
                 Path("/lib64/ld-linux-x86-64.so.2".into()),
+                EndAsNeeded,
                 EndGroup,
             ]
         );

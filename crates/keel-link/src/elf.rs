@@ -92,6 +92,10 @@ pub struct Options {
     pub pie: bool,
     /// Omit input `.debug_*` sections. Disabled by default.
     pub strip_debug: bool,
+    /// Omit `.symtab` and debug sections. Disabled by default.
+    pub strip_all: bool,
+    /// Which local symbols `.symtab` omits.
+    pub discard: Discard,
     /// Export every visible definition in `.dynsym`, not only those a linked
     /// shared library looks up. Disabled by default.
     pub export_dynamic: bool,
@@ -104,6 +108,18 @@ pub struct Options {
     pub shared: bool,
     /// The shared library's `DT_SONAME`.
     pub soname: Option<String>,
+}
+
+/// Which local symbols `.symtab` omits.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Discard {
+    /// `.L` temporaries in mergeable sections.
+    #[default]
+    Merged,
+    /// Every `.L` temporary.
+    Temporaries,
+    /// Every local symbol.
+    All,
 }
 
 /// Which hash tables let the loader look up symbols in `.dynsym`.
@@ -144,6 +160,8 @@ impl Default for Options {
             runpath: Vec::new(),
             pie: false,
             strip_debug: false,
+            strip_all: false,
+            discard: Discard::default(),
             export_dynamic: false,
             hash_style: HashStyle::default(),
             build_id: BuildId::default(),
@@ -583,7 +601,7 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
         relax::tls_general(&mut sections, &mut units, &globals)?;
         relax::tls_local(&mut sections, &mut units);
     }
-    let imports = plan_imports(
+    let mut imports = plan_imports(
         &units,
         &globals,
         &bounds,
@@ -592,6 +610,7 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
         options.shared,
         dynamic_output,
     )?;
+    let used = used_libraries(libraries, &mut imports);
     if options.relax_got {
         relax::got_loads(&mut sections, &mut units, &globals, &imports)?;
     }
@@ -647,6 +666,7 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
             &imports,
             definitions,
             libraries,
+            &used,
             &options,
             absolute + got.tls.relocation_count(&selected)? + relative.count(),
             &copied,
@@ -766,8 +786,9 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
     if let Some(header) = unwind_header {
         unwind::emit(&mut bytes, &sections, &unwind_sections, header, base)?;
     }
-    let debug = (!options.strip_debug).then(|| debug::Layout::new(&units));
-    let (shoff, section_headers) = placed.tables(&mut bytes, dynamic.as_ref(), debug.as_ref())?;
+    let debug = (!options.strip_debug && !options.strip_all).then(|| debug::Layout::new(&units));
+    let (shoff, section_headers) =
+        placed.tables(&mut bytes, dynamic.as_ref(), debug.as_ref(), &options)?;
     let phdrs = program_headers(
         &sections,
         &segments,
@@ -1840,6 +1861,28 @@ fn plan_imports<'a>(
     Ok(imports)
 }
 
+/// Whether `DT_NEEDED` lists each library. An as-needed library must provide
+/// an import that some reference requires. Weak imports from the others become
+/// lookups in whatever the loader has.
+fn used_libraries(
+    libraries: &[dynamic::Library<'_>],
+    imports: &mut BTreeMap<&str, dynamic::Import<'_>>,
+) -> Vec<bool> {
+    let mut used: Vec<_> = libraries.iter().map(|l| !l.as_needed).collect();
+    for import in imports.values().filter(|i| !i.weak) {
+        if let Some(library) = import.library {
+            used[library] = true;
+        }
+    }
+    for import in imports.values_mut() {
+        if import.library.is_some_and(|library| !used[library]) {
+            import.library = None;
+            import.version = None;
+        }
+    }
+    used
+}
+
 /// Adds a shared library's default-visibility definitions, which another
 /// module can preempt, as imports that keep their definition. Hidden and
 /// protected definitions bind locally.
@@ -2898,6 +2941,7 @@ impl<'a> Placed<'a> {
         bytes: &mut Vec<u8>,
         dynamic: Option<&dynamic::Dynamic>,
         debug: Option<&debug::Layout>,
+        options: &Options,
     ) -> Result<(u64, usize)> {
         let Self {
             sections,
@@ -2976,6 +3020,10 @@ impl<'a> Placed<'a> {
                 ".dynsym_shndx",
             )?;
         }
+        if options.strip_all {
+            let shoff = name_and_section_tables(bytes, &mut headers, names)?;
+            return Ok((shoff, headers.len()));
+        }
         let mut strings = vec![0];
         let mut symbols = vec![0; 24];
         let mut extended = vec![0u32];
@@ -3036,11 +3084,16 @@ impl<'a> Placed<'a> {
         for (ui, symbol) in local_symbols(units) {
             // GAS keeps `.L` temporaries only where relocations must name a
             // position in a mergeable section. GNU ld and LLD drop them.
-            if symbol.name.starts_with(".L")
-                && symbol
-                    .mapped_section(&units[ui].sections)
-                    .is_some_and(|i| sections[i].merge.is_some())
-            {
+            if match options.discard {
+                Discard::Merged => {
+                    symbol.name.starts_with(".L")
+                        && symbol
+                            .mapped_section(&units[ui].sections)
+                            .is_some_and(|i| sections[i].merge.is_some())
+                }
+                Discard::Temporaries => symbol.name.starts_with(".L"),
+                Discard::All => true,
+            } {
                 continue;
             }
             if let Some(entry) = record(ui, symbol.name, symbol, 0)? {
@@ -3304,6 +3357,16 @@ fn symbol_and_section_tables(
         sym_index,
         ".symtab_shndx",
     )?;
+    name_and_section_tables(bytes, headers, names)
+}
+
+/// Append .shstrtab and the section header table, and return the header table
+/// offset.
+fn name_and_section_tables(
+    bytes: &mut Vec<u8>,
+    headers: &mut Vec<[u8; 64]>,
+    mut names: Vec<u8>,
+) -> Result<u64> {
     let names_name = string(&mut names, ".shstrtab");
     let names_offset = bytes.len() as u64;
     bytes.extend_from_slice(&names);

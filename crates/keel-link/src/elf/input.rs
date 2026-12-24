@@ -96,6 +96,12 @@ fn symbols<'a>(metadata: &Metadata<'a>, plan: &Plan) -> Result<Symbols<'a>> {
         let Some(name) = *symbol.name.as_ref().map_err(Clone::clone)? else {
             continue;
         };
+        if symbol.common && name == "__gnu_lto_slim" {
+            return Err(
+                "GCC LTO object without machine code is unsupported; compile without -flto or with -ffat-lto-objects"
+                    .into(),
+            );
+        }
         if symbol.section == object::SymbolSection::Undefined {
             if !symbol.weak && !super::linker_owned(name) {
                 out.required.insert(name);
@@ -106,6 +112,12 @@ fn symbols<'a>(metadata: &Metadata<'a>, plan: &Plan) -> Result<Symbols<'a>> {
         }
     }
     Ok(out)
+}
+
+/// LLVM bitcode, plain or in its wrapper: what `clang -flto` writes.
+pub(super) fn lto_input(bytes: &[u8]) -> Option<&'static str> {
+    (bytes.starts_with(b"BC\xc0\xde") || bytes.starts_with(b"\xde\xc0\x17\x0b"))
+        .then_some("LLVM bitcode is unsupported; compile without -flto")
 }
 
 struct Member<'a> {
@@ -480,6 +492,8 @@ pub(super) fn prepare_requests<'a>(
 ) -> Result<Prepared<'a>> {
     let mut depth = 0usize;
     let mut whole = false;
+    let mut as_needed = false;
+    let mut states = Vec::new();
     let mut modes = Vec::with_capacity(requests.len());
     for request in requests {
         match request {
@@ -491,9 +505,15 @@ pub(super) fn prepare_requests<'a>(
             }
             Request::WholeArchive => whole = true,
             Request::NoWholeArchive => whole = false,
+            Request::AsNeeded => as_needed = true,
+            Request::NoAsNeeded => as_needed = false,
+            Request::PushState => states.push((whole, as_needed)),
+            Request::PopState => {
+                (whole, as_needed) = states.pop().ok_or("--pop-state without --push-state")?;
+            }
             Request::File { .. } => {}
         }
-        modes.push(whole);
+        modes.push((whole, as_needed));
     }
     if depth != 0 {
         return Err("--start-group without --end-group".into());
@@ -522,11 +542,16 @@ pub(super) fn prepare_requests<'a>(
                 }
                 continue;
             }
-            Request::WholeArchive | Request::NoWholeArchive => continue,
+            Request::WholeArchive
+            | Request::NoWholeArchive
+            | Request::AsNeeded
+            | Request::NoAsNeeded
+            | Request::PushState
+            | Request::PopState => continue,
             Request::File { name, bytes } => (name, bytes),
         };
         let input = Input { name, bytes };
-        let whole_archive = modes[index];
+        let (whole_archive, as_needed) = modes[index];
         let result = (|| -> Result<()> {
             if input.bytes.starts_with(b"!<arch>\n") || input.bytes.starts_with(b"!<thin>\n") {
                 if remaining[index].is_none() {
@@ -690,7 +715,9 @@ pub(super) fn prepare_requests<'a>(
                 }
                 visited[index] = true;
                 let file = ElfFile64::<object::Endianness>::parse(input.bytes).map_err(|e| {
-                    if object::File::parse(input.bytes).is_err()
+                    if let Some(message) = lto_input(input.bytes) {
+                        message.into()
+                    } else if object::File::parse(input.bytes).is_err()
                         && (input.bytes.windows(5).any(|w| w == b"GROUP")
                             || input.bytes.windows(5).any(|w| w == b"INPUT"))
                     {
@@ -700,10 +727,11 @@ pub(super) fn prepare_requests<'a>(
                     }
                 })?;
                 if file.kind() == object::ObjectKind::Dynamic {
-                    let library = Library::parse_file(input.name, input.bytes, file)?;
+                    let mut library = Library::parse_file(input.name, input.bytes, file)?;
+                    library.as_needed = as_needed;
                     if let Some(existing) = libraries
-                        .iter()
-                        .find(|l: &&Library| l.needed == library.needed)
+                        .iter_mut()
+                        .find(|l: &&mut Library| l.needed == library.needed)
                     {
                         if existing.exports != library.exports {
                             return Err(format!(
@@ -712,6 +740,7 @@ pub(super) fn prepare_requests<'a>(
                             )
                             .into());
                         }
+                        existing.as_needed &= as_needed;
                         return Ok(());
                     }
                     if let Some(name) = library.required.iter().find(|n| super::linker_owned(n)) {

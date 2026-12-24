@@ -240,3 +240,63 @@ fn invalid_soname_and_malformed_dynbss_alignment_are_rejected() {
     .to_string();
     assert!(err.contains("unsupported alignment"), "{err}");
 }
+
+/// The `DT_NEEDED` names of a dynamic image, in order.
+fn needed(bytes: &[u8]) -> Vec<String> {
+    let file = object::File::parse(bytes).unwrap();
+    let dynstr = file.section_by_name(".dynstr").unwrap().data().unwrap();
+    let table = file.section_by_name(".dynamic").unwrap().data().unwrap();
+    let word = |b: &[u8]| u64::from_le_bytes(b.try_into().unwrap());
+    table
+        .as_chunks::<16>()
+        .0
+        .iter()
+        .take_while(|e| word(&e[..8]) != 0)
+        .filter(|e| word(&e[..8]) == u64::from(object::elf::DT_NEEDED))
+        .map(|e| {
+            let name = &dynstr[word(&e[8..]) as usize..];
+            let end = name.iter().position(|&b| b == 0).unwrap();
+            String::from_utf8(name[..end].to_vec()).unwrap()
+        })
+        .collect()
+}
+
+#[test]
+fn as_needed_libraries_are_recorded_only_when_a_strong_reference_uses_them() {
+    use keel_link::elf_selection::{Request, Selection};
+    let library = |name: &str| {
+        let code = object(&format!(".text\n.globl {name}\n{name}: ret\n"));
+        shared(&[code], Some(&format!("lib{name}.so"))).unwrap()
+    };
+    let [used, weak, unused, plain] = ["used", "weak", "unused", "plain"].map(library);
+    let main =
+        object(".text\n.globl _start\n_start: call used@PLT\ncall weak@PLT\nret\n.weak weak\n");
+    let file = |name, bytes| Request::File { name, bytes };
+    let link = |requests: &[Request<'_>]| {
+        let selection = Selection::prepare(requests, "_start").unwrap();
+        needed(
+            &elf::link_selected(&selection, elf::Options::default())
+                .unwrap()
+                .bytes,
+        )
+    };
+    let requests = [
+        file("main.o", &main),
+        Request::PushState,
+        Request::AsNeeded,
+        file("used.so", &used),
+        file("weak.so", &weak),
+        file("unused.so", &unused),
+        Request::PopState,
+        file("plain.so", &plain),
+    ];
+    assert_eq!(link(&requests), ["libused.so", "libplain.so"]);
+    // An unconditional mention of the same library wins in either order.
+    let mut again = requests.to_vec();
+    again.push(file("unused.so", &unused));
+    assert_eq!(link(&again), ["libused.so", "libunused.so", "libplain.so"]);
+    assert_eq!(
+        Selection::prepare(&[Request::PopState], "_start").unwrap_err(),
+        "--pop-state without --push-state"
+    );
+}

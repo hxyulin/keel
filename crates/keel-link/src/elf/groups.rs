@@ -69,7 +69,10 @@ pub(super) struct Symbol<'a> {
 }
 impl<'a> Metadata<'a> {
     pub fn new(bytes: &'a [u8]) -> Result<Self> {
-        let file = File::parse(bytes).map_err(|e| e.to_string())?;
+        let file = File::parse(bytes).map_err(|e| match super::input::lto_input(bytes) {
+            Some(message) => message.to_owned(),
+            None => e.to_string(),
+        })?;
         Self::from_file(file)
     }
 

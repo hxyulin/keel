@@ -591,7 +591,7 @@ fn one_dash_long_options_and_target_spellings() {
         String::from_utf8_lossy(&output.stderr)
     );
     for (option, message) in [
-        ("-eh-frame-hdr", "option `-eh-frame-hdr`"),
+        ("-emit-relocs", "option `-emit-relocs`"),
         ("-Ttext=0x10000", "`-Ttext=0x10000`; set section addresses"),
         ("-Tdata=0x10000", "`-Tdata=0x10000`; set section addresses"),
         ("-Tbss=0x10000", "`-Tbss=0x10000`; set section addresses"),
@@ -664,6 +664,92 @@ fn one_dash_long_options_and_target_spellings() {
         images.push(std::fs::read(dir.join("program")).unwrap());
     }
     assert!(images.iter().all(|image| image == &images[0]));
+}
+
+/// GCC, Clang and rustc pass these options to every link. They describe what
+/// the output is like in any case, so the image does not change.
+#[test]
+fn compiler_driver_command_lines_link_like_plain_ones() {
+    let dir = keel_test_support::TempDir::new("elf-cli-driver");
+    let object =
+        keel_asm::x86::assemble_object(".text\n.globl _start, main\n_start:\nmain: ret\n").unwrap();
+    std::fs::write(dir.join("start.o"), &object).unwrap();
+    let link = |args: &[&str]| {
+        let output = invoke(dir.path(), &[&["link"], args].concat());
+        (
+            output.status.success(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
+    };
+    let image = || std::fs::read(dir.join("program")).unwrap();
+    let target = ["--target", "x86_64-unknown-linux-gnu"];
+    let base = ["start.o", "-o", "program"];
+    let (ok, stderr) = link(&[&target[..], &base].concat());
+    assert!(ok, "{stderr}");
+    let plain = image();
+    // `-m` selects the target, and an object that defines `main` without
+    // `_start` gets no runtime, because drivers name it themselves.
+    let driver = [
+        "-plugin",
+        "liblto_plugin.so",
+        "-plugin-opt=lto-wrapper",
+        "-plugin-opt=-pass-through=-lgcc",
+        "--eh-frame-hdr",
+        "-m",
+        "elf_x86_64",
+        "--hash-style=gnu",
+        "--as-needed",
+        "-dynamic-linker",
+        "/lib64/ld-linux-x86-64.so.2",
+        "-z",
+        "now",
+        "-zrelro",
+        "-z",
+        "noexecstack",
+        "-O1",
+        "--sort-common",
+        "--enable-new-dtags",
+        "-rpath-link",
+        "lib",
+        "--push-state",
+        "--no-as-needed",
+        "--pop-state",
+    ];
+    let (ok, stderr) = link(&[&driver[..], &base].concat());
+    assert!(ok, "{stderr}");
+    assert!(image() == plain);
+    // The same arguments from a response file.
+    std::fs::write(
+        dir.join("args"),
+        format!("{}\n'start.o' -o \"pro\"\\gram", driver.join(" ")),
+    )
+    .unwrap();
+    std::fs::remove_file(dir.join("program")).unwrap();
+    let (ok, stderr) = link(&["@args"]);
+    assert!(ok, "{stderr}");
+    assert!(image() == plain);
+
+    let bitcode = b"BC\xc0\xde\x35\x14\0\0";
+    std::fs::write(dir.join("bitcode.o"), bitcode).unwrap();
+    let slim = keel_asm::x86::assemble_object(".comm __gnu_lto_slim,1,1\n").unwrap();
+    std::fs::write(dir.join("slim.o"), slim).unwrap();
+    for (args, message) in [
+        (&["-m", "elf_i386"][..], "unsupported linker emulation"),
+        (
+            &["-maarch64linux", "--target", target[1]],
+            "but --target is",
+        ),
+        (&["-m", "elf_x86_64", "--pop-state"], "without --push-state"),
+        (
+            &["-m", "elf_x86_64", "-plugin"],
+            "--plugin requires a value",
+        ),
+        (&["-m", "elf_x86_64", "bitcode.o"], "LLVM bitcode"),
+        (&["-m", "elf_x86_64", "slim.o"], "GCC LTO object"),
+    ] {
+        let (ok, stderr) = link(args);
+        assert!(!ok && stderr.contains(message), "{args:?}: {stderr}");
+    }
 }
 
 /// With `-ffunction-sections -fdata-sections`, `--gc-sections` removes an

@@ -133,3 +133,40 @@ fn thread_local_debug_locations_are_module_offsets() {
     let file = object::File::parse(exe.bytes.as_slice()).unwrap();
     assert_eq!(read64(section(&file, ".debug_info"), 0), 16);
 }
+
+#[test]
+fn stripping_and_discarding_remove_the_requested_symbols() {
+    let input = super::object(
+        ".text\n.globl _start\n_start:\nlea rax, [rip+.Ltable]\nret\nhelper: ret\n\
+         .data\n.type .Ltable,@object\n.Ltable: .quad .Ltable\n\
+         .section .debug_info,\"\",@progbits\n.long 1\n",
+    );
+    let names = |options: elf::Options| {
+        let bytes = super::link_with("strip.o", std::slice::from_ref(&input), options)
+            .unwrap()
+            .bytes;
+        let file = object::File::parse(bytes.as_slice()).unwrap();
+        (
+            file.symbols()
+                .map(|s| s.name().unwrap().to_owned())
+                .filter(|n| !n.is_empty())
+                .collect::<Vec<_>>(),
+            file.section_by_name(".symtab").is_some(),
+            file.section_by_name(".debug_info").is_some(),
+        )
+    };
+    let discard = |discard| elf::Options {
+        discard,
+        ..Default::default()
+    };
+    assert!(names(elf::Options::default()).0.contains(&"helper".into()));
+    let (temporaries, _, debug) = names(discard(elf::Discard::Temporaries));
+    assert_eq!(temporaries, ["helper", "_start"]);
+    assert!(debug);
+    assert_eq!(names(discard(elf::Discard::All)).0, ["_start"]);
+    let strip_all = elf::Options {
+        strip_all: true,
+        ..Default::default()
+    };
+    assert_eq!(names(strip_all), (vec![], false, false));
+}

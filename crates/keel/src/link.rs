@@ -22,6 +22,7 @@ fn native_value_option(arg: &str) -> bool {
             | "-syslibroot"
             | "-L"
             | "-l"
+            | "-m"
             | "--require-export"
             | "--debug-map"
             | "--dsym"
@@ -30,7 +31,7 @@ fn native_value_option(arg: &str) -> bool {
             | "-dylib_install_name"
             | "-current_version"
             | "-compatibility_version"
-    )
+    ) || elf_option(arg).is_some_and(|(kind, _, value)| kind == ElfOption::Value && value.is_none())
 }
 
 fn system_selector(args: &[String]) -> Option<usize> {
@@ -135,6 +136,7 @@ pub(crate) fn split_target(args: &[String]) -> Result<(Target, Vec<String>), Str
 
     let mut native_args = Vec::new();
     let mut target = None;
+    let mut emulation = None;
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
         if arg == "--" {
@@ -150,6 +152,12 @@ pub(crate) fn split_target(args: &[String]) -> Result<(Target, Vec<String>), Str
             .or_else(|| arg.strip_prefix("-target="))
         {
             target = Some(parse_target(value)?);
+        } else if let Some(name) = match arg.as_str() {
+            "-m" => Some(iter.next().ok_or("-m requires an emulation name")?.as_str()),
+            _ => arg.strip_prefix("-m").filter(|n| elf_emulation(n).is_ok()),
+        } {
+            emulation = Some(elf_emulation(name)?);
+            native_args.extend(["-m".into(), name.into()]);
         } else {
             native_args.push(arg.clone());
             if native_value_option(arg)
@@ -159,7 +167,16 @@ pub(crate) fn split_target(args: &[String]) -> Result<(Target, Vec<String>), Str
             }
         }
     }
-    Ok((resolve_target(target)?, native_args))
+    if let (Some(target), Some(emulation)) = (target, emulation)
+        && target != emulation
+    {
+        return Err(format!(
+            "the -m emulation is for {}, but --target is {}",
+            emulation.triple(),
+            target.triple()
+        ));
+    }
+    Ok((resolve_target(target.or(emulation))?, native_args))
 }
 
 pub fn run(args: &[String]) -> Result<(), String> {
@@ -187,6 +204,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         };
     }
 
+    let args = &expand_response_files(args)?;
     let (target, native_args) = split_target(args)?;
     if let Some(machine) = keel_link::elf::Machine::for_target(target) {
         return run_elf(&native_args, machine);
@@ -639,37 +657,123 @@ fn append_elf_script(script: &mut Option<String>, path: &str) -> Result<(), Stri
     Ok(())
 }
 
-/// GNU ld long options, named without dashes, that one dash must not turn
-/// into a short option with an attached value (`-e`, `-T`, `-L`, `-l`).
-fn elf_long_option(arg: &str) -> bool {
-    let name = arg.split_once('=').map_or(arg, |(name, _)| name);
-    matches!(
-        name,
-        "entry"
-            | "script"
-            | "eh-frame-hdr"
-            | "emit-relocs"
-            | "enable-new-dtags"
-            | "end-group"
-            | "error-unresolved-symbols"
-            | "exclude-libs"
-            | "export-dynamic"
-            | "library"
-            | "library-path"
-            | "Tbss"
-            | "Tdata"
-            | "Ttext"
-            | "Ttext-segment"
-            | "Trodata-segment"
-            | "Tldata-segment"
-            | "pie"
-            | "no-pie"
-            | "strip-debug"
-            | "hash-style"
-            | "build-id"
-            | "shared"
-            | "soname"
-    )
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ElfOption {
+    /// Takes no value.
+    Flag,
+    /// Takes a value, after `=` or as the next argument.
+    Value,
+    /// Takes a value only after `=`.
+    Inline,
+    /// Asks for what the linker does anyway, or tunes how another linker
+    /// works without changing what the output does.
+    Ignored,
+    /// `Ignored`, with a value.
+    IgnoredValue,
+}
+
+/// Splits a GNU ld long option into its kind, its two-dash name and the value
+/// after `=`. GNU ld lets these names take one dash, so they must not be read
+/// as a short option with an attached value (`-e`, `-T`, `-L`, `-l`).
+fn elf_option(arg: &str) -> Option<(ElfOption, String, Option<&str>)> {
+    use ElfOption::*;
+    let rest = arg.strip_prefix('-')?;
+    let rest = rest.strip_prefix('-').unwrap_or(rest);
+    let (name, value) = match rest.split_once('=') {
+        Some((name, value)) => (name, Some(value)),
+        None => (rest, None),
+    };
+    let kind = match name {
+        "Bdynamic" | "Bstatic" | "as-needed" | "no-as-needed" | "pop-state" | "push-state"
+        | "build-id" | "end-group" | "export-dynamic" | "gc-sections" | "merge-constants"
+        | "no-export-dynamic" | "no-gc-sections" | "no-merge-constants" | "no-pie"
+        | "no-relax-got" | "no-whole-archive" | "nostartfiles" | "nostdlib" | "pie"
+        | "relax-got" | "relocatable" | "shared" | "start-group" | "static" | "strip-debug"
+        | "strip-all" | "discard-all" | "discard-locals" | "whole-archive"
+            if value.is_none() =>
+        {
+            Flag
+        }
+        "dynamic-linker" | "entry" | "library" | "library-path" | "rpath" | "script" | "soname"
+        | "sysroot" => Value,
+        "build-id" | "hash-style" | "Tbss" | "Tdata" | "Ttext" | "Ttext-segment"
+        | "Trodata-segment" | "Tldata-segment" => Inline,
+        "EL"
+        | "allow-shlib-undefined"
+        | "eh-frame-hdr"
+        | "enable-new-dtags"
+        | "no-add-needed"
+        | "no-copy-dt-needed-entries"
+        | "no-dynamic-linker"
+        | "sort-common"
+        | "flto"
+            if value.is_none() =>
+        {
+            Ignored
+        }
+        "plugin" | "rpath-link" => IgnoredValue,
+        "plugin-opt" => IgnoredValue,
+        // Options that only exist to be rejected by their full name.
+        "emit-relocs" | "error-unresolved-symbols" | "exclude-libs" => Inline,
+        _ => return None,
+    };
+    Some((kind, format!("--{name}"), value))
+}
+
+/// The target of a GNU ld emulation name (`-m NAME`).
+fn elf_emulation(name: &str) -> Result<Target, String> {
+    match name {
+        "elf_x86_64" => Ok(Target::X86_64LinuxGnu),
+        "aarch64linux" | "aarch64elf" => Ok(Target::Aarch64LinuxGnu),
+        _ => Err(format!("unsupported linker emulation `{name}`")),
+    }
+}
+
+/// Replaces each `@FILE` argument with the arguments in FILE, as GNU ld does:
+/// whitespace separates them, quotes group and a backslash escapes. An
+/// argument whose file does not exist stays as it is.
+fn expand_response_files(args: &[String]) -> Result<Vec<String>, String> {
+    fn expand(args: Vec<String>, depth: usize, out: &mut Vec<String>) -> Result<(), String> {
+        for arg in args {
+            let Some(path) = arg.strip_prefix('@').filter(|p| Path::new(p).is_file()) else {
+                out.push(arg);
+                continue;
+            };
+            if depth == 8 {
+                return Err(format!("{path}: response files nest too deeply"));
+            }
+            let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+            expand(response_arguments(&text), depth + 1, out)?;
+        }
+        Ok(())
+    }
+    if !args.iter().any(|a| a.starts_with('@')) {
+        return Ok(args.to_vec());
+    }
+    let mut out = Vec::new();
+    expand(args.to_vec(), 0, &mut out)?;
+    Ok(out)
+}
+
+fn response_arguments(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut current: Option<String> = None;
+    let mut quote = None;
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (_, '\\') => current.get_or_insert_default().extend(chars.next()),
+            (Some(q), c) if c == q => quote = None,
+            (None, '"' | '\'') => {
+                quote = Some(c);
+                current.get_or_insert_default();
+            }
+            (None, c) if c.is_whitespace() => out.extend(current.take()),
+            _ => current.get_or_insert_default().push(c),
+        }
+    }
+    out.extend(current);
+    out
 }
 
 /// Parses an ELF `--build-id=STYLE` value.
@@ -694,7 +798,29 @@ fn elf_build_id(style: &str) -> Result<keel_link::elf::BuildId, String> {
     }
 }
 
+/// Applies a `-z KEYWORD` option.
+fn elf_keyword(keyword: &str, options: &mut keel_link::elf::Options) -> Result<(), String> {
+    match keyword {
+        // Output is laid out, bound and protected this way in any case.
+        "noexecstack" | "nostart-stop-gc" | "now" | "relro" | "separate-code" | "text"
+        | "undefs" => {}
+        _ => {
+            let Some(size) = keyword.strip_prefix("max-page-size=") else {
+                return Err(format!("unsupported native ELF -z option `{keyword}`"));
+            };
+            let page = match size.strip_prefix("0x") {
+                Some(hex) => u64::from_str_radix(hex, 16),
+                None => size.parse(),
+            };
+            options.max_page_size =
+                Some(page.map_err(|_| format!("invalid maximum page size `{size}`"))?);
+        }
+    }
+    Ok(())
+}
+
 fn run_elf(args: &[String], machine: keel_link::elf::Machine) -> Result<(), String> {
+    use keel_link::elf::Discard;
     use keel_link::elf_selection::{Request as SelectionRequest, Selection};
     enum Request {
         Path(PathBuf, Option<Source>),
@@ -712,50 +838,50 @@ fn run_elf(args: &[String], machine: keel_link::elf::Machine) -> Result<(), Stri
     let mut force_static = false;
     let mut static_libraries = false;
     let mut group_depth = 0usize;
+    // The `-Bstatic` setting saved by each `--push-state`.
+    let mut states = Vec::new();
     let mut relocatable = false;
+    // Compiler drivers always pass `-m` and name every runtime input
+    // themselves, so nothing is added to their command lines.
+    let mut driver = false;
     let mut nostdlib = false;
     let mut nostartfiles = false;
     let mut pie = None;
     let mut args = args.iter();
     while let Some(original) = args.next() {
-        // Like GNU ld, read a known multi-letter option after one dash as the
-        // long option before trying short prefixes: `-export-dynamic` is not
-        // `-e xport-dynamic`.
-        let long;
-        let arg = match original.strip_prefix('-') {
-            Some(rest) if !rest.starts_with('-') && elf_long_option(rest) => {
-                long = format!("-{original}");
-                &long
+        let parsed = elf_option(original);
+        let (arg, inline) = match &parsed {
+            Some((ElfOption::Ignored, ..)) => continue,
+            Some((ElfOption::IgnoredValue, name, inline)) => {
+                if inline.is_none() && args.next().is_none() {
+                    return Err(format!("{name} requires a value"));
+                }
+                continue;
             }
-            _ => original,
+            Some((_, name, inline)) => (name.as_str(), *inline),
+            None => (original.as_str(), None),
         };
-        match arg.as_str() {
-            "-o" => output = args.next().ok_or("-o requires a path")?.into(),
+        let mut value = || {
+            inline
+                .map(str::to_owned)
+                .or_else(|| args.next().cloned())
+                .ok_or_else(|| format!("{arg} requires a value"))
+        };
+        match arg {
+            "-o" => output = value()?.into(),
             "-e" | "--entry" => {
-                options.entry = args.next().ok_or("--entry requires a symbol")?.clone();
+                options.entry = value()?;
                 options.entry_override = Some(options.entry.clone());
             }
-            "-z" => {
-                let value = args.next().ok_or("-z requires an option")?;
-                if let Some(size) = value.strip_prefix("max-page-size=") {
-                    let page = if let Some(hex) = size.strip_prefix("0x") {
-                        u64::from_str_radix(hex, 16)
-                    } else {
-                        size.parse()
-                    };
-                    options.max_page_size =
-                        Some(page.map_err(|_| format!("invalid maximum page size `{size}`"))?);
-                } else if value != "noexecstack" {
-                    return Err(format!("unsupported native ELF -z option `{value}`"));
-                }
+            "-m" => {
+                value()?;
+                driver = true;
             }
-            "-T" | "--script" => {
-                let path = args.next().ok_or("--script requires a path")?;
-                append_elf_script(&mut options.script, path)?;
-            }
+            "-z" => elf_keyword(&value()?, &mut options)?,
+            "-T" | "--script" => append_elf_script(&mut options.script, &value()?)?,
             "-r" | "--relocatable" => relocatable = true,
-            "-nostdlib" => nostdlib = true,
-            "-nostartfiles" => nostartfiles = true,
+            "--nostdlib" => nostdlib = true,
+            "--nostartfiles" => nostartfiles = true,
             "--pie" => pie = Some(true),
             "--no-pie" => pie = Some(false),
             "--whole-archive" => requests.push(Request::Control(SelectionRequest::WholeArchive)),
@@ -772,23 +898,37 @@ fn run_elf(args: &[String], machine: keel_link::elf::Machine) -> Result<(), Stri
                     .ok_or("--end-group without --start-group")?;
                 requests.push(Request::Control(SelectionRequest::EndGroup));
             }
+            "--as-needed" => requests.push(Request::Control(SelectionRequest::AsNeeded)),
+            "--no-as-needed" => requests.push(Request::Control(SelectionRequest::NoAsNeeded)),
+            "--push-state" => {
+                states.push(static_libraries);
+                requests.push(Request::Control(SelectionRequest::PushState));
+            }
+            "--pop-state" => {
+                static_libraries = states.pop().ok_or("--pop-state without --push-state")?;
+                requests.push(Request::Control(SelectionRequest::PopState));
+            }
             "--gc-sections" => options.gc_sections = true,
             "--no-gc-sections" => options.gc_sections = false,
             "--merge-constants" => options.merge_constants = true,
             "--no-merge-constants" => options.merge_constants = false,
             "-S" | "--strip-debug" => options.strip_debug = true,
+            "-s" | "--strip-all" => options.strip_all = true,
+            "-x" | "--discard-all" => options.discard = Discard::All,
+            "-X" | "--discard-locals" => options.discard = Discard::Temporaries,
             "-E" | "--export-dynamic" => options.export_dynamic = true,
             "--no-export-dynamic" => options.export_dynamic = false,
-            "--build-id" => options.build_id = keel_link::elf::BuildId::Sha1,
             "--shared" => options.shared = true,
-            "--soname" | "-h" => {
-                options.soname = Some(args.next().ok_or("--soname requires a name")?.clone())
+            "--soname" | "-h" => options.soname = Some(value()?),
+            "--build-id" => {
+                options.build_id = match inline {
+                    Some(style) => elf_build_id(style)?,
+                    None => keel_link::elf::BuildId::Sha1,
+                }
             }
-            a if a.starts_with("--soname=") => options.soname = Some(a[9..].into()),
-            a if a.starts_with("--build-id=") => options.build_id = elf_build_id(&a[11..])?,
-            a if a.starts_with("--hash-style=") => {
+            "--hash-style" => {
                 use keel_link::elf::HashStyle;
-                options.hash_style = match &a[13..] {
+                options.hash_style = match inline.unwrap_or_default() {
                     "sysv" => HashStyle::Sysv,
                     "gnu" => HashStyle::Gnu,
                     "both" => HashStyle::Both,
@@ -797,56 +937,40 @@ fn run_elf(args: &[String], machine: keel_link::elf::Machine) -> Result<(), Stri
             }
             "--relax-got" => options.relax_got = true,
             "--no-relax-got" => options.relax_got = false,
-            "--dynamic-linker" => {
-                options.interpreter = args
-                    .next()
-                    .ok_or("--dynamic-linker requires a path")?
-                    .clone()
-            }
-            "--rpath" | "-rpath" => options
-                .runpath
-                .push(args.next().ok_or("--rpath requires a path")?.clone()),
-            "--sysroot" => {
-                sysroot = Some(PathBuf::from(
-                    args.next().ok_or("--sysroot requires a directory")?,
-                ))
-            }
-            "-L" => directories.push(PathBuf::from(args.next().ok_or("-L requires a directory")?)),
-            "-l" => requests.push(Request::Library(
-                args.next().ok_or("-l requires a library")?.clone(),
-                static_libraries,
-            )),
-            "--static" | "-static" => force_static = true,
-            "-Bstatic" => static_libraries = true,
-            "-Bdynamic" => static_libraries = false,
+            "--dynamic-linker" => options.interpreter = value()?,
+            "--rpath" => options.runpath.push(value()?),
+            "--sysroot" => sysroot = Some(PathBuf::from(value()?)),
+            "-L" | "--library-path" => directories.push(PathBuf::from(value()?)),
+            "-l" | "--library" => requests.push(Request::Library(value()?, static_libraries)),
+            "--static" => force_static = true,
+            "--Bstatic" => static_libraries = true,
+            "--Bdynamic" => static_libraries = false,
             "--" => {
                 requests.extend(args.map(|a| Request::Path(a.into(), None)));
                 break;
             }
-            a if ["--Ttext", "--Tdata", "--Tbss"].iter().any(|o| {
-                a.strip_prefix(o)
-                    .is_some_and(|v| v.is_empty() || v.starts_with('='))
-            }) =>
-            {
+            "--Ttext" | "--Tdata" | "--Tbss" => {
                 return Err(format!(
                     "unsupported native ELF linker option `{original}`; set section addresses in a linker script (-T)"
                 ));
             }
-            a if a.starts_with("--entry=") => {
-                options.entry = a[8..].into();
-                options.entry_override = Some(options.entry.clone());
+            _ if parsed.is_some() => {
+                return Err(format!("unsupported native ELF linker option `{original}`"));
             }
             a if a.starts_with("-e") => {
                 options.entry = a[2..].into();
                 options.entry_override = Some(options.entry.clone());
             }
-            a if a.starts_with("--script=") => append_elf_script(&mut options.script, &a[9..])?,
+            a if a.starts_with("-z") => elf_keyword(&a[2..], &mut options)?,
             a if a.starts_with("-T") => append_elf_script(&mut options.script, &a[2..])?,
             a if a.starts_with("-L") => directories.push(PathBuf::from(&a[2..])),
             a if a.starts_with("-l") => {
                 requests.push(Request::Library(a[2..].into(), static_libraries))
             }
-            a if a.starts_with("--sysroot=") => sysroot = Some(a[10..].into()),
+            // An optimization level for the linker's own work.
+            a if a
+                .strip_prefix("-O")
+                .is_some_and(|n| n.parse::<u8>().is_ok()) => {}
             a if a.starts_with('-') => {
                 return Err(format!("unsupported native ELF linker option `{original}`"));
             }
@@ -918,6 +1042,7 @@ fn run_elf(args: &[String], machine: keel_link::elf::Machine) -> Result<(), Stri
         request: Request,
         directories: &[PathBuf],
         sysroot: Option<&Path>,
+        driver: bool,
         out: &mut Vec<Request>,
         depth: usize,
     ) -> Result<(), String> {
@@ -956,6 +1081,16 @@ fn run_elf(args: &[String], machine: keel_link::elf::Machine) -> Result<(), Stri
             let request = match item {
                 ScriptItem::StartGroup => Request::Control(SelectionRequest::StartGroup),
                 ScriptItem::EndGroup => Request::Control(SelectionRequest::EndGroup),
+                ScriptItem::StartAsNeeded => {
+                    out.push(Request::Control(SelectionRequest::PushState));
+                    if !driver {
+                        // Outside driver command lines, every library that a
+                        // script lists is recorded as needed.
+                        continue;
+                    }
+                    Request::Control(SelectionRequest::AsNeeded)
+                }
+                ScriptItem::EndAsNeeded => Request::Control(SelectionRequest::PopState),
                 ScriptItem::Library(name) => Request::Library(name, static_only),
                 ScriptItem::Path(name) => {
                     let named = PathBuf::from(&name);
@@ -977,13 +1112,20 @@ fn run_elf(args: &[String], machine: keel_link::elf::Machine) -> Result<(), Stri
                     )
                 }
             };
-            resolve(request, directories, sysroot, out, depth + 1)?;
+            resolve(request, directories, sysroot, driver, out, depth + 1)?;
         }
         Ok(())
     }
     let mut resolved = Vec::new();
     for request in requests {
-        resolve(request, &directories, sysroot.as_deref(), &mut resolved, 0)?;
+        resolve(
+            request,
+            &directories,
+            sysroot.as_deref(),
+            driver,
+            &mut resolved,
+            0,
+        )?;
     }
     let mut requests = resolved;
     let named = |requests: &[Request], names: &[&str]| {
@@ -1012,6 +1154,7 @@ fn run_elf(args: &[String], machine: keel_link::elf::Machine) -> Result<(), Stri
     // A shared library gets the C runtime objects and C library that
     // `gcc -shared` adds, without a program entry.
     let hosted = !relocatable
+        && !driver
         && !nostdlib
         && !force_static
         && options.script.is_none()
@@ -1062,6 +1205,7 @@ fn run_elf(args: &[String], machine: keel_link::elf::Machine) -> Result<(), Stri
                 Request::Library("c".into(), false),
                 &directories,
                 sysroot.as_deref(),
+                driver,
                 &mut requests,
                 0,
             )?;
@@ -1080,7 +1224,8 @@ fn run_elf(args: &[String], machine: keel_link::elf::Machine) -> Result<(), Stri
         .collect::<Vec<_>>();
     // Concrete glibc input opts into the runtime libraries a C driver supplies.
     // Keep raw freestanding and relocatable links independent of host libraries.
-    if !force_static
+    if !driver
+        && !force_static
         && !relocatable
         && paths
             .iter()
@@ -1125,7 +1270,7 @@ fn run_elf(args: &[String], machine: keel_link::elf::Machine) -> Result<(), Stri
             paths.push(Some(path));
         }
     }
-    if !force_static && !relocatable {
+    if !driver && !force_static && !relocatable {
         // The glibc and libm linker scripts also name these companions. Some
         // runtime-only sysroots omit them, so discover them when available and
         // leave missing symbol diagnostics to normal resolution otherwise.

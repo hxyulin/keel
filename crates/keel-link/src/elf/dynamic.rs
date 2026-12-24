@@ -25,6 +25,8 @@ pub(super) struct Library<'data> {
     // Includes weak and preemptible defined symbols, but not locally bound
     // definitions. None may lose a selected executable property provider.
     pub references: BTreeSet<&'data str>,
+    /// Whether `DT_NEEDED` lists the library only when it is used.
+    pub as_needed: bool,
 }
 impl<'data> Library<'data> {
     pub fn parse_file(
@@ -173,6 +175,7 @@ impl<'data> Library<'data> {
             exports,
             required,
             references,
+            as_needed: false,
         })
     }
 }
@@ -462,7 +465,8 @@ pub(super) struct Dynamic<'a> {
     headers: Vec<Header>,
     strings: Vec<u8>,
     symbol_names: crate::fx::Map<&'a str, u32>,
-    needed: Vec<u32>,
+    /// The `.dynstr` offset of each library's name, unless it is unused.
+    needed: Vec<Option<u32>>,
     runpath: Option<u32>,
     /// `(version_index, dynstr_offset)` per `(library, version)`.
     versions: BTreeMap<(usize, &'a str), (u16, u32)>,
@@ -484,6 +488,7 @@ impl<'a> Dynamic<'a> {
         imports: &BTreeMap<&'a str, Import<'a>>,
         definitions: Vec<Definition<'a>>,
         libraries: &[Library<'a>],
+        used: &[bool],
         options: &super::Options,
         absolute_relocations: usize,
         copied: &BTreeSet<&'a str>,
@@ -559,7 +564,8 @@ impl<'a> Dynamic<'a> {
         let mut strings = vec![0];
         let needed = libraries
             .iter()
-            .map(|l| string(&mut strings, &l.needed))
+            .zip(used)
+            .map(|(l, used)| used.then(|| string(&mut strings, &l.needed)))
             .collect::<Vec<_>>();
         let runpath = (!runpath.is_empty()).then(|| string(&mut strings, &runpath.join(":")));
         let soname = options.soname.as_ref().map(|s| string(&mut strings, s));
@@ -768,7 +774,7 @@ impl<'a> Dynamic<'a> {
         );
         // DT_NEEDED + SONAME + hash tables + seven basic tags + DT_DEBUG +
         // version tags + RUNPATH + DT_FLAGS + DT_FLAGS_1 + NULL.
-        let count = libraries.len()
+        let count = needed.iter().flatten().count()
             + usize::from(soname.is_some())
             + usize::from(hash.is_some())
             + usize::from(gnu_hash.is_some())
@@ -1036,7 +1042,11 @@ impl<'a> Dynamic<'a> {
             let length = 16 + entries.len() * 16;
             put16(bytes, cursor, 1);
             put16(bytes, cursor + 2, entries.len() as u16);
-            put32(bytes, cursor + 4, self.needed[*lib]);
+            put32(
+                bytes,
+                cursor + 4,
+                self.needed[*lib].ok_or("versioned import from an unused library")?,
+            );
             put32(bytes, cursor + 8, 16);
             put32(
                 bytes,
@@ -1068,6 +1078,7 @@ impl<'a> Dynamic<'a> {
         let mut tags = self
             .needed
             .iter()
+            .flatten()
             .map(|n| (1, u64::from(*n)))
             .collect::<Vec<_>>();
         tags.extend(self.hash.map(|i| (4, self.base + sections[i].offset)));

@@ -15,6 +15,15 @@ pub enum Request<'a> {
     StartGroup,
     /// End the most recent group.
     EndGroup,
+    /// List subsequent shared libraries in `DT_NEEDED` only when a strong
+    /// reference from a selected object binds to them.
+    AsNeeded,
+    /// List subsequent shared libraries unconditionally, the default.
+    NoAsNeeded,
+    /// Save the whole-archive and as-needed settings.
+    PushState,
+    /// Restore the most recently saved settings.
+    PopState,
 }
 
 /// Selected objects and shared libraries, borrowing the original input storage.
