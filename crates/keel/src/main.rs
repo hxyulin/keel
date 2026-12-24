@@ -140,7 +140,15 @@ fn main() -> ExitCode {
     #[cfg(feature = "profile-with-tracy")]
     let _client = tracy_client::Client::start();
     profiling::register_thread!("keel");
-    match run(std::env::args().skip(1).collect()) {
+    let mut args = std::env::args();
+    let program = args.next().unwrap_or_default();
+    let args = args.collect();
+    let result = if link::is_ld(&program) {
+        link::run_as_ld(args)
+    } else {
+        run(args)
+    };
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
             eprintln!("keel: {message}");

@@ -179,6 +179,68 @@ pub(crate) fn split_target(args: &[String]) -> Result<(Target, Vec<String>), Str
     Ok((resolve_target(target.or(emulation))?, native_args))
 }
 
+/// Whether the name that started this program is that of a linker, which a
+/// link to `keel` gives it.
+pub(crate) fn is_ld(program: &str) -> bool {
+    let name = Path::new(program).file_name();
+    name.is_some_and(|name| name == "ld" || name == "ld.keel")
+}
+
+/// Links as GNU ld does: for the host unless `-m` names a target, and with
+/// only the inputs that the command line names.
+pub(crate) fn run_as_ld(args: Vec<String>) -> Result<(), String> {
+    let mut args = expand_response_files(&args)?;
+    // Configuration scripts look for these words. libtool takes " 0." for the
+    // version of an old GNU ld, so no space precedes the version.
+    let version = concat!(
+        "keel-",
+        env!("CARGO_PKG_VERSION"),
+        " (compatible with GNU ld)"
+    );
+    let has = |names: &[&str]| args.iter().any(|a| names.contains(&a.as_str()));
+    if has(&["--version", "-version"]) {
+        println!("{version}");
+        return Ok(());
+    }
+    if has(&["--help", "-help"]) {
+        println!(
+            "{version}\nusage: ld.keel [options] file...\n\
+             ld.keel: supported targets: elf64-x86-64 elf64-littleaarch64"
+        );
+        return Ok(());
+    }
+    let emulation = |a: &String| {
+        let name = a.strip_prefix("-m");
+        name.is_some_and(|name| name.is_empty() || elf_emulation(name).is_ok())
+    };
+    let verbose = args.len();
+    args.retain(|a| !matches!(a.as_str(), "-v" | "-V"));
+    if args.len() != verbose {
+        println!("{version}");
+        // Only `-m` is left when a script asks for the version of `$LD`.
+        let rest =
+            args.iter()
+                .position(emulation)
+                .map_or(0, |i| if args[i] == "-m" { 2 } else { 1 });
+        if args.len() <= rest {
+            return Ok(());
+        }
+    }
+    if !args.iter().any(emulation) {
+        let host = match resolve_target(None)? {
+            Target::X86_64LinuxGnu => "elf_x86_64",
+            Target::Aarch64LinuxGnu => "aarch64linux",
+            _ => {
+                return Err(
+                    "this host has no ELF target; pass -m elf_x86_64 or -m aarch64linux".into(),
+                );
+            }
+        };
+        args.insert(0, format!("-m{host}"));
+    }
+    run(&args)
+}
+
 pub fn run(args: &[String]) -> Result<(), String> {
     // Only the Keel prefix selects the route. Once selected, Clang owns the
     // opaque argument surface (including response/config files and environment).

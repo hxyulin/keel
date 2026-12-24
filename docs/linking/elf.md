@@ -106,6 +106,18 @@ startup objects, `libgcc` and the C library, and always pass `-m`. With `-m`,
 `keel link` therefore adds no runtime of its own, and `AS_NEEDED` in library
 scripts means `--as-needed`.
 
+A link to `keel` named `ld.keel` or `ld` is that linker. It targets the host
+when the command line has no `-m`, and answers `--version`, `-v` and `--help`
+in the form that CMake, Meson and libtool look for:
+
+```sh
+ln -s "$PWD/target/release/keel" ~/bin/ld.keel   # a directory in PATH
+clang -fuse-ld=keel hello.c -o hello
+ln -s "$PWD/target/release/keel" tools/ld        # GCC knows no other name
+gcc -Btools hello.c -o hello
+RUSTFLAGS="-Clinker=clang -Clink-arg=-fuse-ld=keel" cargo build
+```
+
 These driver and build-system options are accepted and change nothing, because
 the output is already that way or because they only tune how a linker works:
 `--eh-frame-hdr`, `--allow-shlib-undefined`, `--no-copy-dt-needed-entries`,

@@ -1483,3 +1483,48 @@ int main(void) {
         );
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn a_link_named_ld_answers_what_build_tools_ask() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("elf-ld-name");
+    std::fs::create_dir_all(&dir).unwrap();
+    let object = keel_asm::x86::assemble_object(
+        ".text\n.globl _start\n_start:\nmov eax,60\nxor edi,edi\nsyscall\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("start.o"), object).unwrap();
+    for name in ["ld", "ld.keel"] {
+        let program = dir.join(name);
+        let _ = std::fs::remove_file(&program);
+        std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_keel"), &program).unwrap();
+        let invoke = |args: &[&str]| {
+            let output = Command::new(&program)
+                .current_dir(&dir)
+                .args(args)
+                .output()
+                .unwrap();
+            let error = String::from_utf8_lossy(&output.stderr);
+            assert!(output.status.success(), "{args:?}: {error}");
+            String::from_utf8(output.stdout).unwrap()
+        };
+        for options in [
+            &["--version"][..],
+            &["-v"],
+            &["-V"],
+            &["-m", "elf_x86_64", "-v"],
+            &["-melf_x86_64", "-v"],
+        ] {
+            let version = invoke(options);
+            assert!(version.contains("GNU ld"), "{version}");
+            // libtool reads these as GNU ld before 2.11.
+            assert!(!version.contains(" 0.") && !version.contains(" 1."));
+        }
+        assert!(invoke(&["--help"]).contains(": supported targets: elf"));
+        // An unknown program name would be read as a subcommand.
+        invoke(&["-m", "elf_x86_64", "-o", "program", "start.o"]);
+        assert!(invoke(&["-v", "-melf_x86_64", "-o", "program", "start.o"]).contains("GNU ld"));
+        let image = std::fs::read(dir.join("program")).unwrap();
+        assert_eq!(&image[..4], b"\x7fELF");
+    }
+}
