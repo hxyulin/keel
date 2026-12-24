@@ -40,7 +40,7 @@ impl crate::Pass for PrivateAggregateCleanup {
     }
 }
 
-const CLEANUP: &[&dyn crate::Pass] = &[
+pub(crate) const CLEANUP: &[&dyn crate::Pass] = &[
     &crate::BuiltinPass::new(
         "stack-forward",
         "forward stack values without pointer reinterpretation",
@@ -200,7 +200,7 @@ fn insert(f: &mut Function, at: InsertPoint, d: InstData) -> Value {
     let i = f.insert_inst(at, d);
     f.first_result(i)
 }
-fn offset(f: &mut Function, at: InsertPoint, base: Value) -> Value {
+pub(crate) fn offset(f: &mut Function, at: InsertPoint, base: Value) -> Value {
     let eight = insert(f, at, InstData::iconst(Type::I64, 8));
     insert(
         f,
@@ -211,7 +211,7 @@ fn offset(f: &mut Function, at: InsertPoint, base: Value) -> Value {
         },
     )
 }
-fn flags() -> MemoryFlags {
+pub(crate) fn flags() -> MemoryFlags {
     MemoryFlags {
         align: 8,
         ..MemoryFlags::default()
@@ -372,36 +372,7 @@ fn run_scoped(m: &mut Module, enabled: &dyn Fn(&Function) -> bool) -> usize {
             })
             .collect();
         for (i, args, p) in calls {
-            let at = InsertPoint::Before(i);
-            let mut new = Vec::new();
-            for (v, split) in args.iter().copied().zip(p.split) {
-                if split {
-                    // Byval supplies bytes, not an explicit source-address
-                    // alignment promise. Only the fresh home is known aligned.
-                    let lo = insert(
-                        f,
-                        at,
-                        InstData::Load {
-                            ty: Type::I64,
-                            addr: v,
-                            flags: MemoryFlags::default(),
-                        },
-                    );
-                    let hi_addr = offset(f, at, v);
-                    let hi = insert(
-                        f,
-                        at,
-                        InstData::Load {
-                            ty: Type::I64,
-                            addr: hi_addr,
-                            flags: MemoryFlags::default(),
-                        },
-                    );
-                    new.extend([lo, hi]);
-                } else {
-                    new.push(v);
-                }
-            }
+            let new = load_words(f, i, &args, &p.split);
             if let InstData::Call { args, .. } = f.inst_data_mut(i) {
                 *args = new.into();
             }
@@ -416,92 +387,127 @@ fn run_scoped(m: &mut Module, enabled: &dyn Fn(&Function) -> bool) -> usize {
         let Some(p) = plans.get(&f.name) else {
             continue;
         };
-        let entry = f.entry_block().unwrap();
-        let at = InsertPoint::Before(f.block_insts(entry)[0]);
-        let prefix = f.block_insts(entry).to_vec();
-        let mut homes = FxHashMap::default();
-        let old = f.block_params(entry).to_vec();
-        for index in (0..old.len()).rev() {
-            f.remove_block_param(entry, index);
-        }
-        for ((v, split), param) in old.into_iter().zip(&p.split).zip(&p.old.params) {
-            if *split {
-                let lo = f.append_block_param(entry, Type::I64);
-                let hi = f.append_block_param(entry, Type::I64);
-                let slot = f.create_stack_slot(16, 8);
-                let base = insert(f, at, InstData::StackAddr { slot });
-                f.insert_inst(
-                    at,
-                    InstData::Store {
-                        addr: base,
-                        value: lo,
-                        flags: flags(),
-                    },
-                );
-                let hi_addr = offset(f, at, base);
-                f.insert_inst(
-                    at,
-                    InstData::Store {
-                        addr: hi_addr,
-                        value: hi,
-                        flags: flags(),
-                    },
-                );
-                homes.insert(base, ([lo, hi], 0usize));
-                if f.resolve(v) == v {
-                    f.replace_all_uses(v, base);
-                }
-            } else {
-                let new = f.append_block_param(entry, param.ty);
-                // Dead/aliased original entry parameters need no substitution.
-                if f.resolve(v) == v {
-                    f.replace_all_uses(v, new);
-                }
-            }
-        }
-        // Forward exact entry-prefix i64 reads from the snapshot words. Stop at
-        // the first effect that could mutate/capture a home; do not infer alias
-        // freedom or nocapture from another parameter or call. Other reads and
-        // arbitrary later mutations still use the independently rebuilt homes.
-        for i in prefix.into_iter().take(128) {
-            match f.inst_data(i).clone() {
-                InstData::Load {
-                    ty: Type::I64,
-                    addr,
-                    flags,
-                } if !flags.volatile => {
-                    if let Some(&(words, off @ (0 | 8))) = homes.get(&f.resolve(addr)) {
-                        let result = f.first_result(i);
-                        if f.resolve(result) == result {
-                            f.replace_all_uses(result, words[off / 8]);
-                            // This exact read is of our initialized fixed home,
-                            // hence cannot fault. Ordinary DCE conservatively
-                            // retains potentially trapping loads.
-                            f.remove_inst(i);
-                        }
-                    }
-                }
-                InstData::Load { flags, .. } if !flags.volatile => {}
-                InstData::Binary {
-                    op: BinaryOp::Ptradd,
-                    args,
-                } => {
-                    if let Some(&(words, off)) = homes.get(&f.resolve(args[0]))
-                        && let Some(imm) = crate::ir_match::int_const(f, args[1])
-                        && let Ok(delta) = usize::try_from(imm)
-                        && let Some(off) = off.checked_add(delta).filter(|&o| o <= 16)
-                    {
-                        let result = f.first_result(i);
-                        if f.resolve(result) == result {
-                            homes.insert(result, (words, off));
-                        }
-                    }
-                }
-                data if data.memory_effects() == MemoryEffects::None => {}
-                _ => break,
-            }
-        }
+        store_words(f, &p.split, &p.old.params);
         f.sig = p.new.clone();
     }
     plans.len()
+}
+
+/// Load the words of each split argument just before call `inst`.
+pub(crate) fn load_words(
+    f: &mut Function,
+    inst: keel_ir::Inst,
+    args: &[Value],
+    split: &[bool],
+) -> Vec<Value> {
+    let at = InsertPoint::Before(inst);
+    let mut new = Vec::new();
+    for (&v, &split) in args.iter().zip(split) {
+        if !split {
+            new.push(v);
+            continue;
+        }
+        // Byval supplies bytes, not an explicit source-address
+        // alignment promise. Only the fresh home is known aligned.
+        let load = |addr| InstData::Load {
+            ty: Type::I64,
+            addr,
+            flags: MemoryFlags::default(),
+        };
+        let lo = insert(f, at, load(v));
+        let hi_addr = offset(f, at, v);
+        let hi = insert(f, at, load(hi_addr));
+        new.extend([lo, hi]);
+    }
+    new
+}
+
+/// Take each split parameter as two words, and store them in a home of its own
+/// that stands in for the byval copy.
+pub(crate) fn store_words(f: &mut Function, split: &[bool], params: &[AbiParam]) {
+    let entry = f.entry_block().unwrap();
+    let at = InsertPoint::Before(f.block_insts(entry)[0]);
+    let prefix = f.block_insts(entry).to_vec();
+    let mut homes = FxHashMap::default();
+    let old = f.block_params(entry).to_vec();
+    for index in (0..old.len()).rev() {
+        f.remove_block_param(entry, index);
+    }
+    for ((v, split), param) in old.into_iter().zip(split).zip(params) {
+        if *split {
+            let lo = f.append_block_param(entry, Type::I64);
+            let hi = f.append_block_param(entry, Type::I64);
+            let slot = f.create_stack_slot(16, 8);
+            let base = insert(f, at, InstData::StackAddr { slot });
+            f.insert_inst(
+                at,
+                InstData::Store {
+                    addr: base,
+                    value: lo,
+                    flags: flags(),
+                },
+            );
+            let hi_addr = offset(f, at, base);
+            f.insert_inst(
+                at,
+                InstData::Store {
+                    addr: hi_addr,
+                    value: hi,
+                    flags: flags(),
+                },
+            );
+            homes.insert(base, ([lo, hi], 0usize));
+            if f.resolve(v) == v {
+                f.replace_all_uses(v, base);
+            }
+        } else {
+            let new = f.append_block_param(entry, param.ty);
+            // Dead/aliased original entry parameters need no substitution.
+            if f.resolve(v) == v {
+                f.replace_all_uses(v, new);
+            }
+        }
+    }
+    // Forward exact entry-prefix i64 reads from the snapshot words. Stop at
+    // the first effect that could mutate/capture a home; do not infer alias
+    // freedom or nocapture from another parameter or call. Other reads and
+    // arbitrary later mutations still use the independently rebuilt homes.
+    for i in prefix.into_iter().take(128) {
+        match f.inst_data(i).clone() {
+            InstData::Load {
+                ty: Type::I64,
+                addr,
+                flags,
+            } if !flags.volatile => {
+                if let Some(&(words, off @ (0 | 8))) = homes.get(&f.resolve(addr)) {
+                    let result = f.first_result(i);
+                    if f.resolve(result) == result {
+                        f.replace_all_uses(result, words[off / 8]);
+                        // This exact read is of our initialized fixed home,
+                        // hence cannot fault. Ordinary DCE conservatively
+                        // retains potentially trapping loads.
+                        f.remove_inst(i);
+                    }
+                }
+            }
+            InstData::Load { flags, .. } if !flags.volatile => {}
+            InstData::Binary {
+                op: BinaryOp::Ptradd,
+                args,
+            } => {
+                if let Some(&(words, off)) = homes.get(&f.resolve(args[0]))
+                    && let Some(imm) = crate::ir_match::int_const(f, args[1])
+                    && let Ok(delta) = usize::try_from(imm)
+                    && let Some(off) = off.checked_add(delta).filter(|&o| o <= 16)
+                {
+                    let result = f.first_result(i);
+                    if f.resolve(result) == result {
+                        homes.insert(result, (words, off));
+                    }
+                }
+            }
+            data if data.memory_effects() == MemoryEffects::None => {}
+            _ => break,
+        }
+    }
 }

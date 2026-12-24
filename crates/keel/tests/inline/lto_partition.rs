@@ -289,3 +289,32 @@ fn partition_options_are_checked() {
     );
     fs::remove_dir_all(dir).unwrap();
 }
+
+/// Units agree on the signatures that `word-pairs` changes, although only the
+/// unit with the definition sees why `kept` stays as it is.
+#[test]
+fn units_agree_on_split_struct_parameters() {
+    let program = [
+        (
+            "a.c",
+            "typedef struct { long x, y; } P; __attribute__((noinline)) long kept(P p, long *restrict q) { *q = p.x; return p.y + *q; } __attribute__((noinline)) P split(P p) { P r = {p.y, p.x}; return r; }",
+        ),
+        (
+            "b.c",
+            "typedef struct { long x, y; } P; long kept(P, long *restrict); P split(P); long both(P p) { long q; return kept(split(p), &q) + q; }",
+        ),
+        (
+            "main.c",
+            "typedef struct { long x, y; } P; long both(P); int main(void) { P p = {3, 40}; return both(p) != 83; }",
+        ),
+    ];
+    let dir = directory("pairs", &program);
+    for target in TARGETS {
+        for level in ["-O2", "-O3", "-Os"] {
+            let base = [level, "--verify-each", "--target", target];
+            let files = ["a.c", "b.c", "main.c", "--emit-object", "-o", "out.o"];
+            keel(&dir, &[&SPLIT[..], &base, &files].concat());
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}

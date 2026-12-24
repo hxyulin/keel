@@ -158,9 +158,10 @@ fn cleanup_policy_is_full_only() {
     }
     let full = keel_opt::OptimizationTier::Full.pipeline();
     assert_eq!(
-        &full[..7],
+        &full[..8],
         [
             "specialize-zero-flags",
+            "word-pairs",
             "private-aggregate-cleanup",
             "known-bits",
             "const-fold",
@@ -478,4 +479,152 @@ entry:
             .iter()
             .all(|function| !function.attrs.fast_math)
     );
+}
+
+mod word_pairs {
+    use super::*;
+    use keel_ir_interp::{Interpreter, Val};
+    use keel_opt::VectorTarget;
+
+    fn split(source: &str, target: VectorTarget) -> keel_ir::Module {
+        let mut module = parse(source).unwrap();
+        keel_opt::Pipeline::named(&["word-pairs"])
+            .unwrap()
+            .context(target.into())
+            .run(&mut module)
+            .unwrap();
+        verify_module(&module).unwrap();
+        module
+    }
+
+    fn signature(module: &keel_ir::Module, name: &str) -> String {
+        let functions = module.functions.iter().map(|f| (&f.name, &f.sig));
+        let decls = module.decls.iter().map(|d| (&d.name, &d.sig));
+        let mut all = functions.chain(decls);
+        all.find(|(n, _)| *n == name).unwrap().1.to_string()
+    }
+
+    #[test]
+    fn only_structs_that_fit_the_argument_registers_are_split() {
+        let source = "decl @fits(ptr, ptr byval [2 x i64], i32, f64, ptr byval {i64,i64})
+decl @full(ptr, ptr byval [2 x i64], i32, ptr, i32, ptr byval [2 x i64])
+decl @result(ptr sret [2 x i64], i64)
+decl @other(ptr byval {i64,f64}, ptr byval [2 x i64])
+decl @variadic(ptr byval [2 x i64], ...)
+func @f(ptr) {
+block0(v0:ptr):
+ return
+}
+func @g(ptr byval [2 x i64]) -> i64 {
+block0(v0:ptr):
+ v1 = load.i64 v0
+ return v1
+}";
+        let x86 = split(source, VectorTarget::X86Sse2);
+        assert_eq!(signature(&x86, "g"), "(i64, i64) -> i64 cc(c)");
+        assert_eq!(
+            signature(&x86, "fits"),
+            "(ptr, i64, i64, i32, f64, i64, i64) cc(c)"
+        );
+        // One register is left for the last struct, so it goes on the stack.
+        assert_eq!(
+            signature(&x86, "full"),
+            "(ptr, i64, i64, i32, ptr, i32, ptr byval [2 x i64]) cc(c)"
+        );
+        assert_eq!(signature(&x86, "result"), "(i64) -> (i64, i64) cc(c)");
+        let original = parse(source).unwrap();
+        for name in ["other", "variadic"] {
+            assert_eq!(signature(&x86, name), signature(&original, name));
+        }
+        let arm = split(source, VectorTarget::Aarch64Neon);
+        assert_eq!(
+            signature(&arm, "full"),
+            "(ptr, i64, i64, i32, ptr, i32, i64, i64) cc(c)"
+        );
+        let portable = split(source, VectorTarget::Portable);
+        assert_eq!(portable.to_string(), original.to_string());
+    }
+
+    #[test]
+    fn a_function_whose_facts_name_parameters_keeps_its_signature_everywhere() {
+        let source = "func @f(ptr byval [2 x i64], ptr) -> i64 restrict_params(1) {
+block0(v0:ptr,v1:ptr):
+ v2 = load.i64 v0
+ store v2,v1
+ v3 = load.i64 v1
+ return v3
+}
+func @g(ptr) -> i64 {
+block0(v0:ptr):
+ v1 = call @f(v0,v0)
+ return v1
+}";
+        let original = parse(source).unwrap();
+        let split = split(source, VectorTarget::X86Sse2);
+        assert_eq!(split.to_string(), original.to_string());
+    }
+
+    #[test]
+    fn copies_results_and_indirect_calls_keep_their_values() {
+        // `step` changes its copy; the caller's struct must not change. The
+        // result address of the first call is also its argument.
+        let source = "func @step(ptr sret [2 x i64], ptr byval [2 x i64], i64) {
+block0(v0:ptr,v1:ptr,v2:i64):
+ v3 = load.i64 v1
+ v4 = iadd v3,v2
+ store v4,v1
+ store v4,v0
+ v5 = iconst.i64 8
+ v6 = ptradd v1,v5
+ v7 = load.i64 v6
+ v8 = isub v7,v2
+ v9 = ptradd v0,v5
+ store v8,v9
+ brif v2,block1,block2
+block1:
+ return
+block2:
+ v10 = iconst.i64 77
+ store v10,v9
+ return
+}
+func @main(i64,i64,i64) -> i64 {
+ ss0 = stack_slot 16, align 8
+ ss1 = stack_slot 16, align 8
+block0(v0:i64,v1:i64,v2:i64):
+ v3 = stack_addr ss0
+ v4 = iconst.i64 8
+ v5 = ptradd v3,v4
+ store v0,v3
+ store v1,v5
+ v6 = stack_addr ss1
+ v7 = ptradd v6,v4
+ v8 = symbol_addr @step
+ call_indirect v8(v6,v3,v2) : (ptr sret [2 x i64], ptr byval [2 x i64], i64) cc(c)
+ call @step(v3,v3,v2)
+ v9 = load.i64 v3
+ v10 = load.i64 v5
+ v11 = load.i64 v6
+ v12 = load.i64 v7
+ v13 = iconst.i64 1000
+ v14 = imul v9,v13
+ v15 = iadd v14,v10
+ v16 = imul v15,v13
+ v17 = iadd v16,v11
+ v18 = imul v17,v13
+ v19 = iadd v18,v12
+ return v19
+}";
+        let base = parse(source).unwrap();
+        let split = split(source, VectorTarget::X86Sse2);
+        assert!(!split.to_string().contains("byval"), "{split}");
+        assert!(!split.to_string().contains("sret"), "{split}");
+        for args in [[3, 50, 4], [3, 50, 0], [u64::MAX, 1, u64::MAX]] {
+            let args = args.map(Val::I64);
+            assert_eq!(
+                Interpreter::new(&split).call("main", &args),
+                Interpreter::new(&base).call("main", &args)
+            );
+        }
+    }
 }

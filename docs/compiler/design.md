@@ -398,11 +398,11 @@ they do not wrap at 65,536 entries.
 optimizes the units on their own threads and merges them again. Code generation
 sees one ordinary module.
 
-1. `unused-functions` and `private-aggregate-cleanup` run on the whole program,
-   if the pipeline has them. A dead function would export what it uses, and
-   units cannot agree on a new signature. `mark_program_cycles` records which
-   functions are on call cycles, because a unit sees only some of the calls and
-   the inliner treats recursive functions differently.
+1. `unused-functions`, `word-pairs` and `private-aggregate-cleanup` run on the
+   whole program, if the pipeline has them. A dead function would export what it
+   uses, and units cannot agree on a new signature. `mark_program_cycles`
+   records which functions are on call cycles, because a unit sees only some of
+   the calls and the inliner treats recursive functions differently.
 2. Each definition gets one owner. A file goes to the unit that its name hashes
    to. A file larger than an eighth of the program is dealt out to several units
    by function name. A private function or object with a single user joins it.

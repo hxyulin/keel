@@ -24,9 +24,9 @@ Each cleanup invocation uses the ordinary verification, reporting, disabling
 and bisection controls, inherits its parent's enabled functions, and shares
 its parent's pipeline index in reports.
 Sequences must be acyclic and cannot charge an inlining allowance. The
-`private-aggregate-cleanup` pass declares stack forwarding, promotion,
-canonicalization, instruction combining and dead-code removal this way.
-This cleanup retains layout-independent stack forwarding.
+`word-pairs` and `private-aggregate-cleanup` passes declare stack forwarding,
+promotion, canonicalization, instruction combining and dead-code removal this
+way. This cleanup retains layout-independent stack forwarding.
 Unchanged modules receive no cleanup. Its direct `run_with_cleanup` helper
 retains the kernel-only behavior for callers outside a pipeline.
 
@@ -212,6 +212,7 @@ exit. Direct calls to `Pass::run` bypass it, and a caller-built context leaves
 | `constant-args`, `constant-returns`, `empty-calls`, `unused-functions`, `compact-unused-functions` | [Module cleanup](#module-cleanup) of constant arguments, constant results, empty calls and unreachable functions |
 | `discard-inline-only` | Replace bodies that another unit or a GNU external definition provides with declarations, after the last inliner |
 | `inline-guards` | Inline bounded scalar no-op guards while retaining the original slow call |
+| `word-pairs` | Pass and return two-word integer structs as two `i64` values where the C ABI uses registers |
 | `private-aggregate-cleanup` | Pass private two-word by-value aggregates as word pairs |
 | `switch-operand` | Replace a second copy of a switch's operand with each case's value |
 | `internal-fast-calls` | Final private transport for contained direct calls; see [internal fast calls](#internal-fast-calls) |

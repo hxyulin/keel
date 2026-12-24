@@ -7,7 +7,7 @@ use super::cost::{
     MAX_SCC_CALLER_INSTRUCTIONS, MAX_STACK, MERGED_LARGE_CALLER_BLOCKS,
     MERGED_LARGE_CALLER_SITE_GROWTH, ModuleLedger, SiteCost, Verdict, budget_verdict, charge,
     cheap_helper, code_insts, code_size, inline_cost, merged_callee_fits, profitability_reason,
-    small_scc_wrapper, tiny_priority_leaf,
+    returns_aggregate, small_scc_wrapper, tiny_priority_leaf,
 };
 use super::eligibility::{ExceptionUse, InvokeSite, eligibility_reason, exception_site_reason};
 use super::guard;
@@ -206,11 +206,7 @@ pub(super) fn run_observed_policy_budgeted(
             *candidate = f.local
                 && f.attrs.inlinehint
                 && f.sig.cc == keel_ir::CallConv::Fast
-                && (f.sig.returns.len() > 1
-                    || f.sig
-                        .params
-                        .iter()
-                        .any(|p| matches!(p.purpose, keel_ir::Purpose::Sret(_))));
+                && returns_aggregate(&f.sig);
         }
         *candidate &= calls[i] == 1;
     }

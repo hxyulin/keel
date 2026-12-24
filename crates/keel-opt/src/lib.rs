@@ -33,6 +33,7 @@ mod loop_matrix;
 mod specialize_single_count_exit;
 mod specialize_zero_flags;
 mod wasm32;
+mod word_pairs;
 pub use wasm32::optimize_wasm32_basic;
 mod dce;
 mod fast;
@@ -826,6 +827,7 @@ register_passes! {
     DISCARD_INLINE_ONLY = &module_cleanup::DISCARD_INLINE_ONLY,
     UNUSED_FUNCTIONS = &module_cleanup::UNUSED_FUNCTIONS,
     COMPACT_UNUSED_FUNCTIONS = &module_cleanup::COMPACT_UNUSED_FUNCTIONS,
+    WORD_PAIRS = &word_pairs::WordPairs,
     PRIVATE_AGGREGATE_CLEANUP = &private_aggregate::PrivateAggregateCleanup,
     INLINE_SIZE = &inline::INLINE_SIZE,
     INLINE_SIZE_FRAMED = &inline::INLINE_SIZE_FRAMED,
@@ -1041,7 +1043,12 @@ const fn release_round_memory(promote: &'static str) -> [&'static str; 6] {
 }
 const BALANCED_ROUND_MEMORY: [&str; 6] = release_round_memory("stack-promote-balanced");
 const SIZE_ROUND_MEMORY: [&str; 6] = release_round_memory("stack-promote-size");
-const RELEASE_PROLOGUE: [&str; 3] = ["constant-data", "private-aggregate-cleanup", "known-bits"];
+const RELEASE_PROLOGUE: [&str; 4] = [
+    "constant-data",
+    "word-pairs",
+    "private-aggregate-cleanup",
+    "known-bits",
+];
 /// Known-bit, call and reachability cleanup closing Balanced and Size.
 const fn release_epilogue(tail: &'static str) -> [&'static str; 14] {
     [
@@ -1256,6 +1263,7 @@ const FULL_EPILOGUE: [&str; 44] = [
 // Fold operations on literals before the first inliner, as in Balanced.
 const FULL_PARTS: &[&[&str]] = &[
     &["specialize-zero-flags"],
+    &["word-pairs"],
     &["private-aggregate-cleanup"],
     &["known-bits"],
     &["const-fold"],

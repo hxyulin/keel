@@ -356,3 +356,64 @@ fn distinct_guard_pages_preserve_first_source_fault() {
         }
     }
 }
+
+/// `word-pairs` changes signatures but not the C ABI: each half of a program
+/// works with the other half from clang.
+#[cfg(any(
+    all(target_arch = "aarch64", target_os = "macos"),
+    all(target_arch = "x86_64", target_os = "linux")
+))]
+#[test]
+fn split_structs_keep_the_c_abi() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("struct-words");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("words.c"), include_str!("fixtures/struct_words.c")).unwrap();
+    fs::write(
+        dir.join("main.c"),
+        "#include <stdio.h>\nlong all(long);\nint main(void) { for (long i = -40; i < 40; i += 7) printf(\"%ld\\n\", all(i)); return 0; }\n",
+    )
+    .unwrap();
+    let run = |c: &mut Command| {
+        let output = c.current_dir(&dir).output().unwrap();
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{c:?}: {errors}");
+        output.stdout
+    };
+    let mut objects = Vec::new();
+    for half in ["CALLER", "CALLEE"] {
+        let define = format!("-D{half}");
+        let object = format!("clang-{half}.o");
+        run(Command::new("clang").args(["-O1", "-w", &define, "-c", "words.c", "-o", &object]));
+        objects.push(object);
+        for level in ["-O0", "-O2", "-O3", "-Os"] {
+            let object = format!("keel{level}-{half}.o");
+            run(Command::new(env!("CARGO_BIN_EXE_keel")).args([
+                "cc",
+                level,
+                "--verify-each",
+                "--emit-object",
+                "-D",
+                half,
+                "words.c",
+                "-o",
+                &object,
+            ]));
+            objects.push(object);
+        }
+    }
+    let (callers, callees) = objects.split_at(5);
+    let program = |caller: &str, callee: &str| {
+        run(Command::new("clang").args(["-w", "main.c", caller, callee, "-o", "program"]));
+        run(&mut Command::new(dir.join("program")))
+    };
+    let expected = program(&callers[0], &callees[0]);
+    for (caller, callee) in callers[1..]
+        .iter()
+        .map(|c| (c, &callees[0]))
+        .chain(callees[1..].iter().map(|c| (&callers[0], c)))
+        .chain([(&callers[3], &callees[3])])
+    {
+        assert_eq!(program(caller, callee), expected, "{caller} {callee}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}

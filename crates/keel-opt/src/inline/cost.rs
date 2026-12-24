@@ -215,6 +215,16 @@ fn readonly_leaf_with_slots(f: &Function, ignore_dead_slots: bool) -> bool {
     loads > 0 && acyclic_cfg(f)
 }
 
+/// Whether the result is a struct, written through an address or returned as
+/// the words `word-pairs` makes of it.
+pub(super) fn returns_aggregate(sig: &keel_ir::Signature) -> bool {
+    sig.returns.len() > 1
+        || sig
+            .params
+            .iter()
+            .any(|p| matches!(p.purpose, Purpose::Sret(_)))
+}
+
 // Full-only one-edge SCC wrappers. An inline hint or aggregate result identifies
 // the narrow wrapper domain; neither overrides legality or ordinary budgets.
 // Candidate bodies stay frozen as callers. Admit only edges whose sole slow
@@ -223,11 +233,9 @@ fn readonly_leaf_with_slots(f: &Function, ignore_dead_slots: bool) -> bool {
 // wrapper cycle has no admissible member. Templates and sites are pass-frozen;
 // each of Full's three rounds has the same finite call/module growth limits.
 pub(super) fn small_scc_wrapper(f: &Function) -> bool {
-    if !(f.attrs.inlinehint
-        || f.sig
-            .params
-            .iter()
-            .any(|p| matches!(p.purpose, Purpose::Sret(_))))
+    // A body that is never copied need not stay frozen.
+    if f.attrs.noinline
+        || !(f.attrs.inlinehint || returns_aggregate(&f.sig))
         || f.blocks().count() > MAX_BLOCKS
         || code_size(f) > MAX_INSTS
         || f.stack_slots().map(|(_, s)| u64::from(s.size)).sum::<u64>() > MAX_STACK
@@ -1261,9 +1269,10 @@ fn small_sret_leaf(f: &Function) -> bool {
     f.is_program_private()
         && f.attrs.inlinehint
         && f.num_blocks() == 1
-        && f.sig.params.first().is_some_and(
-            |param| matches!(&param.purpose, Purpose::Sret(layout) if layout.size() <= 16),
-        )
+        && (f.sig.returns.len() == 2
+            || f.sig.params.first().is_some_and(
+                |param| matches!(&param.purpose, Purpose::Sret(layout) if layout.size() <= 16),
+            ))
         && !f.layout_insts().any(|(_, i)| {
             matches!(
                 f.inst_data(i),

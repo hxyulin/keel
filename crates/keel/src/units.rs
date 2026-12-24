@@ -34,7 +34,11 @@ const PRIVATE_LIMIT: usize = 16;
 /// These passes need every caller and run before the split. A dead function
 /// would keep what it refers to alive, and units cannot agree on a new
 /// signature.
-const PROGRAM_PASSES: [&str; 2] = ["unused-functions", "private-aggregate-cleanup"];
+const PROGRAM_PASSES: [&str; 3] = [
+    "unused-functions",
+    "word-pairs",
+    "private-aggregate-cleanup",
+];
 
 /// One unit's module and its inlining allowance.
 struct Unit {
@@ -152,6 +156,9 @@ fn optimize_units(opts: &Options, units: Vec<Unit>) -> Result<Vec<Module>, Strin
             opts.inline_allowance = unit.allowance;
             opts.inline_round_growth = Some(growth);
             opts.opt_threads = threads;
+            // Whether a function keeps its signature depends on its definition,
+            // which its callers in other units do not see.
+            opts.optimizer.disabled.push("word-pairs".to_owned());
             let result = opts.optimize(&mut module).map(|()| {
                 // Only the full pipeline has a pass for this.
                 keel_opt::discard_inline_only(&mut module);
