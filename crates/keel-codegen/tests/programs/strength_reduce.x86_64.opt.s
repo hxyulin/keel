@@ -11,7 +11,6 @@
 .Lstrength_block0:
 	# v11 = iconst.i64 -8
 	# v8 = and v0, v11
-	mov	rdi, rsi
 	and	rdi, -8
 	# v3 = isub v0, v8
 	sub	rsi, rdi

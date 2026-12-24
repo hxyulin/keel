@@ -256,7 +256,7 @@ fn compare_memory_composes_with_indexed_leaves_and_branch_fusion() {
                     );
                     if pools.caller_saved.is_empty() {
                         assert!(
-                            text.contains("cmp\trax, qword ptr [rcx + rdx * 8]"),
+                            text.contains("cmp\trax, qword ptr [rdi + rdx * 8]"),
                             "{text}"
                         );
                     }
@@ -316,8 +316,10 @@ fn spilled_indexed_operands_preserve_live_branch_arguments() {
         ),
     ] {
         let m = module(&format!(
-            "func @choose(ptr, i64, i64, i64, i64) -> i64 cc(c) {{
+            "decl @clobber() cc(c)
+func @choose(ptr, i64, i64, i64, i64) -> i64 cc(c) {{
 block0(v0: ptr, v1: i64, v2: i64, v3: i64, v11: i64):
+ call @clobber()
  jump block1
 block1:
  v4 = iconst.i64 3
@@ -343,6 +345,7 @@ block2(v10: i64):
                 r#"
 #include <stdint.h>
 extern uint64_t choose(const uint64_t *, uint64_t, uint64_t, uint64_t, uint64_t);
+void clobber(void) {}
 int main(void) {
     const uint64_t words[] = {0, 8, 16};
     return choose(words, 1, 42, 19, 8) != 42 || choose(words, 2, 42, 19, 8) != 19;
@@ -379,7 +382,7 @@ fn shared_shifts_and_load_destination_overlapping_either_address_leaf() {
     }
     for (params, base, index, expected) in [
         ("v0: ptr,v1: i64", "v0", "v1", "[rdi + rdx * 8]"),
-        ("v0: i64,v1: ptr", "v1", "v0", "[rcx + rdi * 8]"),
+        ("v0: i64,v1: ptr", "v1", "v0", "[rsi + rdi * 8]"),
     ] {
         let signature = if base == "v0" { "ptr,i64" } else { "i64,ptr" };
         let src = format!(

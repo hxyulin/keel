@@ -2240,7 +2240,7 @@ impl<'a> FunctionCompiler<'a> {
                     if compact_moves {
                         let call_inputs = late_moves::call_inputs(program, &self.late_call_inputs);
                         constant_reuse::shorten(program, sizer);
-                        spill_reuse::shorten(program, spill_frame, sizer);
+                        spill_reuse::shorten(program, func, spill_frame, sizer);
                         let forward_copies = !func.attrs.naked
                             && !func.attrs.interrupt
                             && !func.attrs.preserve_memory_faults;

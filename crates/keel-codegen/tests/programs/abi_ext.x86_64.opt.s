@@ -16,9 +16,9 @@
 	# v1 = trunc.i8 v0
 	# v2 = trunc.i16 v0
 	# return_call @c_raw(v1, v2, v1, v2)
-	mov	edx, esi
+	mov	edx, edi
 	mov	ecx, esi
-	movsx	edi, sil
+	movsx	edi, dil
 	movsx	esi, si
 	movzx	edx, dl
 	movzx	ecx, cx
@@ -45,7 +45,6 @@
 	mov	rsi, rdi
 .Lk_pass_stack_block0:
 	# v1 = trunc.i8 v0
-	mov	rdi, rsi
 	# v2 = trunc.i16 v0
 	mov	r8, rsi
 	# v3 = trunc.i32 v0

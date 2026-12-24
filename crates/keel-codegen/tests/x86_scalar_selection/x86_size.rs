@@ -1189,10 +1189,23 @@ block0(v0: ptr, v1: i32):
     let text = request.text(&module).unwrap();
     let body = function(&text, "spilled_base");
     let before_and_after = body.split_once(", cl").expect("a variable shift");
-    for half in [before_and_after.0, before_and_after.1] {
-        assert_eq!(half.matches("mov\trcx, qword ptr").count(), 1, "{body}");
-        assert_eq!(half.matches("dword ptr [rcx").count(), 2, "{body}");
-    }
+    // The base is still in its argument register, so neither half reloads it.
+    assert!(!body.contains("mov\trcx, qword ptr"), "{body}");
+    assert_eq!(
+        before_and_after.0.matches("dword ptr [rdi").count(),
+        2,
+        "{body}"
+    );
+    assert_eq!(
+        before_and_after.1.matches("mov\trcx, rdi").count(),
+        1,
+        "{body}"
+    );
+    assert_eq!(
+        before_and_after.1.matches("dword ptr [rcx").count(),
+        2,
+        "{body}"
+    );
     keel_test_support::native_program!("x86-size-spilled-load-base")
         .file("optimized.s", text)
         .file(

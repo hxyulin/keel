@@ -186,7 +186,6 @@
 	mov	rbx, rdi
 .Lnull_setjmp_block0:
 	# v3 = call @setjmp(v0)
-	mov	rdi, rbx
 	call	"setjmp"@PLT
 	mov	rsi, rax
 	# brif v3, block2, block1

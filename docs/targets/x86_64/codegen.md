@@ -810,8 +810,11 @@ addition to the Size IR pipeline:
   The comparison and conversion use the same value, and the conversion
   must precede any instruction that can change the floating-point environment.
 - Reuse register values for loads from private spill homes and drop repeated
-  writes of the same value within a straight-line sequence. Overlapping or
-  unknown stores invalidate the tracked contents. Functions that read the
+  writes of the same value. The tracked contents last across untaken branches
+  and labels that code only falls into, and end at every other label.
+  Overlapping stores and calls invalidate them. A store through a pointer
+  does not, unless the function computes the address of a spill home.
+  Functions that read the
   frame address, save the stack pointer, or preserve memory faults keep
   their spill accesses.
 - Merge identical tails after register allocation in fixed-frame functions

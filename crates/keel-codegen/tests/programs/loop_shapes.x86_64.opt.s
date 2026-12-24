@@ -137,7 +137,6 @@
 	jle	".Lk_matmul_block4"
 .Lk_matmul_block2:
 	# v7 = imul v3, v5
-	mov	rcx, qword ptr [rbp + -64]
 	mov	r12, r9
 	imul	r12d, ecx
 	# v42 = iconst.i32 0
@@ -164,7 +163,7 @@
 	cmp	ebx, 2
 	jge	".Lk_matmul_inst55_else"
 	mov	rdi, r14
-	mov	r8, qword ptr [rbp + -56]
+	mov	r8, rcx
 	jmp	".Lk_matmul_block12"
 .Lk_matmul_inst55_else:
 	mov	rbx, r14

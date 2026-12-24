@@ -97,9 +97,6 @@
 	mov	rax, r8
 	or	rax, r9
 	je	".Lk_udiv_trap"
-	mov	rdx, r8
-	mov	rcx, r9
-	mov	r11, rdi
 	mov	rdi, rsi
 	mov	rsi, r11
 	call	"__udivti3"@PLT
@@ -186,9 +183,6 @@
 	mov	rax, r8
 	or	rax, r9
 	je	".Lk_urem_trap"
-	mov	rdx, r8
-	mov	rcx, r9
-	mov	r11, rdi
 	mov	rdi, rsi
 	mov	rsi, r11
 	call	"__umodti3"@PLT
@@ -225,9 +219,6 @@
 	mov	rax, r8
 	or	rax, r9
 	je	".Lk_srem_trap"
-	mov	rdx, r8
-	mov	rcx, r9
-	mov	r11, rdi
 	mov	rdi, rsi
 	mov	rsi, r11
 	call	"__modti3"@PLT
@@ -1081,7 +1072,6 @@
 	mov	rsi, rdi
 .Lk_ext_block0:
 	# v1 = trunc.i32 v0
-	mov	rdi, rsi
 	# v2 = trunc.i8 v0
 	mov	r8, rsi
 	# v3 = sext.i128 v0
@@ -1706,10 +1696,6 @@
 	mov	rax, r13
 	or	rax, r14
 	je	".Lk_rem_live_trap"
-	mov	rdi, rbx
-	mov	rsi, r12
-	mov	rdx, r13
-	mov	rcx, r14
 	call	"__umodti3"@PLT
 	# v4 = iadd v0, v3
 	add	rbx, rax

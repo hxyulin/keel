@@ -588,12 +588,9 @@
 	.cfi_offset 15, -56
 	sub	rsp, 40
 	mov	rbx, r8
-	mov	r8, rdx
 	mov	r12, r9
-	mov	r9, rcx
 	mov	r11, rsi
 	mov	rsi, rdi
-	mov	rdi, r11
 	mov	r13, qword ptr [rbp + 16]
 	lea	r14, [rbp + 24]
 	mov	r15, qword ptr [rbp + 40]
@@ -602,11 +599,8 @@
 	mov	qword ptr [rsp], r13
 	mov	qword ptr [rsp + 8], r14
 	mov	qword ptr [rsp + 16], r15
-	mov	rdx, r8
-	mov	rcx, r9
 	mov	r8, rbx
 	mov	r9, r12
-	mov	r11, rdi
 	mov	rdi, rsi
 	mov	rsi, r11
 	call	"h_after7"@PLT
@@ -674,12 +668,9 @@
 	movsd	qword ptr [rbp + -80], xmm0
 	movsd	qword ptr [rbp + -72], xmm1
 	mov	rbx, r8
-	mov	r8, rdx
 	mov	r12, r9
-	mov	r9, rcx
 	mov	r11, rsi
 	mov	rsi, rdi
-	mov	rdi, r11
 	mov	r13, qword ptr [rbp + 16]
 	mov	r14, qword ptr [rbp + 24]
 	lea	r15, [rbp + 32]
@@ -700,11 +691,8 @@
 	mov	qword ptr [rsp + 32], rax
 	mov	rax, qword ptr [rbp + -48]
 	mov	qword ptr [rsp + 40], rax
-	mov	rdx, r8
-	mov	rcx, r9
 	mov	r8, rbx
 	mov	r9, r12
-	mov	r11, rdi
 	mov	rdi, rsi
 	mov	rsi, r11
 	call	"h_after8"@PLT
@@ -1232,10 +1220,8 @@
 	mov	qword ptr [rbp + -16], rdi
 	mov	r11, rsi
 	mov	rsi, rdi
-	mov	rdi, r11
 .Lk_make_s24_block0:
 	# call @fill_s24(v0, v1)
-	mov	r11, rdi
 	mov	rdi, rsi
 	mov	rsi, r11
 	call	"fill_s24"@PLT
@@ -1353,10 +1339,8 @@
 	mov	qword ptr [rbp + -16], rdi
 	mov	r11, rsi
 	mov	rsi, rdi
-	mov	rdi, r11
 .Lk_make_big_block0:
 	# call @fill_big(v0, v1)
-	mov	r11, rdi
 	mov	rdi, rsi
 	mov	rsi, r11
 	call	"fill_big"@PLT
@@ -1414,10 +1398,8 @@
 	.cfi_def_cfa_register 6
 	mov	r11, rsi
 	mov	rsi, rdi
-	mov	rdi, r11
 .Lk_get_s24_block0:
 	# call @c_make_s24(v0, v1)
-	mov	r11, rdi
 	mov	rdi, rsi
 	mov	rsi, r11
 	call	"c_make_s24"@PLT
@@ -1547,7 +1529,6 @@
 	# v1 = stack_addr ss0
 	lea	r12, [rbp + -88]
 	# call @k_make_s16(v1, v0)
-	mov	rdi, rbx
 	call	"k_make_s16"
 	mov	qword ptr [rbp + -88], rax
 	mov	qword ptr [rbp + -80], rdx
@@ -1603,21 +1584,16 @@
 	push	rbx
 	.cfi_offset 3, -24
 	sub	rsp, 24
-	mov	r8, rdx
 	mov	r9, rcx
 	mov	r11, rsi
 	mov	rsi, rdi
-	mov	rdi, r11
 .Lk_late_block0:
 	# v4 = symbol_addr @late
 	lea	rbx, [rip + "late"]
 	# v5 = call @c_late(v0, v1, v2, v3, v4)
 	mov	rax, qword ptr [rbx + 8]
 	mov	qword ptr [rbp + -32], rax
-	mov	rdx, r8
-	mov	rcx, r9
 	mov	r8, qword ptr [rbp + -32]
-	mov	r11, rdi
 	mov	rdi, rsi
 	mov	rsi, r11
 	movsd	xmm0, qword ptr [rbx]

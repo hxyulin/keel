@@ -413,7 +413,7 @@ fn i32_values_from_other_code_or_unproven_operations_still_extend() {
         "decl @external() -> i32\nfunc @f() -> i64 {\nblock0:\n v0 = call @external()\n v1 = uext.i64 v0\n return v1\n}",
         "func @f(i64) -> i64 {\nblock0(v0: i64):\n v1 = trunc.i32 v0\n v2 = uext.i64 v1\n return v2\n}",
         "func @f(i32, i32) -> i64 {\nblock0(v0: i32, v1: i32):\n v2 = imul v0, v1\n v3 = uext.i64 v2\n return v3\n}",
-        "func @f(ptr) -> i64 {\nblock0(v0: ptr):\n v1 = load.i32 v0\n jump block1(v1)\n block1(v2: i32):\n v3 = uext.i64 v2\n return v3\n}",
+        "func @f(ptr, i32) -> i64 {\nblock0(v0: ptr, v1: i32):\n v2 = load.i32 v0\n v3 = icmp.eq v1, v2\n brif v3, block1(v1), block1(v2)\nblock1(v4: i32):\n v5 = uext.i64 v4\n return v5\n}",
     ];
     for (i, source) in sources.iter().enumerate() {
         for allocator in allocators() {

@@ -300,7 +300,6 @@
 	# v2 = imul v0, v1
 	imul	rbx, rsi, 7
 	# v3 = call @k_vla(v0)
-	mov	rdi, rsi
 	call	"k_vla"
 	# v4 = iadd v2, v3
 	add	rbx, rax

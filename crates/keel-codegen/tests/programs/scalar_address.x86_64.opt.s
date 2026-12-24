@@ -102,7 +102,6 @@
 	# v1 = iconst.i64 8
 	# v2 = ptradd v0, v1
 	# call @scalar_touch(v0)
-	mov	rdi, rbx
 	call	"scalar_touch"@PLT
 	# v3 = load.i8 v2
 	# v4 = sext.i64 v3

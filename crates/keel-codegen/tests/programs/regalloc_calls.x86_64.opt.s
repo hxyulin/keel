@@ -90,7 +90,6 @@
 	lea	r12, [rbx + 1]
 	# v4 = shl v0, v1
 	# v5 = call @across(v0)
-	mov	rdi, rbx
 	call	"across"
 	mov	r13, rax
 	# v6 = call @across(v2)

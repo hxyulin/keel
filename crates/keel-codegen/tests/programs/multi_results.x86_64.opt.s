@@ -49,7 +49,6 @@
 	mov	rsi, rdi
 .Lk_padded_block0:
 	# v1 = trunc.i32 v0
-	mov	rdi, rsi
 	# v2 = iconst.i64 1
 	# v3 = iadd v0, v2
 	add	rsi, 1
@@ -119,7 +118,6 @@
 	mov	rbx, rdi
 .Lk_call_block0:
 	# v2, v3 = call @c_pair(v0, v1)
-	mov	rdi, rbx
 	call	"c_pair"@PLT
 	mov	rsi, rax
 	mov	rdi, rdx
@@ -170,10 +168,8 @@
 	.cfi_def_cfa_register 6
 	mov	r11, rsi
 	mov	rsi, rdi
-	mov	rdi, r11
 .Lk_call_sized_block0:
 	# v2, v3 = call @c_sized(v0, v1)
-	mov	r11, rdi
 	mov	rdi, rsi
 	mov	rsi, r11
 	call	"c_sized"@PLT

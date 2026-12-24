@@ -253,7 +253,6 @@
 	mov	r11, rsi
 	mov	qword ptr [rbp + -32], rbx
 	mov	rax, rdi
-	mov	rdx, r8
 	mov	rcx, rbx
 	mov	rbx, r9
 	lock cmpxchg16b	xmmword ptr [r11]
@@ -302,7 +301,6 @@
 	mov	r11, rsi
 	mov	qword ptr [rbp + -32], rbx
 	mov	rax, rdi
-	mov	rdx, r8
 	mov	rcx, rbx
 	mov	rbx, r9
 	lock cmpxchg16b	xmmword ptr [r11]
@@ -351,7 +349,6 @@
 	mov	r11, rsi
 	mov	qword ptr [rbp + -32], rbx
 	mov	rax, rdi
-	mov	rdx, r8
 	mov	rcx, rbx
 	mov	rbx, r9
 	lock cmpxchg16b	xmmword ptr [r11]
@@ -400,7 +397,6 @@
 	mov	r11, rsi
 	mov	qword ptr [rbp + -32], rbx
 	mov	rax, rdi
-	mov	rdx, r8
 	mov	rcx, rbx
 	mov	rbx, r9
 	lock cmpxchg16b	xmmword ptr [r11]

@@ -200,7 +200,7 @@
 .Lk_to_c_block0:
 	# v8 = iconst.i64 1
 	# v9 = iadd v0, v8
-	mov	rax, qword ptr [rbp + -64]
+	mov	rax, rdi
 	add	rax, 1
 	mov	qword ptr [rbp + -56], rax
 	# v10 = iadd v9, v8

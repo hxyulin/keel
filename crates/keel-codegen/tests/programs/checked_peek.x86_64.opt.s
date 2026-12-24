@@ -78,10 +78,8 @@
 	.cfi_def_cfa_register 6
 	mov	r11, rsi
 	mov	rsi, rdi
-	mov	rdi, r11
 .Lchecked_peek_public_block0:
 	# v2 = call @checked_peek(v0, v1)
-	mov	r11, rdi
 	mov	rdi, rsi
 	mov	rsi, r11
 	call	"checked_peek"

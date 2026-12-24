@@ -2,7 +2,8 @@
 use keel_asm::x86::InstructionSizer;
 use keel_asm_ir::x86::{Instruction, Memory, Modifier, Opcode, Operand, Register, RegisterClass};
 use keel_asm_ir::{Item, Program};
-use keel_ir::fxhash::FxHashMap;
+use keel_ir::fxhash::{FxHashMap, FxHashSet};
+use keel_ir::{Function, InstData};
 
 use super::gpr;
 
@@ -61,6 +62,34 @@ impl Frame {
         (slot.offset >= self.start && slot.offset.checked_add(slot.bytes)? <= self.end)
             .then_some(slot)
     }
+
+    /// Whether an instruction computes an address inside the spill homes.
+    fn address_taken(self, program: &Program) -> bool {
+        program.items.iter().any(|item| {
+            let Item::X86Instruction(instruction) = item else {
+                return false;
+            };
+            instruction.opcode == Opcode::Lea
+                && instruction.operands.iter().any(|operand| {
+                    let Operand::Memory(memory) = operand else {
+                        return false;
+                    };
+                    let byte = Memory {
+                        width: 8,
+                        index: None,
+                        ..memory.clone()
+                    };
+                    self.spill(&byte).is_some()
+                })
+        })
+    }
+}
+
+fn memory_uses_stack(memory: &Memory) -> bool {
+    [memory.base, memory.index]
+        .into_iter()
+        .flatten()
+        .any(|register| matches!(register.number, 4 | 5))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -77,7 +106,55 @@ impl Value {
     }
 }
 
-pub(super) fn shorten(program: &mut Program, frame: Option<Frame>, sizer: &mut InstructionSizer) {
+/// Whether code can reach each label, in item order, other than by falling
+/// into it. Tables, landing pads and assembly branches name their targets
+/// outside instruction operands, so `func` supplies those.
+fn joins(program: &Program, func: &Function) -> Vec<bool> {
+    let tables: Vec<String> = func
+        .blocks()
+        .filter_map(|block| func.block_insts(block).last())
+        .map(|&inst| func.inst_data(inst))
+        .filter(|data| !matches!(data, InstData::Jump { .. } | InstData::Brif { .. }))
+        .flat_map(InstData::branch_dests)
+        .map(|dest| crate::text::block_label(".L", &func.name, dest.block))
+        .collect();
+    let mut targets: FxHashSet<&str> = tables.iter().map(String::as_str).collect();
+    for item in &program.items {
+        let Item::X86Instruction(instruction) = item else {
+            continue;
+        };
+        for operand in &instruction.operands {
+            let expression = match operand {
+                Operand::Immediate(address) => &address.expression,
+                Operand::Memory(memory) => &memory.displacement.expression,
+                Operand::Register(_) => continue,
+            };
+            targets.extend(
+                [&expression.add, &expression.subtract]
+                    .into_iter()
+                    .filter_map(|name| name.as_deref()),
+            );
+        }
+    }
+    program
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Label(label) => {
+                Some(!label.starts_with(".L") || targets.contains(label.as_str()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+pub(super) fn shorten(
+    program: &mut Program,
+    func: &Function,
+    frame: Option<Frame>,
+    sizer: &mut InstructionSizer,
+) {
+    let mut joins = joins(program, func).into_iter();
     let incoming = std::array::from_fn(|low| Value {
         low,
         zero_extended: false,
@@ -85,11 +162,15 @@ pub(super) fn shorten(program: &mut Program, frame: Option<Frame>, sizer: &mut I
     let mut registers = incoming;
     let mut slots = FxHashMap::<Slot, Value>::default();
     let mut identity = registers.len();
+    // A store through a pointer cannot write a spill home, unless the emitter
+    // itself took the address of one.
+    let private = frame.is_some_and(|frame| !frame.address_taken(program));
     program.items.retain_mut(|item| {
         identity += 1;
         let instruction = match item {
             Item::X86Instruction(instruction) if !instruction.lock => instruction,
             Item::Text(text) if text.starts_with("\t# ") => return true,
+            Item::Label(_) if joins.next() == Some(false) => return true,
             _ => {
                 registers = incoming;
                 slots.clear();
@@ -102,6 +183,11 @@ pub(super) fn shorten(program: &mut Program, frame: Option<Frame>, sizer: &mut I
             return true;
         };
         let opcode = instruction.opcode;
+        // The code after an untaken branch is reachable only through it,
+        // unless a label that is a join follows.
+        if matches!(opcode, Opcode::Jcc(_)) {
+            return true;
+        }
         if matches!(opcode, Opcode::Cmp | Opcode::Test) {
             if let Some(index) = instruction
                 .operands
@@ -144,7 +230,7 @@ pub(super) fn shorten(program: &mut Program, frame: Option<Frame>, sizer: &mut I
                                 .checked_add(written.bytes)
                                 .is_some_and(|end| end <= slot.offset)
                     });
-                } else {
+                } else if !private || memory_uses_stack(dst) {
                     slots.clear();
                 }
             }
@@ -325,6 +411,7 @@ mod tests {
         let mut program = parse_program(input).unwrap();
         shorten(
             &mut program,
+            &Function::new("f", keel_ir::Signature::new(&[], &[])),
             Some(Frame {
                 rbp_to_rsp: Some(160),
                 start: 16,
@@ -357,9 +444,9 @@ mod tests {
         let input = concat!(
             "mov qword ptr [rbp - 136], rax\nmov dword ptr [rsp + 28], edx\n",
             "mov rcx, qword ptr [rsp + 24]\nmov ch, 0\nmov rdx, qword ptr [rsp + 24]\n",
-            "mov qword ptr [rsi], rax\nmov rcx, qword ptr [rsp + 24]\n",
+            "mov qword ptr [rbp + 8*rsi], rax\nmov rcx, qword ptr [rsp + 24]\n",
             "call f\nmov rcx, qword ptr [rsp + 24]\n.Ljoin:\nmov rcx, qword ptr [rsp + 24]\n",
-            "mov qword ptr [rbp - 8], rax\nmov rcx, qword ptr [rbp - 8]\nmov ecx, ecx",
+            "jne .Ljoin\nmov qword ptr [rbp - 8], rax\nmov rcx, qword ptr [rbp - 8]\nmov ecx, ecx",
         );
         check(input, input);
     }
@@ -378,5 +465,28 @@ mod tests {
                 "cmp rax, rdx\nadd qword ptr [rsp + 24], 1\ncmp qword ptr [rbp - 136], rdx",
             ),
         );
+    }
+
+    #[test]
+    fn keeps_homes_across_pointer_stores_and_untaken_branches() {
+        let entry = concat!(
+            "mov qword ptr [rbp - 136], rax\nmov dword ptr [rsi + 428], ecx\n",
+            "cmp ecx, 0\njle .Lcold\n",
+        );
+        check(
+            &format!(
+                "{entry}mov rdx, qword ptr [rbp - 136]\njne .Lcold\n.Lnext:\nmov rax, qword ptr [rsp + 24]"
+            ),
+            &format!("{entry}mov rdx, rax\njne .Lcold\n.Lnext:"),
+        );
+        // An unconditional jump ends the path.
+        let jump = format!("{entry}jmp .Lcold\nmov rdx, qword ptr [rbp - 136]");
+        check(&jump, &jump);
+        // The pointer may be the home's own address.
+        let taken = concat!(
+            "lea rsi, [rsp + 24]\nmov qword ptr [rbp - 136], rax\n",
+            "mov qword ptr [rsi], rcx\nmov rdx, qword ptr [rbp - 136]",
+        );
+        check(taken, taken);
     }
 }
