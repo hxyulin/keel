@@ -611,25 +611,30 @@ pub(super) fn filter(
     file: &object::read::elf::ElfFile64<'_, object::Endianness>,
     discarded: &std::collections::BTreeSet<usize>,
 ) -> Result<Option<Filtered>> {
-    use object::{Object, ObjectSection, ObjectSymbol, RelocationTarget, SymbolSection};
+    use object::{Object, ObjectSection, ObjectSymbol, RelocationFlags};
+    use object::{RelocationTarget, SymbolSection};
     let data = section.data().map_err(|e| e.to_string())?;
     let parsed = Frames::parse(data).map_err(|e| format!(".eh_frame: {e}"))?;
     section.elf_linked_rela().map_err(|e| e.to_string())?;
-    let mut relocs = BTreeMap::new();
-    for (offset, r) in section.relocations() {
-        // R_NONE has no target or pointer semantics. In particular its symbol
-        // index must not cause a live FDE (and its CIE) to be discarded.
-        if matches!(r.flags(), object::RelocationFlags::Elf { r_type: 0 }) {
-            continue;
-        }
-        if relocs.insert(offset, r).is_some() {
-            return Err("duplicate .eh_frame pointer relocation".into());
-        }
+    // R_NONE has no target or pointer semantics. In particular its symbol
+    // index must not cause a live FDE (and its CIE) to be discarded.
+    let relocs = section.relocations();
+    let relocs = relocs.filter(|(_, r)| !matches!(r.flags(), RelocationFlags::Elf { r_type: 0 }));
+    let mut relocs: Vec<_> = relocs.collect();
+    if !relocs.is_sorted_by_key(|(offset, _)| *offset) {
+        relocs.sort_unstable_by_key(|(offset, _)| *offset);
     }
+    if relocs.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+        return Err("duplicate .eh_frame pointer relocation".into());
+    }
+    let relocation = |at: u64| {
+        let index = relocs.binary_search_by_key(&at, |(offset, _)| *offset);
+        index.ok().map(|index| &relocs[index].1)
+    };
     let mut dead = std::collections::BTreeSet::new();
     for frame in &parsed.frames {
-        if let Some(r) = relocs.get(&(frame.pc.offset as u64)) {
-            if let object::RelocationFlags::Elf { r_type } = r.flags() {
+        if let Some(r) = relocation(frame.pc.offset as u64) {
+            if let RelocationFlags::Elf { r_type } = r.flags() {
                 parsed.relocation(frame.pc.offset as u64, r_type)?;
             }
             let RelocationTarget::Symbol(i) = r.target() else {
@@ -645,7 +650,7 @@ pub(super) fn filter(
         return Ok(None);
     }
     Ok(Some(
-        parsed.compact(data, &dead, |at| relocs.contains_key(&at))?,
+        parsed.compact(data, &dead, |at| relocation(at).is_some())?,
     ))
 }
 pub(super) struct FrameOwner {

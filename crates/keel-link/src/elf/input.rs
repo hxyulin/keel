@@ -1,7 +1,7 @@
 //! Input ordering and demand-driven archive extraction. No filesystem access.
 use super::Machine;
 use super::dynamic::Library;
-use super::groups::{Metadata, Plan};
+use super::groups::{Metadata, Plan, Strings};
 use crate::fx::Map;
 use crate::{
     Input, Result,
@@ -16,6 +16,7 @@ pub(super) struct Named<'a> {
     pub name: String,
     pub bytes: &'a [u8],
     pub file: ElfFile64<'a, object::Endianness>,
+    pub strings: Strings<'a>,
     pub groups: Plan,
     pub renames: Renames<'a>,
     /// The number of each global symbol's name in [`Names`], by symbol index.
@@ -80,6 +81,10 @@ impl<'a> Names<'a> {
     }
     pub fn list(&self) -> &[Name<'a>] {
         &self.list
+    }
+    fn reserve(&mut self, names: usize) {
+        self.ids.reserve(names);
+        self.list.reserve(names);
     }
 }
 /// New names for undefined symbols, from `--wrap`.
@@ -285,11 +290,13 @@ impl<'a> Member<'a> {
     fn select(self, renames: &Renames<'a>) -> (Named<'a>, Symbols<'a>) {
         let metadata = self.metadata.expect("selected member metadata was decoded");
         let selection = self.selection.expect("selected member was prepared");
+        let (file, strings) = metadata.into_file();
         (
             Named {
                 name: self.name,
                 bytes: self.bytes,
-                file: metadata.into_file(),
+                file,
+                strings,
                 groups: selection.groups,
                 renames: renames.clone(),
                 ids: Vec::new(),
@@ -441,6 +448,8 @@ fn parse_sysv_index<'a>(bytes: &'a [u8], data_offsets: &[u64]) -> Option<Archive
     let mut index = ArchiveIndex::default();
     index.reserve(count);
     let mut str_pos = offsets_end;
+    // Checking the encoding of all names at once costs less.
+    let names = std::str::from_utf8(&body[offsets_end..]).ok();
     for i in 0..count {
         let off_at = offsets_start + i * entry_size;
         let member_offset = if is_64 {
@@ -454,7 +463,11 @@ fn parse_sysv_index<'a>(bytes: &'a [u8], data_offsets: &[u64]) -> Option<Archive
         let nul = std::ffi::CStr::from_bytes_until_nul(body.get(str_pos..)?)
             .ok()?
             .count_bytes();
-        let name = std::str::from_utf8(&body[str_pos..str_pos + nul]).ok()?;
+        let range = str_pos - offsets_end..str_pos - offsets_end + nul;
+        let name = match names {
+            Some(names) => &names[range],
+            None => std::str::from_utf8(&body[str_pos..str_pos + nul]).ok()?,
+        };
         str_pos += nul + 1;
         index
             .entry(Name::new(name))
@@ -531,8 +544,11 @@ impl<'a, 'd> Demand<'a, 'd> {
     fn require(&mut self, name: Name<'a>) -> u32 {
         let id = self.id(name);
         let state = self.states[id as usize];
+        if state.rank != 0 || state.unresolved {
+            return id;
+        }
         let available = self.available.is_some_and(|available| available(name.text));
-        if state.rank == 0 && !state.unresolved && !available {
+        if !available {
             self.states[id as usize].unresolved = true;
             self.open.push(id);
         }
@@ -692,6 +708,19 @@ impl<'a> Decoded<'a> {
         decode(input).ok()
     }
 
+    /// The number of global definitions in the members chosen ahead.
+    fn defined(&self) -> usize {
+        let count = |member: &Member<'_>| {
+            let selection = member.selection.as_ref();
+            selection.map_or(0, |selection| selection.symbols.defined.len())
+        };
+        match self {
+            Self::Archive(archive) => archive.members.iter().flatten().map(count).sum(),
+            Self::Object(object) => count(object),
+            Self::Library(_) => 0,
+        }
+    }
+
     /// The bytes that [`Decoded::new`] reads, roughly.
     fn cost(input: &Input<'_>) -> usize {
         let bytes = input.bytes;
@@ -814,6 +843,9 @@ pub(super) fn prepare_requests<'a>(
         ahead::decode(&mut decoded, &modes, roots, &renames);
     }
     ahead::choose(&mut decoded, &renames);
+    let decoded_names = decoded.iter().flatten().map(Decoded::defined).sum();
+    demand.names.reserve(decoded_names);
+    demand.states.reserve(decoded_names);
     while position < requests.len() {
         let index = position;
         position += 1;

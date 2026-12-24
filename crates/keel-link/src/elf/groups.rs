@@ -1,7 +1,7 @@
 //! ELF group selection, shared by archive demand and the image reader.
 //! Signatures name groups independently of symbol binding or resolution.
 use crate::Result;
-use object::read::elf::{ElfFile64, SectionHeader};
+use object::read::elf::{ElfFile64, ElfSymbol64, SectionHeader, Sym};
 use object::{Endianness, Object, ObjectSection, ObjectSymbol, RelocationTarget, SymbolSection};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -39,9 +39,32 @@ impl Marks {
         self.0.get(*index).copied().unwrap_or(false)
     }
 }
+/// The names of an object's symbols. Checking the encoding of the whole table
+/// once costs less than checking each name.
+#[derive(Clone, Copy)]
+pub(super) struct Strings<'a>(Option<&'a str>);
+impl<'a> Strings<'a> {
+    fn new(file: &File<'a>) -> Self {
+        let table = file.section_by_index(file.elf_symbol_table().string_section());
+        let bytes = table.ok().and_then(|table| table.data().ok());
+        Self(bytes.and_then(|bytes| std::str::from_utf8(bytes).ok()))
+    }
+    pub fn name(&self, symbol: &ElfSymbol64<'a, '_, Endianness>) -> Result<&'a str> {
+        let bytes = symbol.name_bytes().map_err(|e| e.to_string())?;
+        let start = symbol.elf_symbol().st_name(symbol.endian()) as usize;
+        let checked = self
+            .0
+            .and_then(|table| table.get(start..start + bytes.len()));
+        match checked {
+            Some(name) => Ok(name),
+            None => symbol.name().map_err(|e| e.to_string().into()),
+        }
+    }
+}
 /// Immutable input metadata. Selection never reserves signatures here.
 pub(super) struct Metadata<'a> {
     file: File<'a>,
+    strings: Strings<'a>,
     membership: BTreeMap<usize, usize>,
     groups: Vec<Group<'a>>,
     signature_symbols: BTreeSet<usize>,
@@ -191,7 +214,8 @@ impl<'a> Metadata<'a> {
                 }
             }
         }
-        let mut symbols = Vec::new();
+        let strings = Strings::new(&file);
+        let mut symbols = Vec::with_capacity(file.elf_symbol_table().len());
         for symbol in file.symbols() {
             let global = symbol.is_global();
             let weak = symbol.is_weak();
@@ -200,7 +224,7 @@ impl<'a> Metadata<'a> {
                 section: symbol.section(),
                 // Local symbol names do not participate in archive demand.
                 name: if global || weak {
-                    symbol.name().map(Some).map_err(|e| e.to_string().into())
+                    strings.name(&symbol).map(Some)
                 } else {
                     Ok(None)
                 },
@@ -211,6 +235,7 @@ impl<'a> Metadata<'a> {
         }
         Ok(Self {
             file,
+            strings,
             membership,
             groups,
             signature_symbols,
@@ -219,8 +244,8 @@ impl<'a> Metadata<'a> {
         })
     }
 
-    pub fn into_file(self) -> File<'a> {
-        self.file
+    pub fn into_file(self) -> (File<'a>, Strings<'a>) {
+        (self.file, self.strings)
     }
 
     /// The names of the COMDAT groups.
@@ -324,16 +349,7 @@ impl<'a> Metadata<'a> {
             let sframe = retained
                 && self.read_only(&section)
                 && section.name().map_err(|e| e.to_string())? == ".sframe";
-            for (offset, relocation) in section.relocations() {
-                if matches!(
-                    relocation.flags(),
-                    object::RelocationFlags::Elf { r_type: 0 }
-                ) {
-                    continue;
-                }
-                let RelocationTarget::Symbol(symbol) = relocation.target() else {
-                    continue;
-                };
+            let mut visit = |offset: u64, symbol: object::SymbolIndex| -> Result<()> {
                 if sframe {
                     let target = self.file.symbol_by_index(symbol);
                     let target = target.map_err(|e| e.to_string())?.section();
@@ -348,6 +364,28 @@ impl<'a> Metadata<'a> {
                 plan.referenced.insert(symbol.0);
                 if retained && plan.offset(index, offset).is_some() {
                     plan.live.insert(symbol.0);
+                }
+                Ok(())
+            };
+            // One well-formed table is the rule. The generic iterator covers
+            // the rest, which parsing rejects if the object is selected.
+            if let Ok(table @ [_, ..]) = section.elf_linked_rela() {
+                let endian = self.file.endian();
+                for r in table {
+                    let symbol = r.r_sym(endian, false);
+                    if r.r_type(endian, false) != 0 && symbol != 0 {
+                        visit(r.r_offset.get(endian), object::SymbolIndex(symbol as usize))?;
+                    }
+                }
+                continue;
+            }
+            for (offset, relocation) in section.relocations() {
+                if !matches!(
+                    relocation.flags(),
+                    object::RelocationFlags::Elf { r_type: 0 }
+                ) && let RelocationTarget::Symbol(symbol) = relocation.target()
+                {
+                    visit(offset, symbol)?;
                 }
             }
         }

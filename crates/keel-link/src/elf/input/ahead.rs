@@ -216,7 +216,10 @@ impl<'a> Search<'a, '_> {
 
     fn claim(&self, archive: usize, member: usize) -> Option<Job> {
         // A job reads nothing that another thread writes before the claim.
-        let claimed = self.claimed[archive][member].swap(true, Ordering::Relaxed);
+        // Most names lead to a member that is already claimed. Reading first
+        // leaves its cache line shared between the threads.
+        let claimed = &self.claimed[archive][member];
+        let claimed = claimed.load(Ordering::Relaxed) || claimed.swap(true, Ordering::Relaxed);
         let size = self.archives[archive].members[member].as_ref()?.bytes.len();
         (!claimed).then_some((size, archive, member))
     }

@@ -839,7 +839,7 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
             "scripts currently require static x86-64 output without --gc-sections",
         );
     }
-    let mut parsed = parse_units(inputs, arm)?;
+    let mut parsed = parse_units(inputs, prepared.names.list(), arm)?;
     let moves = options.pie || options.shared;
     let dynamic_output = !libraries.is_empty() || moves;
     if parsed.gnu_symbols && script.is_some() {
@@ -1243,7 +1243,11 @@ fn parallel_map<T: Send, R: Send>(
 
 /// Parse and validate every input object. Output section indices are assigned
 /// in input order.
-fn parse_units<'a, 'data: 'a>(inputs: &'a [input::Named<'data>], arm: bool) -> Result<Parsed<'a>> {
+fn parse_units<'a, 'data: 'a>(
+    inputs: &'a [input::Named<'data>],
+    names: &[input::Name<'data>],
+    arm: bool,
+) -> Result<Parsed<'a>> {
     // An object's parse is independent of the others except for its output
     // section numbers, SFrame merging and the single ABI note check. Parse
     // each object alone, in parallel for large links, then renumber and
@@ -1256,7 +1260,7 @@ fn parse_units<'a, 'data: 'a>(inputs: &'a [input::Named<'data>], arm: bool) -> R
         |input| {
             let mut parsed = Parsed::empty();
             let mut properties = notes::Properties::new();
-            let unit = parsed.parse_unit(input, arm, &mut properties).ok()?;
+            let unit = parsed.parse_unit(input, names, arm, &mut properties).ok()?;
             Some((parsed, unit, properties))
         },
     );
@@ -1265,10 +1269,10 @@ fn parse_units<'a, 'data: 'a>(inputs: &'a [input::Named<'data>], arm: bool) -> R
     parsed.sections.reserve(alone.iter().map(count).sum());
     for object in alone {
         let Some((alone, unit, properties)) = object else {
-            return parse_units_serially(inputs, arm);
+            return parse_units_serially(inputs, names, arm);
         };
         if !parsed.absorb(alone, unit, properties) {
-            return parse_units_serially(inputs, arm);
+            return parse_units_serially(inputs, names, arm);
         }
     }
     Ok(parsed)
@@ -1278,13 +1282,14 @@ fn parse_units<'a, 'data: 'a>(inputs: &'a [input::Named<'data>], arm: bool) -> R
 /// this path, so it reports the same error that a serial parse always did.
 fn parse_units_serially<'a, 'data: 'a>(
     inputs: &'a [input::Named<'data>],
+    names: &[input::Name<'data>],
     arm: bool,
 ) -> Result<Parsed<'a>> {
     let mut parsed = Parsed::empty();
     for input in inputs {
         let mut properties = notes::Properties::new();
         let unit = parsed
-            .parse_unit(input, arm, &mut properties)
+            .parse_unit(input, names, arm, &mut properties)
             .map_err(|e| e.with_context(&input.name))?;
         parsed.units.push(unit);
         parsed.object_properties.push(properties);
@@ -1349,9 +1354,12 @@ impl<'a> Parsed<'a> {
     fn parse_unit<'data: 'a>(
         &mut self,
         input: &'a input::Named<'data>,
+        names: &[input::Name<'data>],
         arm: bool,
         properties: &mut notes::Properties,
     ) -> Result<Unit<'a>> {
+        // `read_object` rejects other files.
+        const LITTLE: object::Endianness = object::Endianness::Little;
         let Self {
             sections,
             unwind_sections,
@@ -1619,24 +1627,34 @@ impl<'a> Parsed<'a> {
             let first_reloc = unit.relocs.len();
             // The generic relocation iterator skips malformed tables. Validate
             // explicitly before consuming it so bad inputs cannot mislink.
-            section.elf_linked_rela().map_err(|e| e.to_string())?;
+            let table_entries = section.elf_linked_rela().map_err(|e| e.to_string())?;
+            let implicit = section.elf_linked_rel().map_err(|e| e.to_string())?;
+            if implicit.iter().any(|r| {
+                r.r_type(LITTLE) != 0
+                    && group_plan
+                        .offset(section.index().0, r.r_offset.get(LITTLE))
+                        .is_some()
+            }) {
+                return Err("REL relocations are unsupported; use RELA".into());
+            }
+            let filtered = group_plan.frames.get(&section.index().0);
             // One flag per encoded pointer field: a relocation must address a
             // field, so this detects duplicates without an ordered set.
             let frames = unwind_sections.get(&sections.len());
             let mut unwind_relocations = vec![false; frames.map_or(0, |f| f.field_count())];
             let mut sframe_relocations = BTreeSet::new();
-            for (offset, r) in section.relocations() {
-                let Some(offset) = group_plan.offset(section.index().0, offset) else {
-                    continue;
+            for r in table_entries {
+                let offset = r.r_offset.get(LITTLE);
+                let offset = match filtered {
+                    Some(filtered) => match filtered.offset(offset) {
+                        Some(offset) => offset,
+                        None => continue,
+                    },
+                    None => offset,
                 };
-                let RelocationFlags::Elf { r_type: kind } = r.flags() else {
-                    return Err("non-ELF relocation".into());
-                };
+                let kind = r.r_type(LITTLE, false);
                 if kind == 0 {
                     continue;
-                }
-                if r.has_implicit_addend() {
-                    return Err("REL relocations are unsupported; use RELA".into());
                 }
                 if let Some(table) = &table {
                     table.relocation(offset, kind, &mut sframe_relocations)?;
@@ -1667,15 +1685,16 @@ impl<'a> Parsed<'a> {
                         .check_field(field, kind)
                         .map_err(|e| format!(".eh_frame: {e}"))?;
                 }
-                let RelocationTarget::Symbol(symbol) = r.target() else {
+                let symbol = r.r_sym(LITTLE, false) as usize;
+                if symbol == 0 {
                     return Err("unsupported relocation target".into());
-                };
+                }
                 unit.relocs.push(Reloc {
                     section: sections.len(),
                     offset,
-                    symbol: symbol.0,
+                    symbol,
                     kind,
-                    addend: r.addend(),
+                    addend: r.r_addend.get(LITTLE),
                 });
             }
             if let Some(table) = table {
@@ -1815,12 +1834,18 @@ impl<'a> Parsed<'a> {
                     }
                 }
             }
-            let name = s.name().map_err(|e| e.to_string())?;
+            // Selection numbered the global names, after renaming.
+            let id = input.ids.get(s.index().0).copied().unwrap_or(UNBOUND);
+            let name = match names.get(id as usize) {
+                Some(name) => name.text,
+                None => {
+                    let name = input.strings.name(&s)?;
+                    let renamed = input.renames.get(name).filter(|_| s.is_undefined());
+                    renamed.copied().unwrap_or(name)
+                }
+            };
             let mut symbol = Symbol {
-                name: match input.renames.get(name) {
-                    Some(renamed) if s.is_undefined() => renamed,
-                    _ => name,
-                },
+                name,
                 section: if group_plan.dead_symbol(s.index().0, s.section()) {
                     SymbolSection::Undefined
                 } else {
@@ -1830,7 +1855,7 @@ impl<'a> Parsed<'a> {
                 size: s.size(),
                 info,
                 other,
-                id: input.ids.get(s.index().0).copied().unwrap_or(UNBOUND),
+                id,
             };
             if let Some(index) = symbol.section.index() {
                 let section = file.section_by_index(index).map_err(|e| e.to_string())?;
