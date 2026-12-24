@@ -23,8 +23,10 @@ pub(super) fn eligibility_reason_with_frames(
     // Every copy of a weak-ODR definition has an equivalent body, so with a
     // binding promise it is admitted like a strong one. Only the caller
     // changes; the definition keeps its linkage, signature and body.
+    // An inline-only body exists to be copied.
     if f.attrs.weak
         || (!f.local
+            && !f.is_inline_only()
             && !(admit_noninterposable
                 && (f.attrs.noninterposable || f.attrs.no_semantic_interposition)))
     {

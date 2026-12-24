@@ -293,7 +293,11 @@ Group membership is limited to Keel's implemented diagnostics.
   relocations.
 - **Emission.** External definitions are always emitted; other functions are
   emitted only when something emitted refers to them. An inline-only
-  definition becomes a local copy. A file-scope `extern` or non-inline
+  definition becomes a local copy. A GNU `extern inline` body is never
+  emitted. At `-O2` and `-O3` the inliner may copy the ones that emitted code
+  calls, unless they use inline assembly or call an `always_inline` function;
+  every other use refers to the external definition. `-flto` leaves such calls
+  alone. A file-scope `extern` or non-inline
   declaration requests public emission unless the function is `static`. See
   [function attributes](../../compiler/function-attributes.md#c-declarations-and-contracts).
 - **Qualifiers.** Expression qualifiers survive pointer arithmetic,

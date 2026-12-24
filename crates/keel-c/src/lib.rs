@@ -227,6 +227,10 @@ pub struct LanguageOptions {
     pub deferred_constant_queries: bool,
     /// Share large regions before expanding repeated mandatory inline calls.
     pub share_inline_regions: bool,
+    /// Keep the GNU `extern inline` bodies that emitted code calls, as
+    /// [`keel_ir::UnitRole::InlineOnly`], for the caller's inliner. The caller
+    /// must run [`keel_opt::discard_inline_only`] before it emits the module.
+    pub keep_inline_only: bool,
     /// Emit functions in the order of their definitions, not of their first
     /// use, so that changing one call does not move other functions.
     pub definition_order: bool,
@@ -618,6 +622,7 @@ fn compile_c_input(
         &parser,
         constant_query_marker.as_deref(),
         (language.share_inline_regions && !opts.debug_info).then_some(&branch_hints),
+        language.keep_inline_only,
     )
     .map_err(|message| diagnostic(&files, Error::new(Loc::default(), message)))?;
     if wasm {
@@ -672,6 +677,61 @@ fn apply_function_binding(
     }
 }
 
+/// Leaves the GNU inline-only bodies that emitted code calls in the module as
+/// copies of an external definition, and takes them out of `inline_only`.
+fn keep_called_inline_only(module: &mut keel_ir::Module, inline_only: &mut Vec<&str>) {
+    use keel_ir::fxhash::{FxHashMap, FxHashSet};
+    let mandatory: FxHashSet<&str> = module
+        .functions
+        .iter()
+        .filter(|f| f.attrs.alwaysinline)
+        .map(|f| f.name.as_str())
+        .collect();
+    // A body with inline asm may need a mandatory expansion for its immediate
+    // operands. A call to its own symbol means the external function, reached
+    // through an assembler label.
+    let eligible = |f: &keel_ir::Function| {
+        !f.attrs.alwaysinline
+            && f.callees().all(|(_, decl)| {
+                decl.name != f.name
+                    && !decl.attrs.alwaysinline
+                    && !mandatory.contains(decl.name.as_str())
+            })
+            && !f
+                .layout_insts()
+                .any(|(_, i)| matches!(f.inst_data(i), keel_ir::InstData::InlineAsm { .. }))
+    };
+    let owned: FxHashSet<&str> = inline_only.iter().copied().collect();
+    let (copies, emitted): (Vec<_>, Vec<_>) = module
+        .functions
+        .iter()
+        .enumerate()
+        .partition(|(_, f)| owned.contains(f.name.as_str()));
+    let mut waiting: FxHashMap<&str, usize> = copies
+        .into_iter()
+        .filter(|(_, f)| eligible(f))
+        .map(|(index, f)| (f.name.as_str(), index))
+        .collect();
+    let mut work: Vec<usize> = emitted.into_iter().map(|(index, _)| index).collect();
+    let mut kept = Vec::new();
+    while let Some(index) = work.pop()
+        && !waiting.is_empty()
+    {
+        for (_, decl) in module.functions[index].callees() {
+            if let Some(copy) = waiting.remove(decl.name.as_str()) {
+                kept.push(copy);
+                work.push(copy);
+            }
+        }
+    }
+    for index in kept {
+        let f = &mut module.functions[index];
+        f.local = false;
+        f.unit_role = keel_ir::UnitRole::InlineOnly;
+        inline_only.retain(|name| *name != f.name);
+    }
+}
+
 // Pending immediate operands are internal to C lowering. Public compile APIs
 // return only finalized IR, so ordinary verification and codegen stay strict.
 fn finalize_inline_asm(
@@ -679,6 +739,7 @@ fn finalize_inline_asm(
     parser: &parse::Parser<'_>,
     constant_query_marker: Option<&str>,
     branch_hints: Option<&keel_opt::InlineBranchHints>,
+    keep_inline_only: bool,
 ) -> Result<(), String> {
     let constant_query_marker = constant_query_marker.filter(|marker| {
         module
@@ -686,12 +747,15 @@ fn finalize_inline_asm(
             .iter()
             .any(|f| f.callees().any(|(_, decl)| decl.name == *marker))
     });
-    let inline_only: Vec<_> = parser
+    let mut inline_only: Vec<_> = parser
         .globals
         .iter()
         .filter(|g| g.gnu_inline_only)
         .map(|g| g.symbol)
         .collect();
+    if keep_inline_only {
+        keep_called_inline_only(module, &mut inline_only);
+    }
     let definitions: Vec<_> = parser
         .globals
         .iter()

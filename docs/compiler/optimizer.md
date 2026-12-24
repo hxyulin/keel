@@ -210,7 +210,7 @@ exit. Direct calls to `Pass::run` bypass it, and a caller-built context leaves
 | `thread-constant-edges` | Bypass a shared integer check on edges that already determine the result in x86-64 Size |
 | `thread-boolean-edges` | Bypass a branch-only join when every incoming edge carries a constant or a local comparison in native Balanced and Full. The join may compare the Boolean with 0 or 1 first. Peel a loop tag test when the backedges fix its value |
 | `constant-args`, `constant-returns`, `empty-calls`, `unused-functions`, `compact-unused-functions` | [Module cleanup](#module-cleanup) of constant arguments, constant results, empty calls and unreachable functions |
-| `discard-inline-only` | Replace bodies that another unit emits with declarations, after the last inliner |
+| `discard-inline-only` | Replace bodies that another unit or a GNU external definition provides with declarations, after the last inliner |
 | `inline-guards` | Inline bounded scalar no-op guards while retaining the original slow call |
 | `private-aggregate-cleanup` | Pass private two-word by-value aggregates as word pairs |
 | `internal-fast-calls` | Final private transport for contained direct calls; see [internal fast calls](#internal-fast-calls) |

@@ -449,7 +449,21 @@ impl Options {
             .as_ref()
             .map(|names| names.iter().map(String::as_str).collect())
             .unwrap_or_else(|| self.optimization.pipeline().to_vec());
-        self.run_optimization(module, &names, self.vector_target(), batch_schedule)
+        self.run_optimization(module, &names, self.vector_target(), batch_schedule)?;
+        // Bisection can skip the pass that does this.
+        keel_opt::discard_inline_only(module);
+        Ok(())
+    }
+
+    /// Whether the pipeline inlines ordinary calls of GNU `extern inline`
+    /// functions. Merged modules could hold several copies of one body.
+    fn inlines_gnu_bodies(&self) -> bool {
+        self.passes.is_none()
+            && !self.lto
+            && matches!(
+                self.optimization,
+                keel_opt::OptimizationTier::Balanced | keel_opt::OptimizationTier::Full
+            )
     }
 
     fn optimization_context(
@@ -2405,6 +2419,7 @@ fn c_module_with_workers<'batch>(
                     matches!(option, keel_ir::OptimizationOption::Options(name)
                             if name == "-fno-inline-functions")
                 }),
+            keep_inline_only: opts.inlines_gnu_bodies(),
             definition_order: opts.partition && opts.optimizes(),
             deferred_constant_queries: opts.optimization_level == Some(optimization::Level::Size)
                 && c_opts.target == keel_ir::Target::X86_64LinuxGnu

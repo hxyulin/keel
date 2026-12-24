@@ -1041,7 +1041,7 @@ const BALANCED_ROUND_MEMORY: [&str; 6] = release_round_memory("stack-promote-bal
 const SIZE_ROUND_MEMORY: [&str; 6] = release_round_memory("stack-promote-size");
 const RELEASE_PROLOGUE: [&str; 3] = ["constant-data", "private-aggregate-cleanup", "known-bits"];
 /// Known-bit, call and reachability cleanup closing Balanced and Size.
-const fn release_epilogue(tail: &'static str) -> [&'static str; 12] {
+const fn release_epilogue(tail: &'static str) -> [&'static str; 13] {
     [
         "constant-args",
         "known-bits",
@@ -1049,6 +1049,8 @@ const fn release_epilogue(tail: &'static str) -> [&'static str; 12] {
         "simplify-cfg",
         "dce",
         "empty-calls",
+        // Balanced inlines no more. Its later passes emit what is left.
+        "discard-inline-only",
         "dce",
         "unused-functions",
         "private-aggregate-cleanup",
@@ -1057,8 +1059,8 @@ const fn release_epilogue(tail: &'static str) -> [&'static str; 12] {
         tail,
     ]
 }
-const BALANCED_EPILOGUE: [&str; 12] = release_epilogue("tail-calls");
-const SIZE_EPILOGUE: [&str; 12] = release_epilogue("tail-calls-size");
+const BALANCED_EPILOGUE: [&str; 13] = release_epilogue("tail-calls");
+const SIZE_EPILOGUE: [&str; 13] = release_epilogue("tail-calls-size");
 
 const BALANCED_ROUND: [&str; 12] = concat(&[
     &["inline-noninterposable"],

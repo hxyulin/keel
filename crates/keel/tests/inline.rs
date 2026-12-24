@@ -1,4 +1,6 @@
 //! Native C ABI and observable behavior after module-level inlining.
+#[path = "inline/gnu_extern.rs"]
+mod gnu_extern;
 #[path = "inline/lto_partition.rs"]
 mod lto_partition;
 use std::{fs, path::Path, process::Command};

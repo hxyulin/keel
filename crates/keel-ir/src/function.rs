@@ -701,7 +701,8 @@ pub enum UnitRole {
     Whole,
     /// A formerly local definition that other units refer to.
     Exported,
-    /// A copy of another unit's definition that only the inliner may read. It
+    /// A copy of a definition elsewhere, in another unit or the external one of
+    /// a GNU `extern inline` function, that only the inliner may read. It
     /// is never emitted.
     InlineOnly,
 }
