@@ -765,6 +765,7 @@ fn elf_option(arg: &str) -> Option<(ElfOption, String, Option<&str>)> {
         | "no-pie"
         | "no-relax-got"
         | "no-whole-archive"
+        | "print-map"
         | "nostartfiles"
         | "nostdlib"
         | "pie"
@@ -798,7 +799,8 @@ fn elf_option(arg: &str) -> Option<(ElfOption, String, Option<&str>)> {
         }
         "dynamic-linker" | "entry" | "library" | "library-path" | "rpath" | "script" | "soname"
         | "sysroot" => Value,
-        "defsym"
+        "Map"
+        | "defsym"
         | "dependency-file"
         | "dynamic-list"
         | "exclude-libs"
@@ -987,6 +989,7 @@ fn run_elf(args: &[String], machine: keel_link::elf::Machine) -> Result<(), Stri
     let mut force_static = false;
     let mut fatal_warnings = false;
     let mut dependency_file = None;
+    let mut map = None;
     let mut wraps = Vec::new();
     let mut static_libraries = false;
     let mut group_depth = 0usize;
@@ -1097,6 +1100,8 @@ fn run_elf(args: &[String], machine: keel_link::elf::Machine) -> Result<(), Stri
                 options.defined.push((name.into(), target.into()));
             }
             "--dependency-file" => dependency_file = Some(PathBuf::from(value()?)),
+            "--Map" => map = Some(value()?),
+            "-M" | "--print-map" => map = Some("-".to_owned()),
             "--disable-new-dtags" => options.legacy_rpath = true,
             "--enable-new-dtags" => options.legacy_rpath = false,
             "--version-script" => {
@@ -1528,9 +1533,10 @@ fn run_elf(args: &[String], machine: keel_link::elf::Machine) -> Result<(), Stri
             || options.merge_constants
             || !options.runpath.is_empty()
             || options.script.is_some()
+            || map.is_some()
             || options.max_page_size.is_some())
     {
-        return Err("partial linking does not support scripts, maximum-page-size overrides, --gc-sections, --relax-got, --merge-constants or --rpath".into());
+        return Err("partial linking does not support -Map, scripts, maximum-page-size overrides, --gc-sections, --relax-got, --merge-constants or --rpath".into());
     }
     if force_static
         && owned.iter().flatten().any(|(_, source)| {
@@ -1564,6 +1570,7 @@ fn run_elf(args: &[String], machine: keel_link::elf::Machine) -> Result<(), Stri
                 }),
         )
         .collect::<Vec<_>>();
+    options.map = map.is_some();
     let entry = if relocatable {
         String::new()
     } else {
@@ -1586,6 +1593,13 @@ fn run_elf(args: &[String], machine: keel_link::elf::Machine) -> Result<(), Stri
         file.write_all(&executable.bytes)
     })
     .map_err(|e| format!("{}: {e}", output.display()))?;
+    if let (Some(path), Some(text)) = (map, &executable.map) {
+        if path == "-" {
+            print!("{text}");
+        } else {
+            std::fs::write(&path, text).map_err(|e| format!("{path}: {e}"))?;
+        }
+    }
     if let Some(path) = dependency_file {
         let inputs = owned.iter().flatten().map(|(name, _)| name.as_str());
         let rules = dependency_rules(&output.to_string_lossy(), inputs);

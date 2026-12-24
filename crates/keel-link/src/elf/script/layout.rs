@@ -1265,5 +1265,9 @@ fn emit(
             write_program_header(&mut bytes, i, (kind, flags as u32, 0, 0, 0, 0), [0, 0]);
         }
     }
-    Ok(Executable { bytes, warnings })
+    Ok(Executable {
+        bytes,
+        warnings,
+        map: None,
+    })
 }

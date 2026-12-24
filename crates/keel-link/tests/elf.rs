@@ -12,6 +12,8 @@ mod elf_debugger;
 mod elf_gc;
 #[path = "elf/elf_lifecycle.rs"]
 mod elf_lifecycle;
+#[path = "elf/elf_map.rs"]
+mod elf_map;
 #[path = "elf/elf_merge.rs"]
 mod elf_merge;
 #[path = "elf/elf_notes.rs"]

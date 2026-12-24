@@ -69,6 +69,7 @@ keel link --target x86_64-unknown-linux-gnu --sysroot ubuntu hello.o -lm -o hell
 | `--no-dynamic-linker` | Name no interpreter. `-static -pie` implies it; see [Static PIE](#static-pie). |
 | `--defsym=NAME=VALUE` | Define `NAME` as an address, or as another defined symbol with an optional `+N` or `-N`. |
 | `--dependency-file=FILE` | Write a make rule that lists the inputs. |
+| `-Map=FILE`, `-Map FILE`; `-M`, `--print-map` | Write a map of the output's sections and symbols by address to `FILE`, or to standard output. The format is LLD's, with symbol names not demangled. Not available with `-r` or a linker script. |
 | `--disable-new-dtags`, `--enable-new-dtags` | Record `--rpath` as `DT_RPATH`, or as `DT_RUNPATH` (the default). |
 | `--rpath PATH`, `-rpath PATH` | Emit `DT_RUNPATH`; repeat to join paths with colons. |
 | `--fatal-warnings` | Fail without output when the link has warnings. |

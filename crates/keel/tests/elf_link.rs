@@ -1532,6 +1532,14 @@ fn a_link_named_ld_answers_what_build_tools_ask() {
         assert!(invoke(&["-v", "-melf_x86_64", "-o", "program", "start.o"]).contains("GNU ld"));
         let image = std::fs::read(dir.join("program")).unwrap();
         assert_eq!(&image[..4], b"\x7fELF");
+        let mapped = ["-melf_x86_64", "-o", "program", "start.o"];
+        let printed = invoke(&[&["-M"][..], &mapped].concat());
+        invoke(&[&["-Map=program.map"][..], &mapped].concat());
+        assert!(printed.contains("start.o:(.text)"), "{printed}");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("program.map")).unwrap(),
+            printed
+        );
         let short = [
             "-melf_x86_64",
             "-shared",

@@ -479,5 +479,6 @@ fn link_prepared(prepared: &super::Prepared<'_>, machine: Machine) -> Result<Exe
     Ok(Executable {
         bytes,
         warnings: Vec::new(),
+        map: None,
     })
 }

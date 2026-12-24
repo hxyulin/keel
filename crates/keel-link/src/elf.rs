@@ -12,6 +12,7 @@ mod groups;
 mod ifunc;
 mod input;
 mod lifecycle;
+mod map;
 mod merge;
 mod notes;
 mod pie;
@@ -147,6 +148,8 @@ pub struct Options {
     pub stack_size: u64,
     /// `-z` keywords recorded in the dynamic table for the loader.
     pub loader_flags: LoaderFlags,
+    /// Describe the output in [`Executable::map`].
+    pub map: bool,
 }
 
 /// Which references a shared library binds to its own exported definitions
@@ -257,6 +260,7 @@ impl Default for Options {
             legacy_rpath: false,
             stack_size: 0,
             loader_flags: LoaderFlags::default(),
+            map: false,
         }
     }
 }
@@ -308,6 +312,9 @@ fn validate_entry(entry: &str) -> Result<()> {
 pub struct Executable {
     pub bytes: Vec<u8>,
     pub warnings: Vec<String>,
+    /// The sections and symbols of the output by address, in the format of
+    /// LLD's `-Map`, when [`Options::map`] asked for it.
+    pub map: Option<String>,
 }
 /// An output section. Input sections borrow their bytes until a phase rewrites them.
 struct Section<'a> {
@@ -541,6 +548,12 @@ fn resolve_options(mut options: Options) -> Result<ResolvedOptions> {
         return fail_kind(
             ErrorKind::Unsupported,
             "constant merging requires default-layout x86-64 ELF output",
+        );
+    }
+    if options.map && script.is_some() {
+        return fail_kind(
+            ErrorKind::Unsupported,
+            "a link map with a linker script is unsupported",
         );
     }
     let page = options
@@ -1052,7 +1065,15 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
         let length = options.build_id.len();
         bytes[at..at + length].copy_from_slice(&digest[..length]);
     }
-    Ok(Executable { bytes, warnings })
+    let map = options
+        .map
+        .then(|| map::write(&placed, &debug, &bytes))
+        .transpose()?;
+    Ok(Executable {
+        bytes,
+        warnings,
+        map,
+    })
 }
 
 /// The most threads one phase uses. The phases read inputs and fill new memory,

@@ -174,6 +174,27 @@ impl<'a> Layout<'a> {
         })
     }
 
+    /// `(output offset, input, unit name)` of the inputs copied whole into
+    /// output section `name`.
+    pub fn inputs<'b>(
+        &'b self,
+        units: &'b [Unit<'a>],
+        name: &'b str,
+    ) -> impl Iterator<Item = (u64, &'b Input<'a>, &'b str)> {
+        units
+            .iter()
+            .zip(&self.placement)
+            .flat_map(move |(unit, placement)| {
+                let inputs = unit.debug.iter().zip(placement);
+                inputs.filter_map(move |(input, (_, placement))| match placement {
+                    Placement::Copied(offset) if input.name == name => {
+                        Some((*offset, input, unit.name.as_str()))
+                    }
+                    _ => None,
+                })
+            })
+    }
+
     /// Append the debug sections and their headers. `address` gives the value
     /// of symbol `si` of unit `ui` plus an addend, or `None` when its
     /// definition was discarded.
