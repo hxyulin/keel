@@ -103,7 +103,7 @@ pub struct Options {
     pub hash_style: HashStyle,
     /// The `.note.gnu.build-id` descriptor, if any.
     pub build_id: BuildId,
-    /// Write an x86-64 shared library (`ET_DYN` without an interpreter)
+    /// Write a shared library (`ET_DYN` without an interpreter)
     /// instead of an executable. Disabled by default.
     pub shared: bool,
     /// The shared library's `DT_SONAME`.
@@ -542,12 +542,6 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
                 "shared library architecture does not match output",
             );
         }
-    }
-    if options.shared && arm {
-        return fail_kind(
-            ErrorKind::Unsupported,
-            "shared library output is only supported for x86-64",
-        );
     }
     if script.is_some()
         && (arm || !libraries.is_empty() || options.gc_sections || options.pie || options.shared)
@@ -1217,21 +1211,7 @@ impl<'a> Parsed<'a> {
                         return Err("duplicate .eh_frame pointer relocation".into());
                     }
                     frames
-                        .check_field(
-                            field,
-                            if arm {
-                                use object::elf::*;
-                                match kind {
-                                    R_AARCH64_ABS64 => R_X86_64_64,
-                                    R_AARCH64_ABS32 => R_X86_64_32,
-                                    R_AARCH64_PREL64 => R_X86_64_PC64,
-                                    R_AARCH64_PREL32 => R_X86_64_PC32,
-                                    _ => kind,
-                                }
-                            } else {
-                                kind
-                            },
-                        )
+                        .check_field(field, kind)
                         .map_err(|e| format!(".eh_frame: {e}"))?;
                 }
                 let RelocationTarget::Symbol(symbol) = r.target() else {
@@ -2817,7 +2797,13 @@ impl<'a> Placed<'a> {
                 if selection.definition.info & 15 != object::elf::STT_TLS || import.is_some() {
                     return Err("TLS relocation requires a defined TLS symbol".into());
                 }
-                if got.tls.shared && matches!(r.kind, 18 | 23) {
+                if got.tls.shared
+                    && if arm {
+                        matches!(r.kind, 544..=559 | 570 | 571)
+                    } else {
+                        matches!(r.kind, 18 | 23)
+                    }
+                {
                     return Err(
                         "local-exec TLS relocations cannot be used in a shared library; compile with -fPIC"
                             .into(),

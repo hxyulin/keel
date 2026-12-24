@@ -300,3 +300,53 @@ fn as_needed_libraries_are_recorded_only_when_a_strong_reference_uses_them() {
         "--pop-state without --push-state"
     );
 }
+
+#[test]
+fn aarch64_shared_libraries_bind_like_x86_64_ones() {
+    let arm = |source: &str| {
+        let bytes = keel_asm::assemble_elf_object(source).unwrap();
+        elf::link(
+            &[Input {
+                name: "lib.o",
+                bytes: &bytes,
+            }],
+            elf::Options {
+                shared: true,
+                machine: elf::Machine::Aarch64,
+                ..Default::default()
+            },
+        )
+        .map(|e| e.bytes)
+    };
+    let bytes = arm(".text\n.globl api, internal\n.hidden internal\n\
+         api:\nbl internal\nbl api\nadrp x0, :got:counter\nldr x0, [x0, :got_lo12:counter]\nret\n\
+         internal: ret\nlocal_function: ret\n\
+         .data\n.globl counter\ncounter: .quad 5\ntable: .quad api, local_function\n")
+    .unwrap();
+    let file = object::File::parse(bytes.as_slice()).unwrap();
+    assert_eq!(bytes[16], object::elf::ET_DYN as u8);
+    let mut kinds: Vec<_> = relocations(&file).into_iter().map(|r| (r.1, r.2)).collect();
+    kinds.sort();
+    assert_eq!(
+        kinds,
+        [
+            (String::new(), object::elf::R_AARCH64_RELATIVE),
+            ("api".into(), object::elf::R_AARCH64_ABS64),
+            ("api".into(), object::elf::R_AARCH64_GLOB_DAT),
+            ("counter".into(), object::elf::R_AARCH64_GLOB_DAT),
+        ]
+    );
+    let error = arm(
+        ".text\n.globl api\napi:\nadrp x0, counter\nldr x0, [x0, :lo12:counter]\nret\n\
+         .data\n.globl counter\ncounter: .quad 5\n",
+    )
+    .unwrap_err();
+    assert!(error.contains("compile with -fPIC"), "{error}");
+    let error = arm(
+        ".text\n.globl api\napi:\nmrs x0, tpidr_el0\nadd x0, x0, :tprel_hi12:value\n\
+         add x0, x0, :tprel_lo12_nc:value\nret\n\
+         .section .tbss,\"awT\",@nobits\n.type value,@object\nvalue: .zero 4\n",
+    )
+    .unwrap_err();
+    assert!(error.contains("local-exec"), "{error}");
+}

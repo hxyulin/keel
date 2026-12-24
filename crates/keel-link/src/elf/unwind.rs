@@ -287,12 +287,21 @@ impl Frames {
     }
     /// Check that relocation `kind` matches the encoding of field `index`.
     pub fn check_field(&self, index: usize, kind: u32) -> Result<()> {
+        use object::elf::*;
         let field = &self.fields.0[index];
+        // The AArch64 data relocations, whose numbers x86-64 does not use.
+        let kind = match kind {
+            R_AARCH64_ABS64 => R_X86_64_64,
+            R_AARCH64_ABS32 => R_X86_64_32,
+            R_AARCH64_PREL64 => R_X86_64_PC64,
+            R_AARCH64_PREL32 => R_X86_64_PC32,
+            _ => kind,
+        };
         let supported = match (field.encoding & 0x70, field.width()?) {
-            (0, 8) => kind == object::elf::R_X86_64_64,
-            (0, 4) => matches!(kind, object::elf::R_X86_64_32 | object::elf::R_X86_64_32S),
-            (0x10, 4) => kind == object::elf::R_X86_64_PC32,
-            (0x10, 8) => kind == object::elf::R_X86_64_PC64,
+            (0, 8) => kind == R_X86_64_64,
+            (0, 4) => matches!(kind, R_X86_64_32 | R_X86_64_32S),
+            (0x10, 4) => kind == R_X86_64_PC32,
+            (0x10, 8) => kind == R_X86_64_PC64,
             _ => false,
         };
         if !supported {

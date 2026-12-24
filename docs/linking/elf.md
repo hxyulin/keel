@@ -73,7 +73,7 @@ keel link --target x86_64-unknown-linux-gnu --sysroot ubuntu hello.o -lm -o hell
 | `-s`, `--strip-all` | Omit `.symtab` and debug sections. |
 | `-X`, `--discard-locals`; `-x`, `--discard-all` | Omit `.L` temporaries, or every local symbol, from `.symtab`. |
 | `-E`, `--export-dynamic`, `--no-export-dynamic` | Export every visible definition in `.dynsym`, or only those a linked shared library looks up (the default; last option wins). |
-| `-shared`, `-soname NAME`, `-h NAME` | Write an x86-64 shared library; see [Shared libraries](#shared-libraries). |
+| `-shared`, `-soname NAME`, `-h NAME` | Write a shared library; see [Shared libraries](#shared-libraries). |
 | `--hash-style=gnu`, `sysv`, `both` | Dynamic symbol hash tables (default `gnu`). |
 | `--build-id`, `--build-id=sha1`, `none`, `0xHEX` | Write `.note.gnu.build-id` with the SHA-1 of the output or the given bytes (default `none`). |
 | `--as-needed`, `--no-as-needed` | List subsequent shared libraries in `DT_NEEDED` only when a strong reference binds to them, or always (the default). |
@@ -178,8 +178,7 @@ For bounded GNU script final linking through the library API, see
   makes them read-only once relocations are applied. Imports bind eagerly, so
   their GOT is part of the range.
 
-Not supported: static PIE, AArch64 shared-object
-output, native IFUNC/GNU-unique definitions in dynamic output, REL
+Not supported: static PIE, native IFUNC/GNU-unique definitions in dynamic output, REL
 relocations, other allocated notes, unrestricted GNU scripts, identical-code folding
 and general relaxation. Runtime-loader IFUNC resolution and
 constructors inside input shared libraries do work. Unsupported sections,
@@ -342,7 +341,7 @@ frontend emits ordinary weak definitions and references; see
 
 ### Shared libraries
 
-`-shared` writes an x86-64 `ET_DYN` shared library with no interpreter, and
+`-shared` writes an `ET_DYN` shared library with no interpreter, and
 `-soname NAME` (or `-h NAME`) sets `DT_SONAME`. The library is linked at
 address 0, so the loader picks its address. Without `-nostdlib`, the link adds
 `crti.o`, `crtbeginS.o`, the C library, `crtendS.o` and `crtn.o`, as
@@ -356,7 +355,8 @@ address 0, so the loader picks its address. Without `-nostdlib`, the link adds
   the library too. Hidden and protected definitions bind directly.
 - Undefined symbols become imports that the loader resolves, whether or not a
   linked library provides them.
-- Other pointers into the library get `R_X86_64_RELATIVE`.
+- Other pointers into the library get `R_X86_64_RELATIVE`. On AArch64, the
+  corresponding `R_AARCH64_*` types do the same work.
 - The library's own TLS uses symbol 0 in `R_X86_64_DTPMOD64`,
   `R_X86_64_TPOFF64` and `R_X86_64_TLSDESC` relocations. General- and
   local-dynamic accesses are not relaxed.
@@ -364,7 +364,7 @@ address 0, so the loader picks its address. Without `-nostdlib`, the link adds
   symbol, and a local-exec TLS relocation, are errors; compile such code with
   `-fPIC`.
 
-Not supported: AArch64 shared libraries, symbol versioning, version scripts,
+Not supported: symbol versioning, version scripts,
 `-Bsymbolic`, lazy binding and `--no-undefined`.
 
 ## Opt-in constant and string merging
