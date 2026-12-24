@@ -27,6 +27,30 @@ pub enum Request<'a> {
     /// Extract the archive member that defines this symbol, as if an earlier
     /// input referred to it. The position does not matter.
     Undefined(&'a str),
+    /// Redirect references to a symbol, as `--wrap` does. The position does not
+    /// matter.
+    Wrap(&'a Wrap),
+}
+
+/// One `--wrap=SYMBOL`. An object's undefined reference to `SYMBOL` resolves to
+/// `__wrap_SYMBOL`, and one to `__real_SYMBOL` resolves to `SYMBOL`. References
+/// from the object that defines the symbol keep their own definition.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Wrap {
+    pub(crate) symbol: String,
+    pub(crate) wrapper: String,
+    pub(crate) real: String,
+}
+
+impl Wrap {
+    /// Wrap `symbol`.
+    pub fn new(symbol: &str) -> Self {
+        Self {
+            symbol: symbol.into(),
+            wrapper: format!("__wrap_{symbol}"),
+            real: format!("__real_{symbol}"),
+        }
+    }
 }
 
 /// Selected objects and shared libraries, borrowing the original input storage.

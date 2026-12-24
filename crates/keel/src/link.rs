@@ -742,6 +742,7 @@ fn elf_option(arg: &str) -> Option<(ElfOption, String, Option<&str>)> {
         | "exclude-libs"
         | "export-dynamic-symbol"
         | "undefined"
+        | "wrap"
         | "version-script" => Value,
         "build-id" | "hash-style" | "Tbss" | "Tdata" | "Ttext" | "Ttext-segment"
         | "Trodata-segment" | "Tldata-segment" => Inline,
@@ -841,6 +842,12 @@ fn elf_build_id(style: &str) -> Result<keel_link::elf::BuildId, String> {
         "none" => Ok(BuildId::None),
         // The other names ask for any digest of the contents.
         "sha1" | "fast" | "tree" => Ok(BuildId::Sha1),
+        "md5" => Ok(BuildId::Short),
+        "uuid" => {
+            use std::hash::{BuildHasher, RandomState};
+            let random = || RandomState::new().hash_one(0u8).to_le_bytes();
+            Ok(BuildId::Bytes([random(), random()].concat()))
+        }
         hex => hex
             .strip_prefix("0x")
             .filter(|d| !d.is_empty() && d.len() % 2 == 0)
@@ -852,7 +859,9 @@ fn elf_build_id(style: &str) -> Result<keel_link::elf::BuildId, String> {
             })
             .map(BuildId::Bytes)
             .ok_or_else(|| {
-                format!("unsupported --build-id style `{style}`; use sha1, none or 0x<hex>")
+                format!(
+                    "unsupported --build-id style `{style}`; use sha1, md5, uuid, none or 0x<hex>"
+                )
             }),
     }
 }
@@ -916,6 +925,7 @@ fn run_elf(args: &[String], machine: keel_link::elf::Machine) -> Result<(), Stri
     let mut force_static = false;
     let mut fatal_warnings = false;
     let mut dependency_file = None;
+    let mut wraps = Vec::new();
     let mut static_libraries = false;
     let mut group_depth = 0usize;
     // The `-Bstatic` setting saved by each `--push-state`.
@@ -1049,6 +1059,7 @@ fn run_elf(args: &[String], machine: keel_link::elf::Machine) -> Result<(), Stri
             "--Bno-symbolic" => options.symbolic = Symbolic::None,
             "--no-undefined" => options.no_undefined = true,
             "-u" | "--undefined" => options.undefined.push(value()?),
+            "--wrap" => wraps.push(keel_link::elf_selection::Wrap::new(&value()?)),
             "--fatal-warnings" => fatal_warnings = true,
             "--no-fatal-warnings" => fatal_warnings = false,
             "--relax-got" => options.relax_got = true,
@@ -1466,10 +1477,14 @@ fn run_elf(args: &[String], machine: keel_link::elf::Machine) -> Result<(), Stri
     {
         return Err("--static cannot link shared libraries".into());
     }
+    if relocatable && !wraps.is_empty() {
+        return Err("partial linking does not support --wrap".into());
+    }
     let undefined = options.demanded();
     let requests = undefined
         .iter()
         .map(|name| SelectionRequest::Undefined(name))
+        .chain(wraps.iter().map(SelectionRequest::Wrap))
         .chain(
             requests
                 .iter()

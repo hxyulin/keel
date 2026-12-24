@@ -330,12 +330,20 @@ pub(super) fn collect(
     // Share each group's membership list rather than copying it per member.
     let mut section_groups = vec![Vec::new(); sections.len()];
     let mut groups = Vec::new();
+    // SHF_LINK_ORDER sections describe the section they link to.
+    let mut dependents = BTreeMap::<usize, Vec<usize>>::new();
     for (ui, u) in units.iter().enumerate() {
         for r in &u.relocs {
             if !frames.contains_key(&r.section)
                 && sframe.as_ref().is_none_or(|(i, _)| *i != r.section)
             {
                 edges[r.section].push(canonical(ui, r.symbol)?);
+            }
+        }
+        for &(section, link) in &u.linked {
+            if let (Some(&section), Some(&link)) = (u.sections.get(&section), u.sections.get(&link))
+            {
+                dependents.entry(link).or_default().push(section);
             }
         }
         let mut members: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
@@ -428,6 +436,9 @@ pub(super) fn collect(
                     live.insert(member);
                 }
             }
+        }
+        for member in dependents.remove(&section).into_iter().flatten() {
+            live.insert(member);
         }
         for &key in &edges[section] {
             mark_symbol(key, &mut live);
@@ -739,6 +750,7 @@ mod tests {
                 consumed_properties: BTreeSet::new(),
                 groups: BTreeMap::new(),
                 debug: Vec::new(),
+                linked: Vec::new(),
             },
             Unit {
                 name: "strong.o".into(),
@@ -752,6 +764,7 @@ mod tests {
                 consumed_properties: BTreeSet::new(),
                 groups: BTreeMap::new(),
                 debug: Vec::new(),
+                linked: Vec::new(),
             },
         ];
         let mut globals = crate::elf::Globals::from_iter([
@@ -851,6 +864,7 @@ mod tests {
                 consumed_properties: BTreeSet::new(),
                 groups: BTreeMap::new(),
                 debug: Vec::new(),
+                linked: Vec::new(),
             });
         }
         let globals = crate::elf::Globals::from_iter([("choice", (1, 1000)), ("common", (0, 2))]);
@@ -941,6 +955,7 @@ mod tests {
             consumed_properties: BTreeSet::new(),
             groups: BTreeMap::new(),
             debug: Vec::new(),
+            linked: Vec::new(),
         }];
         let mut globals = crate::elf::Globals::from_iter([("_start", (0, 1))]);
         let remap = collect(
@@ -1052,6 +1067,7 @@ mod tests {
             consumed_properties: BTreeSet::new(),
             groups: BTreeMap::new(),
             debug: Vec::new(),
+            linked: Vec::new(),
         };
         let units = [
             unit(&[(2, 40), (2, 32), (2, 16), (2, 40), (2, 32), (3, 16)]),

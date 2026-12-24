@@ -81,7 +81,7 @@ keel link --target x86_64-unknown-linux-gnu --sysroot ubuntu hello.o -lm -o hell
 | `-E`, `--export-dynamic`, `--no-export-dynamic` | Export every visible definition in `.dynsym`, or only those a linked shared library looks up (the default; last option wins). |
 | `-shared`, `-soname NAME`, `-h NAME` | Write a shared library; see [Shared libraries](#shared-libraries). |
 | `--hash-style=gnu`, `sysv`, `both` | Dynamic symbol hash tables (default `gnu`). |
-| `--build-id`, `--build-id=sha1`, `none`, `0xHEX` | Write `.note.gnu.build-id` with the SHA-1 of the output or the given bytes (default `none`). `fast` and `tree` mean `sha1`. |
+| `--build-id`, `--build-id=sha1`, `none`, `0xHEX` | Write `.note.gnu.build-id` with the SHA-1 of the output or the given bytes (default `none`). `fast` and `tree` mean `sha1`, `md5` writes its first 16 bytes, and `uuid` writes random bytes. |
 | `--as-needed`, `--no-as-needed` | List subsequent shared libraries in `DT_NEEDED` only when a strong reference binds to them, or always (the default). |
 | `--push-state`, `--pop-state` | Save and restore the `--as-needed`, `--whole-archive` and `-Bstatic` settings. |
 | `--fix-cortex-a53-843419` | Work around this erratum; see [AArch64 Linux](#aarch64-linux). |
@@ -397,6 +397,7 @@ object files.
 | `--export-dynamic-symbol=GLOB` | Treat matching definitions as listed, without affecting others. |
 | `--exclude-libs LIB,...` | Hide the definitions of these archives' members. `ALL` means every archive. |
 | `-Bsymbolic`, `-Bsymbolic-functions`, `-Bsymbolic-non-weak-functions`, `-Bno-symbolic` | Bind a shared library's references to all of its definitions, its functions, its functions that are not weak, or none (the default). |
+| `--wrap=SYM` | Resolve an object's undefined references to `SYM` to `__wrap_SYM`, and those to `__real_SYM` to `SYM`. As in GNU ld, the object that defines `SYM` keeps its own references. |
 | `-u SYM`, `--undefined=SYM` | Extract the archive member that defines `SYM`, and keep it during garbage collection. |
 | `-z defs`, `--no-undefined` | Reject undefined symbols in a shared library. Executables always do. |
 | `-z nodelete`, `-z origin` | Set the loader flags `DF_1_NODELETE`, or `DF_ORIGIN` and `DF_1_ORIGIN`. |
@@ -479,6 +480,10 @@ Roots:
   `.note.ABI-tag` stays.
 - Every dynamic export (see [Static archives and shared libraries](#static-archives-and-shared-libraries)).
   Hidden definitions are reached only through references.
+
+A section with `SHF_LINK_ORDER`, as Clang writes for AddressSanitizer globals, is
+live when the section that its `sh_link` names is. Such sections are placed in
+the order of the sections they link to.
 
 A **live** undefined `__start_NAME`/`__stop_NAME` reference retains every
 contribution named `NAME` (C-identifier names only, matching GNU ld's default;

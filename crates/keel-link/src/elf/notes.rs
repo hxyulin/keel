@@ -254,11 +254,7 @@ impl Plan {
     ) -> Result<()> {
         self.linux.clear();
         self.build_id = None;
-        let id_size = match build_id {
-            super::BuildId::None => 0,
-            super::BuildId::Sha1 => 20,
-            super::BuildId::Bytes(bytes) => bytes.len(),
-        };
+        let id_size = build_id.len();
         if id_size != 0 {
             let mut data = vec![0; 16 + id_size.next_multiple_of(4)];
             put32(&mut data, 0, 4);

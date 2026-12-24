@@ -595,7 +595,7 @@ fn one_dash_long_options_and_target_spellings() {
         ("-Ttext=0x10000", "`-Ttext=0x10000`; set section addresses"),
         ("-Tdata=0x10000", "`-Tdata=0x10000`; set section addresses"),
         ("-Tbss=0x10000", "`-Tbss=0x10000`; set section addresses"),
-        ("--build-id=md5", "unsupported --build-id style `md5`"),
+        ("--build-id=crc", "unsupported --build-id style `crc`"),
         ("--build-id=0xabc", "unsupported --build-id style `0xabc`"),
         ("-hash-style=old", "unsupported --hash-style `old`"),
     ] {
@@ -758,7 +758,9 @@ fn compiler_driver_command_lines_link_like_plain_ones() {
         "pack-relative-relocs",
         "--icf=safe",
         "--fix-cortex-a53-843419",
-        "--build-id=tree",
+        "--build-id=uuid",
+        "--build-id=md5",
+        "--wrap=other",
     ];
     let (ok, stderr) = link(&[&["-m", "elf_x86_64"][..], &options, &base].concat());
     assert!(ok, "{stderr}");

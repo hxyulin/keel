@@ -16,7 +16,10 @@ pub(super) struct Named<'a> {
     pub bytes: &'a [u8],
     pub file: ElfFile64<'a, object::Endianness>,
     pub groups: Plan,
+    pub renames: Renames<'a>,
 }
+/// New names for undefined symbols, from `--wrap`.
+pub(super) type Renames<'a> = std::sync::Arc<Map<&'a str, &'a str>>;
 impl Named<'_> {
     pub(super) fn section_contents<'a>(
         &'a self,
@@ -78,7 +81,7 @@ struct Symbols<'data> {
     defined: Map<&'data str, u8>,
     required: Set<&'data str>,
 }
-fn symbols<'a>(metadata: &Metadata<'a>, plan: &Plan) -> Result<Symbols<'a>> {
+fn symbols<'a>(metadata: &Metadata<'a>, plan: &Plan, renames: &Renames<'a>) -> Result<Symbols<'a>> {
     let mut out = Symbols::default();
     for symbol in &metadata.symbols {
         if plan.dead_symbol(symbol.index, symbol.section) {
@@ -103,6 +106,7 @@ fn symbols<'a>(metadata: &Metadata<'a>, plan: &Plan) -> Result<Symbols<'a>> {
             );
         }
         if symbol.section == object::SymbolSection::Undefined {
+            let name = renames.get(name).copied().unwrap_or(name);
             if !symbol.weak && !super::linker_owned(name) {
                 out.required.insert(name);
             }
@@ -158,7 +162,11 @@ impl<'a> Member<'a> {
             preparations: 0,
         })
     }
-    fn prepare(&mut self, signatures: &BTreeSet<String>) -> Result<&MemberSelection<'a>> {
+    fn prepare(
+        &mut self,
+        signatures: &BTreeSet<String>,
+        renames: &Renames<'a>,
+    ) -> Result<&MemberSelection<'a>> {
         if self.metadata.is_none() {
             self.metadata = Some(Metadata::new(self.bytes)?);
         }
@@ -174,7 +182,7 @@ impl<'a> Member<'a> {
             }
             let conflicts = metadata.conflicts(signatures);
             let groups = metadata.select(&conflicts)?;
-            let symbols = symbols(metadata, &groups)?;
+            let symbols = symbols(metadata, &groups, renames)?;
             self.selection = Some(MemberSelection {
                 conflicts,
                 symbols,
@@ -186,7 +194,7 @@ impl<'a> Member<'a> {
             .as_ref()
             .expect("member selection was prepared"))
     }
-    fn select(self) -> (Named<'a>, Symbols<'a>) {
+    fn select(self, renames: &Renames<'a>) -> (Named<'a>, Symbols<'a>) {
         let metadata = self.metadata.expect("selected member metadata was decoded");
         let selection = self.selection.expect("selected member was prepared");
         (
@@ -195,6 +203,7 @@ impl<'a> Member<'a> {
                 bytes: self.bytes,
                 file: metadata.into_file(),
                 groups: selection.groups,
+                renames: renames.clone(),
             },
             selection.symbols,
         )
@@ -516,7 +525,7 @@ pub(super) fn prepare_requests<'a>(
             Request::PopState => {
                 (whole, as_needed) = states.pop().ok_or("--pop-state without --push-state")?;
             }
-            Request::File { .. } | Request::Undefined(_) => {}
+            Request::File { .. } | Request::Undefined(_) | Request::Wrap(_) => {}
         }
         modes.push((whole, as_needed));
     }
@@ -532,11 +541,20 @@ pub(super) fn prepare_requests<'a>(
     let mut signatures = BTreeSet::new();
     let mut libraries = Vec::new();
     let mut demand = Demand::new(entry, available);
+    let mut renames = Map::default();
     for request in requests {
-        if let Request::Undefined(name) = request {
-            demand.require(name);
+        match request {
+            Request::Undefined(name) => {
+                demand.require(name);
+            }
+            Request::Wrap(wrap) => {
+                renames.insert(wrap.symbol.as_str(), wrap.wrapper.as_str());
+                renames.insert(wrap.real.as_str(), wrap.symbol.as_str());
+            }
+            _ => {}
         }
     }
+    let renames = Renames::new(renames);
     while position < requests.len() {
         let index = position;
         position += 1;
@@ -558,7 +576,8 @@ pub(super) fn prepare_requests<'a>(
             | Request::NoAsNeeded
             | Request::PushState
             | Request::PopState
-            | Request::Undefined(_) => continue,
+            | Request::Undefined(_)
+            | Request::Wrap(_) => continue,
             Request::File { name, bytes } => (name, bytes),
         };
         let input = Input { name, bytes };
@@ -635,13 +654,13 @@ pub(super) fn prepare_requests<'a>(
                             continue;
                         }
                         let member = members[i].as_mut().expect("occupied member");
-                        if let Err(error) = member.prepare(&signatures) {
+                        if let Err(error) = member.prepare(&signatures, &renames) {
                             return Err(format!("{}: {error}", member.name).into());
                         }
                         let plan = member.selection.as_ref().expect("member was prepared");
                         if demand.wants(&plan.symbols.defined) {
                             let (member, summary) =
-                                members[i].take().expect("occupied member").select();
+                                members[i].take().expect("occupied member").select(&renames);
                             concrete.push((member.name.clone(), member.bytes));
                             signatures.extend(member.groups.signatures.iter().cloned());
                             let new_demands = demand.absorb(summary);
@@ -670,7 +689,7 @@ pub(super) fn prepare_requests<'a>(
                         let Some(member) = &mut members[i] else {
                             continue;
                         };
-                        if let Err(error) = member.prepare(&signatures) {
+                        if let Err(error) = member.prepare(&signatures, &renames) {
                             return Err(format!("{}: {error}", member.name).into());
                         }
                         let plan = member.selection.as_ref().expect("member was prepared");
@@ -685,7 +704,7 @@ pub(super) fn prepare_requests<'a>(
                             continue;
                         }
                         let (member, summary) =
-                            members[i].take().expect("occupied member").select();
+                            members[i].take().expect("occupied member").select(&renames);
                         if member
                             .groups
                             .signatures
@@ -772,8 +791,8 @@ pub(super) fn prepare_requests<'a>(
                     concrete.push((input.name.into(), input.bytes));
                 } else {
                     let mut member = Member::from_file(input.name.into(), input.bytes, file)?;
-                    member.prepare(&signatures)?;
-                    let (member, summary) = member.select();
+                    member.prepare(&signatures, &renames)?;
+                    let (member, summary) = member.select(&renames);
                     signatures.extend(member.groups.signatures.iter().cloned());
                     demand.absorb(summary);
                     concrete.push((input.name.into(), input.bytes));
@@ -799,7 +818,7 @@ mod tests {
         .unwrap();
         let mut member = Member::new("choice.o".into(), &bytes);
         let mut selected = BTreeSet::new();
-        member.prepare(&selected).unwrap();
+        member.prepare(&selected, &Renames::default()).unwrap();
         assert_eq!(member.preparations, 1);
         assert!(
             member
@@ -815,14 +834,14 @@ mod tests {
             "unselected members do not reserve signatures"
         );
         selected.insert("unrelated".into());
-        member.prepare(&selected).unwrap();
-        member.prepare(&selected).unwrap();
+        member.prepare(&selected, &Renames::default()).unwrap();
+        member.prepare(&selected, &Renames::default()).unwrap();
         assert_eq!(
             member.preparations, 1,
             "unrelated selections retain the cached plan"
         );
         selected.insert("key".into());
-        member.prepare(&selected).unwrap();
+        member.prepare(&selected, &Renames::default()).unwrap();
         assert_eq!(member.preparations, 2);
         assert!(
             !member
@@ -833,7 +852,7 @@ mod tests {
                 .defined
                 .contains_key("choice")
         );
-        member.prepare(&selected).unwrap();
+        member.prepare(&selected, &Renames::default()).unwrap();
         assert_eq!(member.preparations, 2);
     }
 

@@ -815,3 +815,63 @@ fn live_raw_reference_to_discarded_weak_definition_keeps_selected_winner() {
         file.symbol_by_name("choice").unwrap().address()
     );
 }
+
+/// Set SHF_LINK_ORDER on each `(section, linked section)` pair.
+fn link_order(mut bytes: Vec<u8>, pairs: &[(&str, &str)]) -> Vec<u8> {
+    for (section, link) in pairs {
+        let file = object::File::parse(bytes.as_slice()).unwrap();
+        let index = |name| file.section_by_name(name).unwrap().index().0;
+        let (section, link) = (index(section), index(link) as u32);
+        let header = u64::from_le_bytes(bytes[40..48].try_into().unwrap()) as usize + 64 * section;
+        bytes[header + 8] |= 0x80;
+        bytes[header + 40..header + 44].copy_from_slice(&link.to_le_bytes());
+    }
+    bytes
+}
+
+#[test]
+fn link_order_sections_follow_the_code_they_describe() {
+    let code = |name: &str, byte: u8| {
+        link_order(
+            object(&format!(
+                ".section .text.{name},\"ax\",@progbits\n.globl {name}\n{name}: ret\n\
+                 .section entries,\"a\",@progbits\n.byte {byte}\n"
+            )),
+            &[("entries", &format!(".text.{name}"))],
+        )
+    };
+    let start =
+        object(".section .text._start,\"ax\",@progbits\n.globl _start\n_start: call two\nret\n");
+    let entries = |objects: &[Vec<u8>], gc| {
+        let output = link(objects, gc).unwrap();
+        let file = object::File::parse(output.bytes.as_slice()).unwrap();
+        file.section_by_name("entries")
+            .unwrap()
+            .data()
+            .unwrap()
+            .to_vec()
+    };
+    let objects = [start, code("one", 1), code("two", 2)];
+    assert_eq!(entries(&objects, false), [1, 2]);
+    assert_eq!(
+        entries(&objects, true),
+        [2],
+        "a dead function drops its entry"
+    );
+    // One object whose entries come in the opposite order of its code.
+    let reversed = link_order(
+        object(
+            ".section .text._start,\"ax\",@progbits\n.globl _start\n_start: call two\nret\n\
+             .section .text.two,\"ax\",@progbits\n.globl two\ntwo: ret\n\
+             .section .rodata.b,\"a\",@progbits\n.byte 2\n\
+             .section .rodata.a,\"a\",@progbits\n.byte 1\n",
+        ),
+        &[(".rodata.b", ".text.two"), (".rodata.a", ".text._start")],
+    );
+    let output = link(&[reversed], true).unwrap();
+    let file = object::File::parse(output.bytes.as_slice()).unwrap();
+    assert_eq!(
+        file.section_by_name(".rodata").unwrap().data().unwrap(),
+        [1, 2]
+    );
+}

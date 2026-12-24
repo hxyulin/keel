@@ -1308,6 +1308,7 @@ fn build_id_note_hashes_the_file_or_holds_given_bytes() {
     assert!(file.section_by_name(".note.gnu.build-id").is_none());
     for (style, size) in [
         (elf::BuildId::Sha1, 20),
+        (elf::BuildId::Short, 16),
         (elf::BuildId::Bytes(vec![0xde, 0xad, 0xbe]), 3),
     ] {
         let mut bytes = build(style.clone());
@@ -1333,7 +1334,7 @@ fn build_id_note_hashes_the_file_or_holds_given_bytes() {
             _ => {
                 let id = bytes[descriptor.clone()].to_vec();
                 bytes[descriptor].fill(0);
-                assert_eq!(id, sha1::Sha1::digest(&bytes).as_slice());
+                assert_eq!(id, sha1::Sha1::digest(&bytes)[..size as usize]);
             }
         }
     }

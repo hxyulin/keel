@@ -205,8 +205,21 @@ pub enum BuildId {
     None,
     /// The SHA-1 digest of the output file, with the descriptor zeroed.
     Sha1,
+    /// The first 16 bytes of the SHA-1 digest, for `--build-id=md5`.
+    Short,
     /// These bytes.
     Bytes(Vec<u8>),
+}
+impl BuildId {
+    /// The size of the descriptor.
+    fn len(&self) -> usize {
+        match self {
+            Self::None => 0,
+            Self::Sha1 => 20,
+            Self::Short => 16,
+            Self::Bytes(bytes) => bytes.len(),
+        }
+    }
 }
 impl Default for Options {
     fn default() -> Self {
@@ -415,6 +428,8 @@ struct Unit<'a> {
     consumed_properties: BTreeSet<usize>,
     groups: BTreeMap<usize, usize>,
     debug: Vec<debug::Input<'a>>,
+    /// `(section, sh_link)` input indices of the `SHF_LINK_ORDER` sections.
+    linked: Vec<(usize, usize)>,
 }
 impl Unit<'_> {
     fn rewrite_metadata_symbols(&mut self, section: usize, offset: impl Fn(u64) -> Option<u64>) {
@@ -805,10 +820,11 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
         + note_plan.header_count()
         + if protect { 5 } else { 1 };
     let header_space = (64 + 56 * phnum) as u64;
-    let mut laid_out = layout(&mut sections, page, header_space, protect, base)?;
+    let linked = linked_sections(&units);
+    let mut laid_out = layout(&mut sections, &linked, page, header_space, protect, base)?;
     if let Some(erratum) = &mut erratum {
         while erratum.scan(&mut sections, &units)? {
-            laid_out = layout(&mut sections, page, header_space, protect, base)?;
+            laid_out = layout(&mut sections, &linked, page, header_space, protect, base)?;
         }
     }
     let Layout {
@@ -945,11 +961,12 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
         header.2 = file_offset(&segments, header.2);
         write_program_header(&mut bytes, index, header, [address, address]);
     }
-    if let (Some(note), BuildId::Sha1) = (note_plan.build_id, &options.build_id) {
+    if let (Some(note), BuildId::Sha1 | BuildId::Short) = (note_plan.build_id, &options.build_id) {
         // The digest covers the whole file with the descriptor still zero.
         let at = file_offset(&segments, sections[note].offset) as usize + 16;
         let digest = <sha1::Sha1 as sha1::Digest>::digest(&bytes);
-        bytes[at..at + digest.len()].copy_from_slice(&digest);
+        let length = options.build_id.len();
+        bytes[at..at + length].copy_from_slice(&digest[..length]);
     }
     Ok(Executable { bytes, warnings })
 }
@@ -1117,6 +1134,7 @@ impl<'a> Parsed<'a> {
             consumed_properties: BTreeSet::new(),
             groups: group_plan.membership.clone(),
             debug: Vec::new(),
+            linked: Vec::new(),
         };
         // The first reason this object's debug sections cannot be kept.
         let mut debug_error = None;
@@ -1249,10 +1267,15 @@ impl<'a> Parsed<'a> {
             {
                 return Err(format!("invalid TLS section {name}").into());
             }
-            // SHF_WRITE/ALLOC/EXECINSTR/MERGE/STRINGS/GNU_RETAIN. In particular,
-            // Compression and link-order semantics are rejected.
+            // SHF_WRITE/ALLOC/EXECINSTR/MERGE/STRINGS/LINK_ORDER/GNU_RETAIN. In
+            // particular, compression is rejected.
             // Group membership was validated and selected before parsing.
-            if sh_flags & !0x200637 != 0 || sh_flags & 5 == 5 {
+            let link_order = sh_flags & u64::from(object::elf::SHF_LINK_ORDER) != 0;
+            let link = raw.sh_link(file.endian()) as usize;
+            if link_order && group_plan.discarded.contains(&link) {
+                continue;
+            }
+            if sh_flags & !0x2006b7 != 0 || sh_flags & 5 == 5 {
                 return Err(format!("unsupported flags {sh_flags:#x} on {name}").into());
             }
             let bss = matches!(
@@ -1368,6 +1391,9 @@ impl<'a> Parsed<'a> {
                     continue;
                 }
                 *sframe_section = Some((sections.len(), table));
+            }
+            if link_order && link != 0 {
+                unit.linked.push((section.index().0, link));
             }
             unit.sections.insert(section.index().0, sections.len());
             sections.push(Section {
@@ -1490,8 +1516,12 @@ impl<'a> Parsed<'a> {
                     }
                 }
             }
+            let name = s.name().map_err(|e| e.to_string())?;
             let mut symbol = Symbol {
-                name: s.name().map_err(|e| e.to_string())?,
+                name: match input.renames.get(name) {
+                    Some(renamed) if s.is_undefined() => renamed,
+                    _ => name,
+                },
                 section: if group_plan.dead_symbol(s.index().0, s.section()) {
                     SymbolSection::Undefined
                 } else {
@@ -1696,6 +1726,9 @@ fn link_script(
                 unit.name
             ));
         }
+    }
+    if units.iter().any(|unit| !unit.linked.is_empty()) {
+        return Err("SHF_LINK_ORDER sections with linker scripts are unsupported".into());
     }
     if sframe_section.is_some() {
         return Err("SFrame reconstruction with linker scripts is unsupported".into());
@@ -2440,6 +2473,56 @@ fn relro_section(s: &Section) -> bool {
         .any(|p| name == *p || name.strip_prefix(p).is_some_and(|r| r.starts_with('.'))))
 }
 
+/// Each `SHF_LINK_ORDER` section and the section its `sh_link` names.
+fn linked_sections(units: &[Unit]) -> BTreeMap<usize, usize> {
+    let output = |unit: &Unit, raw| unit.sections.get(&raw).copied();
+    units
+        .iter()
+        .flat_map(|unit| {
+            unit.linked.iter().filter_map(move |&(section, link)| {
+                Some((output(unit, section)?, output(unit, link)?))
+            })
+        })
+        .collect()
+}
+
+/// `(permissions, initialized sections, zero-filled sections)` of a segment.
+type Class = (u32, Vec<usize>, Vec<usize>);
+
+/// Within each output section, put the `SHF_LINK_ORDER` sections in the order
+/// of the sections they link to.
+fn order_linked(sections: &[Section], linked: &BTreeMap<usize, usize>, classes: &mut [Class]) {
+    if linked.is_empty() {
+        return;
+    }
+    let mut position = vec![0; sections.len()];
+    let placed = classes
+        .iter()
+        .flat_map(|(_, data, zero)| data.iter().chain(zero));
+    for (at, &section) in placed.enumerate() {
+        position[section] = at;
+    }
+    for (_, data, zero) in classes {
+        for order in [data, zero] {
+            let same = |a: &usize, b: &usize| {
+                output_name(&sections[*a].name) == output_name(&sections[*b].name)
+            };
+            for run in order.chunk_by_mut(same) {
+                let mut members: Vec<_> = run
+                    .iter()
+                    .copied()
+                    .filter(|i| linked.contains_key(i))
+                    .collect();
+                members.sort_by_key(|i| position[linked[i]]);
+                let slots = run.iter_mut().filter(|i| linked.contains_key(i));
+                for (slot, member) in slots.zip(members) {
+                    *slot = member;
+                }
+            }
+        }
+    }
+}
+
 struct Layout {
     segments: Vec<Segment>,
     /// Every section, in the order it was placed.
@@ -2459,6 +2542,7 @@ struct Layout {
 /// modulo the page size, and the address gap is the segment's `skip`.
 fn layout(
     sections: &mut [Section],
+    linked: &BTreeMap<usize, usize>,
     page: u64,
     header_space: u64,
     protect: bool,
@@ -2489,6 +2573,7 @@ fn layout(
         }
         classes.push((permissions, data, zero));
     }
+    order_linked(sections, linked, &mut classes);
     let mut segments: Vec<Segment> = Vec::new();
     let mut placement = Vec::with_capacity(sections.len());
     let mut relro = None;

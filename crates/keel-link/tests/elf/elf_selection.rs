@@ -482,3 +482,45 @@ fn reverse_archive_dependencies_preserve_extraction_order() {
     assert_eq!(selected_names(&requests), expected);
     link(&requests).unwrap();
 }
+
+#[test]
+fn wrapped_symbols_redirect_undefined_references_before_archive_selection() {
+    let call = |bytes: &[u8], from: &str| {
+        use object::{Object, ObjectSection, ObjectSymbol};
+        let file = object::File::parse(bytes).unwrap();
+        let address = |name: &str| {
+            file.symbols()
+                .find(|s| s.name() == Ok(name))
+                .unwrap()
+                .address()
+        };
+        let at = address(from);
+        let text = file.section_by_name(".text").unwrap();
+        let code = &text.data().unwrap()[(at - text.address()) as usize..];
+        let target =
+            (at + 5).wrapping_add_signed(i32::from_le_bytes(code[1..5].try_into().unwrap()).into());
+        let name = file
+            .symbols()
+            .find(|s| !s.is_undefined() && s.address() == target);
+        name.unwrap().name().unwrap().to_owned()
+    };
+    let main = object(".text\n.globl _start\n_start: call malloc\nret\n");
+    let wrapper = object(".text\n.globl __wrap_malloc\n__wrap_malloc: call __real_malloc\nret\n");
+    let real = object(".text\n.globl malloc, inside\nmalloc: ret\nnop\ninside: call malloc\nret\n");
+    let archive = archive(&[("real.o", &real), ("wrapper.o", &wrapper)]);
+    let wrap = keel_link::elf_selection::Wrap::new("malloc");
+    let output = link(&[
+        file("main.o", &main),
+        file("lib.a", &archive),
+        Request::Wrap(&wrap),
+    ])
+    .unwrap()
+    .bytes;
+    assert_eq!(call(&output, "_start"), "__wrap_malloc");
+    assert_eq!(call(&output, "__wrap_malloc"), "malloc");
+    assert_eq!(
+        call(&output, "inside"),
+        "malloc",
+        "the defining object keeps its own reference"
+    );
+}
