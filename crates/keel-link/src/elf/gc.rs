@@ -122,22 +122,7 @@ impl LiveSections {
 /// `(section, offset)` of the field first, so that a binary search finds it.
 struct UnwindRelocations(Vec<((usize, u64), Key)>);
 impl UnwindRelocations {
-    fn new(units: &[Unit], frames: &BTreeMap<usize, unwind::Frames>) -> Self {
-        let mut index = Vec::new();
-        if frames.is_empty() {
-            return Self(index);
-        }
-        for (ui, unit) in units.iter().enumerate() {
-            let mut last = (usize::MAX, false);
-            for (ri, r) in unit.relocs.iter().enumerate() {
-                if last.0 != r.section {
-                    last = (r.section, frames.contains_key(&r.section));
-                }
-                if last.1 {
-                    index.push(((r.section, r.offset), (ui, ri)));
-                }
-            }
-        }
+    fn new(mut index: Vec<((usize, u64), Key)>) -> Self {
         index.sort_unstable();
         Self(index)
     }
@@ -230,6 +215,22 @@ impl ReferenceTargets {
         index
     }
 
+    /// The index of consecutive scans, which ends at the first error.
+    fn join(parts: Vec<Self>) -> Self {
+        let mut index = Self {
+            sections: BTreeSet::new(),
+            error: None,
+        };
+        for part in parts {
+            index.sections.extend(part.sections);
+            if part.error.is_some() {
+                index.error = part.error;
+                break;
+            }
+        }
+        index
+    }
+
     fn contains(&self, section: usize) -> Result<bool> {
         if self.sections.contains(&section) {
             Ok(true)
@@ -249,7 +250,7 @@ fn rewrite_frame_references(
     globals: &super::Globals,
     live: &LiveSections,
     frames: &BTreeMap<usize, unwind::Frames>,
-    referenced: &BTreeMap<usize, Option<unwind::Filtered>>,
+    referenced: &BTreeMap<usize, Option<&unwind::Filtered>>,
 ) -> Result<()> {
     let mut edits = Vec::new();
     for (ui, unit) in units.iter().enumerate() {
@@ -303,6 +304,11 @@ fn rewrite_frame_references(
     }
     Ok(())
 }
+
+/// Relocations that keep one more thread busy.
+pub(super) const RELOCATIONS_PER_WORKER: usize = 1 << 15;
+/// Encoded pointers of unwind records that keep one more thread busy.
+const FIELDS_PER_WORKER: usize = 1 << 12;
 
 pub(super) struct Roots<'a> {
     pub entry: &'a str,
@@ -362,30 +368,45 @@ pub(super) fn collect(
             live.insert(i);
         }
     }
-    // Share each group's membership list rather than copying it per member.
-    const RELOCATIONS_PER_WORKER: usize = 1 << 15;
-    let metadata = |section| {
-        frames.contains_key(&section) || sframe.as_ref().is_some_and(|(i, _)| *i == section)
-    };
+    let mut unwinds = vec![false; sections.len()];
+    for &section in frames.keys() {
+        unwinds[section] = true;
+    }
     let references = super::parallel_map(
         units.iter().enumerate().collect(),
         |(_, unit)| unit.relocs.len(),
         RELOCATIONS_PER_WORKER,
-        |(ui, unit)| -> Result<Vec<(u32, u32)>> {
+        |(ui, unit)| -> Result<_> {
             let mut pairs = Vec::with_capacity(unit.relocs.len());
+            let mut unwind = Vec::new();
+            let mut start = 0;
             for relocs in unit.relocs.chunk_by(|a, b| a.section == b.section) {
-                if metadata(relocs[0].section) {
+                let first = start;
+                start += relocs.len();
+                let section = relocs[0].section;
+                if unwinds[section] {
+                    let fields = relocs.iter().enumerate();
+                    unwind.extend(fields.map(|(i, r)| ((section, r.offset), (ui, first + i))));
+                    continue;
+                }
+                if sframe.as_ref().is_some_and(|(i, _)| *i == section) {
                     continue;
                 }
                 for r in relocs {
                     pairs.push((r.section as u32, canonical(ui, r.symbol)? as u32));
                 }
             }
-            Ok(pairs)
+            Ok((pairs, unwind))
         },
     );
-    let references = references.into_iter().collect::<Result<Vec<_>>>()?;
-    let edges = Edges::new(sections.len(), references.concat());
+    let references: (Vec<_>, Vec<_>) = references
+        .into_iter()
+        .collect::<Result<Vec<_>>>()?
+        .into_iter()
+        .unzip();
+    let edges = Edges::new(sections.len(), references.0.concat());
+    let relocations = UnwindRelocations::new(references.1.concat());
+    // Share each group's membership list rather than copying it per member.
     let mut section_groups = vec![Vec::new(); sections.len()];
     let mut groups = Vec::new();
     // SHF_LINK_ORDER sections describe the section they link to.
@@ -413,10 +434,8 @@ pub(super) fn collect(
     }
     // Metadata has an owner, never an unconditional edge to its code. CIE
     // personality and FDE LSDA references become edges only from that owner.
-    let relocations = UnwindRelocations::new(units, frames);
-    let mut owners = BTreeMap::new();
-    let mut owned = Vec::new();
-    for (&section, records) in frames.iter() {
+    let find_owners = |(&section, records): (&usize, &unwind::Frames)| -> Result<_> {
+        let mut owned = Vec::new();
         let mut list = Vec::new();
         for unwind::FrameOwner {
             record,
@@ -455,9 +474,20 @@ pub(super) fn collect(
             }
             list.push((record, owner, rebound));
         }
-        owners.insert(section, list);
-    }
-    let owned = Edges::new(sections.len(), owned);
+        Ok(((section, list), owned))
+    };
+    let owners = super::parallel_map(
+        frames.iter().collect(),
+        |(_, records)| records.field_count(),
+        FIELDS_PER_WORKER,
+        find_owners,
+    );
+    let (owners, owned): (BTreeMap<_, _>, Vec<_>) = owners
+        .into_iter()
+        .collect::<Result<Vec<_>>>()?
+        .into_iter()
+        .unzip();
+    let owned = Edges::new(sections.len(), owned.concat());
     // Index actual mappings, not raw ELF indices: sparse input indices must
     // never determine allocation size. A unit may contribute several unwind
     // sections (or several mappings to one), so deduplicate per unit.
@@ -559,30 +589,36 @@ pub(super) fn collect(
         // symbol error so each metadata section keeps its original precedence.
         // Retain only rewritten targets, bounding this cache by metadata count.
         let references = references.get_or_insert_with(|| {
-            let owners = &owners;
-            let sframe = &sframe;
-            ReferenceTargets::new(units.iter().enumerate().flat_map(|(ui, u)| {
-                u.relocs
-                    .iter()
-                    .filter(|r| live.contains(&r.section))
-                    .map(move |r| {
-                        canonical(ui, r.symbol).map(|key| {
-                            target(key).filter(|section| {
-                                // Only absolute addresses have an unambiguous
-                                // byte offset. Translate them after compaction.
-                                let absolute = matches!(
-                                    r.kind,
-                                    object::elf::R_X86_64_64
-                                        | object::elf::R_X86_64_32
-                                        | object::elf::R_X86_64_32S
-                                );
-                                owners.contains_key(section)
-                                    && (!absolute || owners.contains_key(&r.section))
-                                    || sframe.as_ref().is_some_and(|(i, _)| i == section)
+            let sframe = sframe.as_ref().map(|(i, _)| *i);
+            let rewritten = |(ui, unit): (usize, &Unit)| {
+                ReferenceTargets::new(
+                    unit.relocs
+                        .iter()
+                        .filter(|r| live.contains(&r.section))
+                        .map(|r| {
+                            canonical(ui, r.symbol).map(|key| {
+                                target(key).filter(|&section| {
+                                    // Only absolute addresses have an unambiguous
+                                    // byte offset. Translate them after compaction.
+                                    let absolute = matches!(
+                                        r.kind,
+                                        object::elf::R_X86_64_64
+                                            | object::elf::R_X86_64_32
+                                            | object::elf::R_X86_64_32S
+                                    );
+                                    unwinds[section] && (!absolute || unwinds[r.section])
+                                        || sframe == Some(section)
+                                })
                             })
-                        })
-                    })
-            }))
+                        }),
+                )
+            };
+            ReferenceTargets::join(super::parallel_map(
+                units.iter().enumerate().collect(),
+                |(_, unit)| unit.relocs.len(),
+                RELOCATIONS_PER_WORKER,
+                rewritten,
+            ))
         });
         if references.contains(section)? {
             return Err(format!(
@@ -596,8 +632,7 @@ pub(super) fn collect(
     drop(selected);
     // A section already live before its FDEs are retained has an incoming
     // reference. Keep its mapping until all relocation sources are compacted.
-    let mut referenced = BTreeMap::new();
-    for (&section, list) in &owners {
+    let filter = |(&section, list): (&usize, &Vec<(usize, usize, bool)>)| {
         if list
             .iter()
             .any(|(_, owner, rebound)| *rebound && live.contains(owner))
@@ -610,35 +645,65 @@ pub(super) fn collect(
             .map(|(record, _, _)| *record)
             .collect();
         let relocated = relocations.section(section);
-        let mut filtered = frames[&section].compact(&sections[section].data, &dead, |offset| {
+        let filtered = frames[&section].compact(&sections[section].data, &dead, |offset| {
             relocated
                 .binary_search_by_key(&offset, |&((_, at), _)| at)
                 .is_ok()
         })?;
-        // Relocations belong to the unit that owns their source contribution.
-        // Retain only in contributing units instead of rescanning every input
-        // for each unwind section. No saved relocation index is used after a
-        // retain: earlier compactions may have shifted positions within a unit.
-        for &ui in frame_units.get(&section).into_iter().flatten() {
-            let u = &mut units[ui];
-            u.relocs.retain_mut(|r| {
-                if r.section != section {
-                    return true;
-                }
-                if let Some(at) = filtered.offset(r.offset) {
-                    r.offset = at;
-                    true
-                } else {
-                    false
-                }
-            });
-            if !live.contains(&section) {
-                u.rewrite_metadata_symbols(section, |offset| filtered.offset(offset));
-            }
+        Ok((section, filtered))
+    };
+    let mut filtered = super::parallel_map(
+        owners.iter().collect(),
+        |(section, _)| frames[section].field_count(),
+        FIELDS_PER_WORKER,
+        filter,
+    )
+    .into_iter()
+    .collect::<Result<BTreeMap<_, _>>>()?;
+    // Relocations belong to the unit that owns their source contribution.
+    // Retain only in contributing units. No saved relocation index is used
+    // after this: it may have shifted positions within a unit.
+    let mut contributions = vec![Vec::new(); units.len()];
+    for (&section, contributors) in &frame_units {
+        for &ui in contributors {
+            contributions[ui].push(section);
         }
+    }
+    super::parallel_map(
+        units
+            .iter_mut()
+            .zip(&contributions)
+            .filter(|(_, sections)| !sections.is_empty())
+            .collect(),
+        |(unit, _)| unit.relocs.len(),
+        RELOCATIONS_PER_WORKER,
+        |(unit, sections)| {
+            for section in sections {
+                let filtered = &filtered[section];
+                unit.relocs.retain_mut(|r| {
+                    if r.section != *section {
+                        return true;
+                    }
+                    if let Some(at) = filtered.offset(r.offset) {
+                        r.offset = at;
+                        true
+                    } else {
+                        false
+                    }
+                });
+                if !live.contains(section) {
+                    unit.rewrite_metadata_symbols(*section, |offset| filtered.offset(offset));
+                }
+            }
+        },
+    );
+    let mut referenced = BTreeMap::new();
+    let mut compacted = BTreeMap::new();
+    for (&section, filtered) in &mut filtered {
         let data = std::mem::take(&mut filtered.data);
+        compacted.insert(section, frames[&section].compacted(filtered));
         if live.contains(&section) {
-            referenced.insert(section, (sections[section].size != 0).then_some(filtered));
+            referenced.insert(section, (sections[section].size != 0).then_some(&*filtered));
         }
         sections[section].data = data.into();
         sections[section].size = sections[section].data.len() as u64;
@@ -694,65 +759,62 @@ pub(super) fn collect(
             output.push(s);
         }
     }
-    // Preserve raw live relocation indices as well as canonical winners.
-    for (ui, u) in units.iter().enumerate() {
-        for r in u.relocs.iter().filter(|r| remap[r.section].is_some()) {
-            if let Some(id) = lookups[ui].get(r.symbol) {
-                symbols[id] = true;
-            }
-        }
-    }
-    // Metadata rewriting may already have removed symbols. Start this bitmap
-    // empty and record only symbols that survive the final retain pass.
-    let mut retained_symbols = vec![false; symbols.len()];
-    for (ui, u) in units.iter_mut().enumerate() {
-        u.relocs.retain_mut(|r| {
-            if let Some(at) = remap[r.section] {
-                r.section = at;
-                true
-            } else {
-                false
-            }
-        });
-        u.sections.retain(|_, at| {
-            if let Some(new) = remap[*at] {
-                *at = new;
-                true
-            } else {
-                false
-            }
-        });
-        u.symbols.retain(|&si, s| {
-            let id = lookups[ui].get(si).expect("original symbol identity");
-            let keep = match s.section {
-                SymbolSection::Section(i) => {
-                    // Offsets between debug sections name their symbols.
-                    if u.sections.contains_key(&i.0)
-                        || u.consumed_properties.contains(&i.0)
-                        || u.debug.iter().any(|d| d.section == i.0)
-                    {
-                        true
-                    } else if s.global() && symbols[id] {
-                        s.section = SymbolSection::Undefined;
-                        true
-                    } else {
-                        false
+    super::parallel_map(
+        units.iter_mut().zip(&lookups).collect(),
+        |(unit, _)| unit.relocs.len() + unit.symbols.bound(),
+        RELOCATIONS_PER_WORKER,
+        |(u, lookup)| {
+            // Preserve the symbols of live relocations as well as canonical
+            // winners.
+            let mut related = vec![false; u.symbols.bound()];
+            u.relocs.retain_mut(|r| {
+                if let Some(at) = remap[r.section] {
+                    r.section = at;
+                    if let Some(related) = related.get_mut(r.symbol) {
+                        *related = true;
                     }
+                    true
+                } else {
+                    false
                 }
-                SymbolSection::Undefined | SymbolSection::Common => symbols[id],
-                _ => true,
-            };
-            retained_symbols[id] = keep;
-            keep
-        });
-    }
-    globals.retain(|(u, raw)| {
-        retained_symbols[lookups[u].get(raw).expect("selected global identity")]
-    });
-    *frames = std::mem::take(frames)
-        .into_keys()
-        .filter_map(|i| remap[i].map(|at| Ok((at, unwind::Frames::parse(&output[at].data)?))))
-        .collect::<Result<_>>()?;
+            });
+            u.sections.retain(|_, at| {
+                if let Some(new) = remap[*at] {
+                    *at = new;
+                    true
+                } else {
+                    false
+                }
+            });
+            u.symbols.retain(|&si, s| {
+                let wanted =
+                    related[si] || symbols[lookup.get(si).expect("original symbol identity")];
+                match s.section {
+                    SymbolSection::Section(i) => {
+                        // Offsets between debug sections name their symbols.
+                        if u.sections.contains_key(&i.0)
+                            || u.consumed_properties.contains(&i.0)
+                            || u.debug.iter().any(|d| d.section == i.0)
+                        {
+                            true
+                        } else if s.global() && wanted {
+                            s.section = SymbolSection::Undefined;
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    SymbolSection::Undefined | SymbolSection::Common => wanted,
+                    _ => true,
+                }
+            });
+        },
+    );
+    globals.retain(|(u, raw)| units[u].symbols.contains_key(&raw));
+    *frames = compacted
+        .into_iter()
+        .filter_map(|(i, frames)| Some((remap[i]?, frames)))
+        .collect();
     if let Some((section, _)) = sframe {
         *section = remap[*section].ok_or(".sframe: metadata was discarded")?;
         sframe_targets.as_mut().unwrap().remap(&remap)?;
@@ -1113,32 +1175,15 @@ mod tests {
 
     #[test]
     fn unwind_index_preserves_first_owner_and_all_edges_in_input_order() {
-        let unit = |locations: &[(usize, u64)]| Unit {
-            name: "index.o".into(),
-            sections: Slots::default(),
-            symbols: Slots::default(),
-            relocs: locations
-                .iter()
-                .map(|&(section, offset)| Reloc {
-                    section,
-                    offset,
-                    // Building the index must not resolve symbols early.
-                    symbol: usize::MAX,
-                    kind: object::elf::R_X86_64_64,
-                    addend: 0,
-                })
-                .collect(),
-            consumed_properties: BTreeSet::new(),
-            groups: BTreeMap::new(),
-            debug: Vec::new(),
-            linked: Vec::new(),
-        };
-        let units = [
-            unit(&[(2, 40), (2, 32), (2, 16), (2, 40), (2, 32), (3, 16)]),
-            unit(&[(2, 32), (2, 40), (2, 16), (2, 48)]),
+        let units: [&[(usize, u64)]; 2] = [
+            &[(2, 40), (2, 32), (2, 16), (2, 40), (2, 32)],
+            &[(2, 32), (2, 40), (2, 16), (2, 48)],
         ];
-        let frames = BTreeMap::from([(2, unwind::Frames::parse(&[]).unwrap())]);
-        let index = UnwindRelocations::new(&units, &frames);
+        let fields = units.iter().enumerate().flat_map(|(ui, fields)| {
+            let fields = fields.iter().enumerate();
+            fields.map(move |(ri, &at)| (at, (ui, ri)))
+        });
+        let index = UnwindRelocations::new(fields.collect());
         let offsets = |section| -> BTreeSet<u64> {
             let relocs = index.section(section).iter();
             relocs.map(|&((_, offset), _)| offset).collect()

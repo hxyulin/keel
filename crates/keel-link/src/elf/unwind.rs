@@ -4,12 +4,16 @@ use super::{Section, Unit, align, end, put32};
 use crate::Result;
 use std::collections::BTreeMap;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct Pointer {
     offset: usize,
     encoding: u8,
 }
 impl Pointer {
+    /// The same encoding at another offset.
+    fn at(&self, offset: usize) -> Self {
+        Self { offset, ..*self }
+    }
     fn width(self) -> Result<usize> {
         match self.encoding & 15 {
             0 | 4 | 12 => Ok(8),
@@ -102,6 +106,7 @@ struct Cie {
     lsda: u8,
     augmented: bool,
 }
+#[derive(PartialEq)]
 struct Frame {
     record: usize,
     pc: Pointer,
@@ -109,7 +114,7 @@ struct Frame {
 }
 /// Encoded pointer fields in ascending offset order. Parsing appends them in
 /// order, so lookups binary-search a vector instead of a tree.
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 struct Fields(Vec<Pointer>);
 impl Fields {
     fn insert(&mut self, pointer: Pointer) {
@@ -143,6 +148,7 @@ impl Fields {
             .map(|p| (p.offset as u64, p))
     }
 }
+#[derive(PartialEq)]
 pub(super) struct Frames {
     frames: Vec<Frame>,
     fields: Fields,
@@ -269,6 +275,55 @@ impl Frames {
         }
         Ok(result)
     }
+    /// The records of contributions placed at the offsets in `bases`, without
+    /// the last record.
+    fn joined(contributions: &BTreeMap<usize, Self>, bases: &[u64]) -> Self {
+        let mut joined = Self {
+            frames: Vec::with_capacity(contributions.values().map(|c| c.frames.len()).sum()),
+            fields: Fields(Vec::with_capacity(
+                contributions.values().map(|c| c.fields.len()).sum(),
+            )),
+            last_record: None,
+        };
+        for (&section, records) in contributions {
+            let base = bases[section] as usize;
+            joined
+                .frames
+                .extend(records.frames.iter().map(|frame| Frame {
+                    record: base + frame.record,
+                    pc: frame.pc.at(base + frame.pc.offset),
+                    range: frame.range.at(base + frame.range.offset),
+                }));
+            let fields = records.fields.0.iter();
+            joined
+                .fields
+                .0
+                .extend(fields.map(|field| field.at(base + field.offset)));
+        }
+        joined
+    }
+    /// The records that [`Self::compact`] kept, at their new offsets.
+    pub(super) fn compacted(&self, filtered: &Filtered) -> Self {
+        let place = |pointer: &Pointer| {
+            let offset = filtered.offset(pointer.offset as u64)?;
+            Some(pointer.at(offset as usize))
+        };
+        Self {
+            frames: self
+                .frames
+                .iter()
+                .filter_map(|frame| {
+                    Some(Frame {
+                        record: filtered.offset(frame.record as u64)? as usize,
+                        pc: place(&frame.pc)?,
+                        range: place(&frame.range)?,
+                    })
+                })
+                .collect(),
+            fields: Fields(self.fields.0.iter().filter_map(place).collect()),
+            last_record: filtered.ranges.last().map(|&(_, _, base)| base as usize),
+        }
+    }
     fn field(&mut self, pointer: Pointer) {
         self.fields.insert(pointer);
     }
@@ -367,7 +422,11 @@ pub(super) fn merge(
         merged.align = merged.align.max(section.align);
     }
     merged.size = data.len() as u64;
-    let records = Frames::parse(&data)?;
+    let records = Frames {
+        last_record: last,
+        ..Frames::joined(frames, &bases)
+    };
+    debug_assert!(Frames::parse(&data).is_ok_and(|parsed| parsed == records));
     merged.data = data.into();
     let first = *frames.first_key_value().unwrap().0;
     let mut output = Vec::with_capacity(sections.len() - frames.len() + 1);
@@ -383,7 +442,7 @@ pub(super) fn merge(
             output.push(section);
         }
     }
-    for unit in units {
+    let renumber = |unit: &mut Unit| {
         for symbol in unit.symbols.values_mut() {
             if let Some(output) = symbol.mapped_section(&unit.sections) {
                 symbol.value += bases[output];
@@ -396,7 +455,13 @@ pub(super) fn merge(
             reloc.offset += bases[reloc.section];
             reloc.section = remap[reloc.section];
         }
-    }
+    };
+    super::parallel_map(
+        units.iter_mut().collect(),
+        |unit| unit.relocs.len() + unit.symbols.bound(),
+        super::gc::RELOCATIONS_PER_WORKER,
+        renumber,
+    );
     *sections = output;
     frames.clear();
     frames.insert(first, records);
@@ -893,6 +958,10 @@ mod tests {
                                     assert_eq!(actual.offset(offset), expected.offset(offset));
                                 }
                                 assert_eq!(actual.offset(u64::MAX), None);
+                                assert!(
+                                    Frames::parse(&actual.data).unwrap()
+                                        == parsed.compacted(&actual)
+                                );
                             }
                             (Err(actual), Err(expected)) => assert_eq!(actual, expected),
                             _ => panic!(
