@@ -114,7 +114,13 @@ pub(crate) fn allocate(
     bank: bool,
 ) -> Option<Allocation> {
     let f = input.func;
-    if input.pools.caller_saved.is_empty()
+    // Loop weights count every handler of an interpreter alike. Saves around
+    // calls in rare handlers would look cheap next to the spills of state that
+    // the common ones use. The base tier has its own policy for dispatch.
+    let dispatch =
+        !bank && tier == AllocationTier::Bounded && input.selection.large_dispatch_allocation;
+    if dispatch
+        || input.pools.caller_saved.is_empty()
         || f.attrs.optnone
         || f.attrs.naked
         || f.attrs.interrupt
@@ -645,7 +651,7 @@ block0(v0:ptr,v1:i64,v2:i64):
         );
     }
     #[test]
-    fn compact_requires_a_direct_call_without_the_argument_bank() {
+    fn some_tiers_decline_functions_without_the_argument_bank() {
         let module = keel_ir::parse(
             "func @f(ptr,i64) -> i64 {
 block0(v0:ptr,v1:i64):
@@ -672,6 +678,14 @@ block0(v0:ptr,v1:i64):
         };
         assert!(allocate(&input, AllocationTier::Compact, false).is_none());
         assert!(allocate(&input, AllocationTier::Bounded, false).is_some());
+        let mut dispatch = crate::select::Selection::default();
+        dispatch.large_dispatch_allocation = true;
+        let input = AllocationInput {
+            selection: &dispatch,
+            ..input
+        };
+        assert!(allocate(&input, AllocationTier::Bounded, false).is_none());
+        assert!(allocate(&input, AllocationTier::Bounded, true).is_some());
     }
 
     #[test]

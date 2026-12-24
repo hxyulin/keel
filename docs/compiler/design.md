@@ -820,7 +820,10 @@ saves and restores. Other float and vector intervals retain their original call
 restrictions. Returns-twice, EH, debug variables and entry policies without a
 preservation contract use the base tier. Compact's ordinary-pool comparison
 requires a direct call in the function; other supported bases also consider
-indirect-only functions. The target's argument-bank policy handles either form.
+indirect-only functions. Bounded allocates functions with a large dispatch
+switch without caller saves: loop weights count every handler alike, so saves
+around calls in rare handlers would displace the state that common ones use. The
+target's argument-bank policy handles all of these forms.
 On x86-64 at `-Os`, the Compact comparison also caches repeated scalar spill
 reads within bounded call-free regions. Dense dispatch uses a weaker penalty
 for long intervals so frequently used interpreter state can stay in registers.
