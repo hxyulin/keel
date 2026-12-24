@@ -40,7 +40,7 @@ links (`-r`) take `relocatable.rs`.
 | `extract.rs` | Fixed-point Mach-O archive member extraction |
 | `gc.rs` | Mach-O dead-section collection |
 | `symbols.rs` | Stable global IDs and ordered selected definitions |
-| `parallel.rs` | Ordered scoped workers for independent Mach-O work |
+| `parallel.rs` | Worker threads for independent work, with results in input order |
 | `tbd.rs`, `tbd/yaml.rs` | Bounded TAPI v4 dylib interfaces and their YAML subset |
 | `unwind.rs` | `__unwind_info` from compact unwind entries |
 | `write.rs` | Mach-O image writing and relocation |

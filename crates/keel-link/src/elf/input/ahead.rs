@@ -92,14 +92,10 @@ pub(super) fn decode<'a>(
     let mut done = search.work(true);
     if !search.queue.lock().expect("search queue").jobs.is_empty() {
         let workers = crate::parallel::available().min(crate::elf::MAX_WORKERS);
-        std::thread::scope(|scope| {
-            let others: Vec<_> = (1..workers)
-                .map(|_| scope.spawn(|| search.work(false)))
-                .collect();
-            done.extend(search.work(false));
-            for other in others {
-                done.extend(other.join().expect("link worker panicked"));
-            }
+        let shared = Mutex::new(&mut done);
+        crate::parallel::run(workers, &|| {
+            let mut decoded = search.work(false);
+            shared.lock().expect("decoded members").append(&mut decoded);
         });
     }
     for (archive, at, decoded) in done {
