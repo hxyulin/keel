@@ -1334,7 +1334,8 @@ fn build_id_note_hashes_the_file_or_holds_given_bytes() {
             _ => {
                 let id = bytes[descriptor.clone()].to_vec();
                 bytes[descriptor].fill(0);
-                assert_eq!(id, sha1::Sha1::digest(&bytes)[..size as usize]);
+                let digests: Vec<_> = bytes.chunks(1 << 20).map(sha1::Sha1::digest).collect();
+                assert_eq!(id, sha1::Sha1::digest(digests.concat())[..size as usize]);
             }
         }
     }

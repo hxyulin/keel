@@ -208,7 +208,8 @@ pub enum BuildId {
     /// Write no build ID note.
     #[default]
     None,
-    /// The SHA-1 digest of the output file, with the descriptor zeroed.
+    /// The SHA-1 digest of the SHA-1 digests of each MiB of the output file,
+    /// with the descriptor zeroed.
     Sha1,
     /// The first 16 bytes of the SHA-1 digest, for `--build-id=md5`.
     Short,
@@ -1056,9 +1057,9 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
         write_program_header(&mut bytes, index, header, [address, address]);
     }
     if let (Some(note), BuildId::Sha1 | BuildId::Short) = (note_plan.build_id, &options.build_id) {
-        // The digest covers the whole file with the descriptor still zero.
+        // The digests cover the whole file with the descriptor still zero.
         let at = file_offset(&segments, sections[note].offset) as usize + 16;
-        let digest = <sha1::Sha1 as sha1::Digest>::digest(&bytes);
+        let digest = tree_digest(&bytes);
         let length = options.build_id.len();
         bytes[at..at + length].copy_from_slice(&digest[..length]);
     }
@@ -1071,6 +1072,20 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
         warnings,
         map,
     })
+}
+
+/// The SHA-1 digest of the SHA-1 digests of each MiB of `bytes`, which threads
+/// can compute side by side.
+fn tree_digest(bytes: &[u8]) -> [u8; 20] {
+    use sha1::{Digest, Sha1};
+    const CHUNK: usize = 1 << 20;
+    let digests = parallel_map(
+        bytes.chunks(CHUNK).collect(),
+        |chunk| chunk.len(),
+        CHUNK,
+        |chunk| <[u8; 20]>::from(Sha1::digest(chunk)),
+    );
+    Sha1::digest(digests.concat()).into()
 }
 
 /// The most threads one phase uses. The phases read inputs and fill new memory,

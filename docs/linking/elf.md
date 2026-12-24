@@ -83,7 +83,7 @@ keel link --target x86_64-unknown-linux-gnu --sysroot ubuntu hello.o -lm -o hell
 | `-E`, `--export-dynamic`, `--no-export-dynamic` | Export every visible definition in `.dynsym`, or only those a linked shared library looks up (the default; last option wins). |
 | `-shared`, `-soname NAME`, `-h NAME`, `-hNAME` | Write a shared library; see [Shared libraries](#shared-libraries). |
 | `--hash-style=gnu`, `sysv`, `both` | Dynamic symbol hash tables (default `gnu`). |
-| `--build-id`, `--build-id=sha1`, `none`, `0xHEX` | Write `.note.gnu.build-id` with the SHA-1 of the output or the given bytes (default `none`). `fast` and `tree` mean `sha1`, `md5` writes its first 16 bytes, and `uuid` writes random bytes. |
+| `--build-id`, `--build-id=sha1`, `none`, `0xHEX` | Write `.note.gnu.build-id` with a digest of the output (the SHA-1 of the SHA-1 digests of each MiB) or the given bytes (default `none`). `fast` and `tree` mean `sha1`, `md5` writes its first 16 bytes, and `uuid` writes random bytes. |
 | `--as-needed`, `--no-as-needed` | List subsequent shared libraries in `DT_NEEDED` only when a strong reference binds to them, or always (the default). |
 | `--push-state`, `--pop-state` | Save and restore the `--as-needed`, `--whole-archive` and `-Bstatic` settings. |
 | `--fix-cortex-a53-843419` | Work around this erratum; see [AArch64 Linux](#aarch64-linux). |
