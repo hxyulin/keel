@@ -117,6 +117,9 @@ pub struct Options {
     pub hash_style: HashStyle,
     /// The `.note.gnu.build-id` descriptor, if any.
     pub build_id: BuildId,
+    /// Leave a build ID that depends on the output blank, and return it as
+    /// [`Executable::pending_build_id`]. Disabled by default.
+    pub defer_build_id: bool,
     /// Write a shared library (`ET_DYN` without an interpreter)
     /// instead of an executable. Disabled by default.
     pub shared: bool,
@@ -251,6 +254,7 @@ impl Default for Options {
             export_dynamic: false,
             hash_style: HashStyle::default(),
             build_id: BuildId::default(),
+            defer_build_id: false,
             shared: false,
             soname: None,
             version_script: None,
@@ -320,6 +324,23 @@ pub struct Executable {
     /// The sections and symbols of the output by address, in the format of
     /// LLD's `-Map`, when [`Options::map`] asked for it.
     pub map: Option<String>,
+    /// The build ID that `bytes` lacks, when [`Options::defer_build_id`]
+    /// asked for it.
+    pub pending_build_id: Option<PendingBuildId>,
+}
+/// A build ID to compute from the finished output, for a caller that can do so
+/// while it writes the output.
+#[derive(Clone, Copy, Debug)]
+pub struct PendingBuildId {
+    /// Where the ID belongs in the output.
+    pub offset: usize,
+    length: usize,
+}
+impl PendingBuildId {
+    /// The ID of [`Executable::bytes`], in which it is still zero.
+    pub fn compute(&self, bytes: &[u8]) -> Vec<u8> {
+        tree_digest(bytes)[..self.length].to_vec()
+    }
 }
 /// An output section. Input sections borrow their bytes until a phase rewrites them.
 struct Section<'a> {
@@ -1158,12 +1179,18 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
         header.2 = file_offset(&segments, header.2);
         write_program_header(&mut bytes, index, header, [address, address]);
     }
-    if let (Some(note), BuildId::Sha1 | BuildId::Short) = (note_plan.build_id, &options.build_id) {
-        // The digests cover the whole file with the descriptor still zero.
-        let at = file_offset(&segments, sections[note].offset) as usize + 16;
-        let digest = tree_digest(&bytes);
-        let length = options.build_id.len();
-        bytes[at..at + length].copy_from_slice(&digest[..length]);
+    let mut pending_build_id = match (note_plan.build_id, &options.build_id) {
+        (Some(note), BuildId::Sha1 | BuildId::Short) => Some(PendingBuildId {
+            offset: file_offset(&segments, sections[note].offset) as usize + 16,
+            length: options.build_id.len(),
+        }),
+        _ => None,
+    };
+    if !options.defer_build_id
+        && let Some(id) = pending_build_id.take()
+    {
+        let digest = id.compute(&bytes);
+        bytes[id.offset..][..digest.len()].copy_from_slice(&digest);
     }
     let map = options
         .map
@@ -1173,6 +1200,7 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
         bytes,
         warnings,
         map,
+        pending_build_id,
     })
 }
 

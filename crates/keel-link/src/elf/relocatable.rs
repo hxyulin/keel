@@ -482,5 +482,6 @@ fn link_prepared(prepared: &super::Prepared<'_>, machine: Machine) -> Result<Exe
         bytes,
         warnings: Vec::new(),
         map: None,
+        pending_build_id: None,
     })
 }

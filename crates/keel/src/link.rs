@@ -1580,6 +1580,7 @@ fn run_elf(args: &[String], machine: keel_link::elf::Machine) -> Result<(), Stri
         )
         .collect::<Vec<_>>();
     options.map = map.is_some();
+    options.defer_build_id = true;
     let entry = if relocatable {
         String::new()
     } else {
@@ -1605,15 +1606,31 @@ fn run_elf(args: &[String], machine: keel_link::elf::Machine) -> Result<(), Stri
     // Unmapping the inputs of a large link takes as long as writing its
     // output, so another thread does it meanwhile.
     drop(selection);
+    let bytes = &executable.bytes;
+    let build_id = executable.pending_build_id;
     std::thread::scope(|scope| {
         let mapped: usize = owned.iter().flatten().map(|(_, s)| s.bytes().len()).sum();
         if mapped >= UNMAPPED_ALONE {
             // Without another thread, the inputs go away at once.
             let _ = std::thread::Builder::new().spawn_scoped(scope, move || drop(owned));
         }
+        let digest = build_id.filter(|_| bytes.len() >= DIGESTED_ALONE);
+        let digest = digest.and_then(|id| {
+            let digest = move || id.compute(bytes);
+            std::thread::Builder::new().spawn_scoped(scope, digest).ok()
+        });
         keel_util::fs::replace(&output, !relocatable, |file| {
-            use std::io::Write;
-            file.write_all(&executable.bytes)
+            use std::io::{Seek, SeekFrom, Write};
+            file.write_all(bytes)?;
+            if let Some(id) = build_id {
+                let digest = match digest {
+                    Some(digest) => digest.join().expect("build ID thread panicked"),
+                    None => id.compute(bytes),
+                };
+                file.seek(SeekFrom::Start(id.offset as u64))?;
+                file.write_all(&digest)?;
+            }
+            Ok(())
         })
     })
     .map_err(|e| format!("{}: {e}", output.display()))?;
@@ -1629,6 +1646,9 @@ fn run_elf(args: &[String], machine: keel_link::elf::Machine) -> Result<(), Stri
     }
     Ok(())
 }
+
+/// Bytes of output whose build ID another thread computes during the write.
+const DIGESTED_ALONE: usize = 1 << 20;
 
 /// Bytes of input that keep a thread busy long enough while unmapping them.
 const UNMAPPED_ALONE: usize = 16 << 20;

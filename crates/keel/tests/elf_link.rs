@@ -569,6 +569,32 @@ fn sframe_failures_preserve_cli_destination_at_every_validation_stage() {
     }
 }
 
+/// The command computes the build ID of a large output while writing it.
+#[test]
+fn build_id_matches_the_library() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("elf-cli-build-id");
+    std::fs::create_dir_all(&dir).unwrap();
+    for size in [1, 3 << 20] {
+        let source = format!(".text\n.globl _start\n_start:\nret\n.data\n.skip {size}\n");
+        let object = keel_asm::x86::assemble_object(&source).unwrap();
+        std::fs::write(dir.join("start.o"), &object).unwrap();
+        let target = "--target=x86_64-unknown-linux-gnu";
+        let args = ["link", target, "--build-id", "start.o", "-o", "program"];
+        let output = invoke(&dir, &args);
+        assert!(output.status.success(), "{:?}", output.stderr);
+        let input = keel_link::Input {
+            name: "start.o",
+            bytes: &object,
+        };
+        let options = keel_link::elf::Options {
+            build_id: keel_link::elf::BuildId::Sha1,
+            ..Default::default()
+        };
+        let expected = keel_link::elf::link(&[input], options).unwrap().bytes;
+        assert!(std::fs::read(dir.join("program")).unwrap() == expected);
+    }
+}
+
 #[test]
 fn one_dash_long_options_and_target_spellings() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("elf-cli-long-options");

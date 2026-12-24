@@ -1271,5 +1271,6 @@ fn emit(
         bytes,
         warnings,
         map: None,
+        pending_build_id: None,
     })
 }
