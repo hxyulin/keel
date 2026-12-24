@@ -40,7 +40,9 @@ runtime performance for every program. Existing `-O1` and `-Os` remain available
 | `-Os` | Size | Full | Compact + caller saves | Scalar cleanup and bounded helper inlining, without loop expansion. |
 
 `-O2` and `-O3` also enable bounded integer pressure scheduling before target
-selection. Bounded allocation retains Full's homes and caches repeated spilled
+selection, and [block placement](design.md#block-layout-without-a-profile) by
+estimated frequencies where no profile gives counts (`--no-place-blocks` turns
+it off). Bounded allocation retains Full's homes and caches repeated spilled
 scalar reads within call-free windows. `--regalloc full --no-schedule-pressure`
 restores the previous backend policy. Both overrides work before or after `-O`.
 Compact allocation at `-Os` uses Full's register scan but reuses spill homes

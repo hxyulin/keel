@@ -1186,8 +1186,9 @@ generation, merge and use.
 ## Block layout without a profile
 
 `EmissionOptions::place_blocks` orders the blocks of functions without counts by
-estimated frequencies (`block_layout/estimate.rs`). The driver's option is
-`--place-blocks`; library callers opt in. Functions compiled for size and
+estimated frequencies (`block_layout/estimate.rs`). The driver turns it on at
+`-O2` and `-O3`; `--place-blocks` and `--no-place-blocks` override the preset in
+either order. Library callers opt in. Functions compiled for size and
 `optnone` functions keep the allocator's order, which is reverse postorder.
 
 An edge that leaves its branch's innermost loop gets 4 parts in 128. An edge to a

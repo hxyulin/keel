@@ -94,7 +94,7 @@ const USAGE: &str = "usage:
   -O2 balances optimization effort; -O3 uses the full pipeline; -O retains -O3 behavior.
   -Os favors size: less optional inlining/expansion and smaller native layout/epilogues.
   --schedule-pressure / --no-schedule-pressure override integer pressure scheduling (-O2/-O3 default).
-  --place-blocks orders blocks by estimated frequencies where no profile gives counts.
+  --place-blocks / --no-place-blocks override ordering blocks by estimated frequencies where no profile gives counts (-O2/-O3 default).
   --isel / --isel-tier and --regalloc override preset stages in either order.
   --isel-tier baseline|covers|trees|full: baseline runs no optional pass or cover; -O0 uses covers.
   --isel none|all|<term,..>: terms trees, folds, hints, covers or a cover name; -term turns one off (all,-x86-mask-test).
@@ -204,7 +204,7 @@ struct Options {
     call_sites: bool,
     selection: keel_codegen::SelectionOptions,
     pressure_schedule: Option<bool>,
-    place_blocks: bool,
+    place_blocks: Option<bool>,
     #[cfg(feature = "experimental-regalloc")]
     remat: u8,
     tuning: keel_codegen::tuning::TuningCpu,
@@ -358,11 +358,12 @@ impl Options {
                     batch_objects::diagnostic(format_args!("warning: {function}: stack frame of {bytes} bytes exceeds {limit} bytes [-Wframe-larger-than]"));
                 },
             });
-        emission.place_blocks = self.place_blocks;
-        emission.pressure_schedule = self.pressure_schedule.unwrap_or(matches!(
+        let optimized = matches!(
             self.optimization_level,
             Some(optimization::Level::O2 | optimization::Level::O3)
-        ));
+        );
+        emission.place_blocks = self.place_blocks.unwrap_or(optimized);
+        emission.pressure_schedule = self.pressure_schedule.unwrap_or(optimized);
         emission
     }
 
@@ -1119,7 +1120,8 @@ fn parse_options_with(
             }
             "--schedule-pressure" if codegen => opts.pressure_schedule = Some(true),
             "--no-schedule-pressure" if codegen => opts.pressure_schedule = Some(false),
-            "--place-blocks" if codegen => opts.place_blocks = true,
+            "--place-blocks" if codegen => opts.place_blocks = Some(true),
+            "--no-place-blocks" if codegen => opts.place_blocks = Some(false),
             "--regalloc" if codegen => {
                 explicit_allocation = true;
                 opts.allocation = match args.next().map(String::as_str) {
@@ -2944,6 +2946,27 @@ mod tests {
             options(&["-Os", "--remat", "null"]).unwrap().allocation,
             AllocationTier::Full
         );
+    }
+
+    #[test]
+    fn block_placement_follows_the_preset_and_its_overrides() {
+        for (flags, placed) in [
+            (&["-O"][..], true),
+            (&["-O2"], true),
+            (&["-O3"], true),
+            (&[], false),
+            (&["-O0"], false),
+            (&["-O1"], false),
+            (&["-Os"], false),
+            (&["-O3", "-O0"], false),
+            (&["-O2", "--no-place-blocks"], false),
+            (&["--no-place-blocks", "-O2"], false),
+            (&["-O0", "--place-blocks"], true),
+            (&["-O3", "--no-place-blocks", "--place-blocks"], true),
+        ] {
+            let emission = options(flags).unwrap().emission_options();
+            assert_eq!(emission.place_blocks, placed, "{flags:?}");
+        }
     }
 
     #[test]

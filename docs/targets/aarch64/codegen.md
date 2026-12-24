@@ -692,9 +692,10 @@ sites per function share the original table and case landing pads.
 In a small word-comparison loop, a copy-free conditional backedge branches
 directly to the header when neither successor falls through.
 
-At `-Os`, and at `-O2` and `-O3` with `--place-blocks`, up to four register
-copies of an edge run before the branch when they let it reach the block of that
-edge: the back edge of a loop, or an edge that the other one would jump over.
+At `-Os`, and wherever [block placement](../../compiler/design.md#block-layout-without-a-profile)
+is on, up to four register copies of an edge run before the branch when they let
+it reach the block of that edge: the back edge of a loop, or an edge that the
+other one would jump over.
 The other edge must not pass on a register that the copies write, and its block
 must not hold a value in one. The copies go in front of a compare that does not
 read those registers, because a core can fuse it with the branch. Otherwise they
