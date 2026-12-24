@@ -2313,12 +2313,12 @@ impl Selection {
                         .all(|inst| self.is_free(inst) && func.inst_loc(inst).is_none())
                     && !self.has_operand_override(*branch)
                     && let InstData::Brif { cond, .. } = *func.inst_data(*branch)
-                    && func.resolve(cond) == func.first_result(*compare)
-                    && uses[func.resolve(cond).index()] == 1
                     && let InstData::Icmp {
                         cond: cc @ (IntCC::Eq | IntCC::Ne),
                         args: [tested, zero],
                     } = *func.inst_data(*compare)
+                    && func.resolve(cond) == func.first_result(*compare)
+                    && uses[func.resolve(cond).index()] == 1
                     && crate::fold::iconst(func, zero) == Some(0)
                 {
                     let tested = func.resolve(tested);

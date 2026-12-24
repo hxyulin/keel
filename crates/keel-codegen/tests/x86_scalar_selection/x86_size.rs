@@ -1396,8 +1396,24 @@ block0(v0: ptr, v1: i32):
     let intervening = counter
         .replace("@counter", "@intervening")
         .replace("v5 = iadd", "store trap_ub v1, v0\n    v5 = iadd");
+    // The branch follows an instruction without a result.
+    let stored = r#"
+func @stored(ptr, ptr, i32) -> i32 cc(c) {
+block0(v0: ptr, v1: ptr, v2: i32):
+    v3 = load.i32 trap_ub v0
+    v4 = iconst.i32 1
+    v5 = iadd v3, v4
+    store trap_ub v5, v0
+    store trap_ub v2, v1
+    brif v2, block1, block2
+block1:
+    return v5
+block2:
+    return v3
+}
+"#;
     let module = crate::codegen::parse(&format!(
-        "{old_nonzero}\n{new_zero}\n{old_live}\n{volatile}\n{trapping}\n{pointer}\n{counter}\n{intervening}"
+        "{old_nonzero}\n{new_zero}\n{old_live}\n{volatile}\n{trapping}\n{pointer}\n{counter}\n{intervening}\n{stored}"
     ));
     let target = Target::X86_64LinuxGnu;
     let request = keel_codegen::Request::new(
@@ -1445,6 +1461,7 @@ int old_nonzero(uint16_t *), new_zero(uint16_t *), old_live(uint16_t *);
 int old_volatile(uint16_t *), old_trapping(uint16_t *);
 void advance(char **);
 uint32_t counter(uint32_t *, uint32_t), intervening(uint32_t *, uint32_t);
+uint32_t stored(uint32_t *, uint32_t *, uint32_t);
 int main(void) {
     uint16_t cases[] = {0, 1, 2, 0x8000, 0xffff};
     for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
@@ -1464,6 +1481,9 @@ int main(void) {
     uint32_t n = UINT32_MAX;
     if (counter(&n, 42) != 43 || n != 0) return 6;
     if (intervening(&n, 99) != 100 || n != 1) return 7;
+    uint32_t copy = 5;
+    if (stored(&n, &copy, 0) != 1 || n != 2 || copy != 0) return 8;
+    if (stored(&n, &copy, 9) != 3 || n != 3 || copy != 9) return 9;
     char bytes[32];
     char *p = bytes;
     advance(&p);
