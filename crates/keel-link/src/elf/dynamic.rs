@@ -417,10 +417,22 @@ pub(super) struct Import<'a> {
     pub stub: bool,
     /// Offset of this import's GOT slot in `.got.imports`, if any.
     pub slot_offset: Option<u64>,
+    /// Whether the executable's stub is the function's address in every
+    /// module, because code here refers to the address directly. GOT loads
+    /// then use a second slot, since the stub's own slot holds the target.
+    pub canonical: bool,
     /// Offset of this import's PLT stub in `.plt`, if any.
     pub stub_offset: Option<u64>,
     /// `(offset, size)` in `.dynbss` for copy-relocated imported data, if any.
     pub copy: Option<(u64, u64)>,
+}
+/// Imports that an executable's code or read-only data refers to directly.
+#[derive(Default)]
+pub(super) struct Direct<'a> {
+    /// Data that needs a copy relocation.
+    pub copied: BTreeSet<&'a str>,
+    /// Functions whose stub becomes their address.
+    pub functions: BTreeSet<&'a str>,
 }
 pub(super) struct Definition<'a> {
     pub name: &'a str,
@@ -491,7 +503,7 @@ impl<'a> Dynamic<'a> {
         used: &[bool],
         options: &super::Options,
         absolute_relocations: usize,
-        copied: &BTreeSet<&'a str>,
+        Direct { copied, functions }: &Direct<'a>,
         ibt: bool,
         lifecycle: lifecycle::Plan,
     ) -> Result<Self> {
@@ -525,7 +537,15 @@ impl<'a> Dynamic<'a> {
         // modules look definitions up, so `.gnu.hash` covers exactly them.
         let mut imports: Vec<(&'a str, Import<'a>)> =
             imports.iter().map(|(&n, &i)| (n, i)).collect();
-        let in_image = |name: &str, import: &Import<'_>| import.defined || copied.contains(name);
+        for (name, import) in &mut imports {
+            if functions.contains(name) {
+                import.canonical = true;
+                import.slot = true;
+                import.stub = true;
+            }
+        }
+        let looked_up = |name: &str| copied.contains(name) || functions.contains(name);
+        let in_image = |name: &str, import: &Import<'_>| import.defined || looked_up(name);
         let undefined = imports.iter().filter(|(n, i)| !in_image(n, i)).count();
         let mut hashed: Vec<&'a str> = definitions
             .iter()
@@ -533,7 +553,7 @@ impl<'a> Dynamic<'a> {
             .chain(
                 imports
                     .iter()
-                    .filter(|(n, i)| !i.defined && copied.contains(*n))
+                    .filter(|(n, i)| !i.defined && looked_up(n))
                     .map(|&(n, _)| n),
             )
             .collect();
@@ -554,7 +574,7 @@ impl<'a> Dynamic<'a> {
         for (name, import) in &mut imports {
             import.index = match positions.get(*name) {
                 Some(&position) => position,
-                None if !import.defined && !copied.contains(*name) => {
+                None if !in_image(name, import) => {
                     next += 1;
                     next - 1
                 }
@@ -701,7 +721,7 @@ impl<'a> Dynamic<'a> {
             import_index.insert(*name, idx);
             if import.slot {
                 import.slot_offset = Some(slot_count * 8);
-                slot_count += 1;
+                slot_count += 1 + u64::from(import.canonical);
             }
             if import.stub {
                 import.stub_offset = Some(stub_count * stub_size);
@@ -859,10 +879,9 @@ impl<'a> Dynamic<'a> {
         Some(self.base + sections[self.dynbss].offset + offset)
     }
     pub fn slot(&self, name: &str, sections: &[Section]) -> u64 {
-        let offset = self
-            .import(name)
-            .slot_offset
-            .expect("import has a GOT slot");
+        let import = self.import(name);
+        let offset = import.slot_offset.expect("import has a GOT slot")
+            + if import.canonical { 8 } else { 0 };
         self.base + sections[self.got].offset + offset
     }
     pub fn section_header(&self, index: usize) -> Option<(u32, u32, u32, u64)> {
@@ -940,14 +959,26 @@ impl<'a> Dynamic<'a> {
                     0,
                 ));
             }
-            if let Some(slot_offset) = import.slot_offset {
-                self.relocations.push((
-                    self.base + sections[self.got].offset + slot_offset,
-                    import.index,
-                    if self.arm { 1025 } else { 6 },
-                    0,
-                ));
+            let Some(slot_offset) = import.slot_offset else {
+                continue;
+            };
+            let slot = self.base + sections[self.got].offset + slot_offset;
+            let load = if self.arm { 1025 } else { 6 };
+            if !import.canonical {
+                self.relocations.push((slot, import.index, load, 0));
+                continue;
             }
+            // An undefined symbol with an address stands for the function in
+            // every lookup but that of a jump slot, which finds the target.
+            let stub = import.stub_offset.expect("canonical import has a stub");
+            put64(
+                &mut dynsym,
+                i * 24 + 8,
+                self.base + sections[self.plt].offset + stub,
+            );
+            self.relocations
+                .push((slot, import.index, if self.arm { 1026 } else { 7 }, 0));
+            self.relocations.push((slot + 8, import.index, load, 0));
         }
         for d in &self.definitions {
             let i = self.positions[d.name] as usize;

@@ -645,8 +645,8 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
     } else {
         None
     };
-    let (absolute, copied) = if dynamic_output {
-        absolute_imports(arm, &units, &sections, &selected, &imports, options.shared)?
+    let (absolute, direct) = if dynamic_output {
+        absolute_imports(&units, &sections, &selected, &imports, &options)?
     } else {
         Default::default()
     };
@@ -661,7 +661,7 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
             &sections,
             &selected,
             &got,
-            &copied,
+            &direct.copied,
             &linker_symbol,
             arm,
         )?
@@ -686,7 +686,7 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
                 + got.tls.relocation_count(&selected)?
                 + relative.count()
                 + iplt.as_ref().map_or(0, ifunc::Plan::relocation_count),
-            &copied,
+            &direct,
             ibt,
             lifecycle,
         )?)
@@ -1878,6 +1878,7 @@ fn plan_imports<'a>(
                     slot: false,
                     stub: false,
                     slot_offset: None,
+                    canonical: false,
                     stub_offset: None,
                     copy: None,
                 });
@@ -1952,6 +1953,7 @@ fn preemptible_definitions<'a>(
                 slot: false,
                 stub: false,
                 slot_offset: None,
+                canonical: false,
                 stub_offset: None,
                 copy: None,
             },
@@ -2150,16 +2152,18 @@ fn dynamic_definitions<'a>(
 }
 
 /// Count absolute 64-bit relocations against imports in writable data, choose
-/// the imported data that needs a copy relocation, and reject import
-/// relocations that would need text relocations.
+/// the imported data that needs a copy relocation and the functions whose stub
+/// becomes their address, and reject import relocations that would need text
+/// relocations.
 fn absolute_imports<'a>(
-    arm: bool,
     units: &[Unit<'a>],
     sections: &[Section<'_>],
     selected: &selected::Index<'a>,
     imports: &BTreeMap<&'a str, dynamic::Import<'a>>,
-    shared: bool,
-) -> Result<(usize, BTreeSet<&'a str>)> {
+    options: &Options,
+) -> Result<(usize, dynamic::Direct<'a>)> {
+    let arm = options.machine == Machine::Aarch64;
+    let shared = options.shared;
     let pic = |u: &Unit, kind: u32, name: &str| -> crate::Error {
         format!(
             "{}: relocation {kind} against `{name}` cannot be used in a shared library; compile with -fPIC",
@@ -2177,7 +2181,16 @@ fn absolute_imports<'a>(
             matches!(kind, 2 | 10 | 11 | 24) || (kind == 1 && !writable)
         }
     };
+    // The absolute ones among those. The loader cannot relocate them.
+    let fixed = |kind: u32| {
+        if arm {
+            matches!(kind, 257 | 258)
+        } else {
+            matches!(kind, 1 | 10 | 11)
+        }
+    };
     let mut copied = BTreeSet::new();
+    let mut functions = BTreeSet::new();
     for (ui, u) in units.iter().enumerate() {
         for r in &u.relocs {
             if let Some(name) = selected.get(ui, r.symbol)?.import
@@ -2230,9 +2243,14 @@ fn absolute_imports<'a>(
                         matches!(kind, 9 | 41 | 42)
                     } => {}
                     _ if shared => return Err(pic(u, r.kind, name)),
+                    kind if direct(kind, sections[r.section].flags & 1 != 0)
+                        && !(options.pie && fixed(kind)) =>
+                    {
+                        functions.insert(name);
+                    }
                     _ => {
                         return Err(format!(
-                            "{}: relocation {} against imported function `{name}` takes its address directly; compile with -fPIC or -fPIE (canonical PLT entries are unsupported)",
+                            "{}: relocation {} against imported function `{name}` cannot be used here; compile with -fPIC or -fPIE",
                             u.name, r.kind
                         ).into());
                     }
@@ -2240,7 +2258,7 @@ fn absolute_imports<'a>(
             }
         }
     }
-    Ok((absolute, copied))
+    Ok((absolute, dynamic::Direct { copied, functions }))
 }
 
 fn is_tls(section: &Section) -> bool {
@@ -2799,6 +2817,7 @@ impl<'a> Placed<'a> {
                     object::elf::R_X86_64_64
                 }
             && d.copy_address(name, sections).is_none()
+            && sections[r.section].flags & 1 != 0
         {
             let offset = sections[r.section].offset + r.offset;
             let at = (sections[r.section].file_offset + r.offset) as usize - base;

@@ -180,6 +180,7 @@ mod tests {
                     slot: true,
                     stub: true,
                     slot_offset: None,
+                    canonical: false,
                     stub_offset: None,
                     copy: None,
                 },

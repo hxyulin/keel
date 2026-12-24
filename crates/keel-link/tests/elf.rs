@@ -768,14 +768,67 @@ fn direct_references_to_imported_data_use_a_copy_relocation() {
         u64::from_le_bytes(rodata[..8].try_into().unwrap()),
         dynbss.address() + 4
     );
-    // A function address still needs PIC code.
-    let pointer = object(".text\n.globl _start\n_start:\nlea rax,[rip+answer]\nret\n");
-    assert!(
-        link(&[pointer, shared_interface()])
-            .unwrap_err()
-            .to_string()
-            .contains("-fPIC")
+}
+#[test]
+fn direct_references_to_imported_functions_make_the_stub_their_address() {
+    let main = object(
+        ".text\n.globl _start\n_start:\nlea rax,[rip+answer]\nmov ecx, offset answer\nmov rdx,qword ptr [rip+answer@GOTPCREL]\nret\n\
+         .section .rodata\n.globl table\ntable: .quad answer\n.data\n.globl pointer\npointer: .quad answer\n",
     );
+    let bytes = link(&[main.clone(), shared_interface()]).unwrap().bytes;
+    let file = object::File::parse(bytes.as_slice()).unwrap();
+    let stub = file.section_by_name(".plt").unwrap().address();
+    let text = file.section_by_name(".text").unwrap();
+    let code = text.data().unwrap();
+    let field = |at: usize| u32::from_le_bytes(code[at..at + 4].try_into().unwrap());
+    assert_eq!(text.address() + 7 + u64::from(field(3)), stub);
+    assert_eq!(u64::from(field(8)), stub);
+    assert_eq!(word(&bytes, value(&file, "table")), stub);
+    // An undefined symbol with a value gives other modules the same address,
+    // so `.gnu.hash` must find it.
+    let symbol = file
+        .dynamic_symbols()
+        .find(|s| s.name() == Ok("answer"))
+        .unwrap();
+    assert!(symbol.is_undefined());
+    assert_eq!(symbol.address(), stub);
+    let gnu_hash = file.section_by_name(".gnu.hash").unwrap().data().unwrap();
+    assert!(symbol.index().0 >= u32::from_le_bytes(gnu_hash[4..8].try_into().unwrap()) as usize);
+    // The stub jumps through a slot that holds the target. The GOT load has a
+    // slot of its own, which holds the shared address.
+    let relocations = file.section_by_name(".rela.dyn").unwrap().data().unwrap();
+    let mut records: Vec<_> = relocations
+        .as_chunks::<24>()
+        .0
+        .iter()
+        .map(|r| {
+            let info = u64::from_le_bytes(r[8..16].try_into().unwrap());
+            (info as u32, u64::from_le_bytes(r[..8].try_into().unwrap()))
+        })
+        .collect();
+    records.sort();
+    let slot = file.section_by_name(".got.imports").unwrap().address();
+    let load = text.address() + 19 + u64::from(field(15));
+    assert_eq!(load, slot + 8);
+    use object::elf::{R_X86_64_64, R_X86_64_GLOB_DAT, R_X86_64_JUMP_SLOT};
+    assert_eq!(
+        records,
+        [
+            (R_X86_64_64, value(&file, "pointer")),
+            (R_X86_64_GLOB_DAT, load),
+            (R_X86_64_JUMP_SLOT, slot),
+        ]
+    );
+    let jump = word(&bytes, stub);
+    assert_eq!(jump & 0xffff, 0x25ff);
+    assert_eq!(stub + 6 + (jump >> 16 & 0xffff_ffff), slot);
+    // The loader cannot relocate absolute fields in code or read-only data.
+    let pie = elf::Options {
+        pie: true,
+        ..Default::default()
+    };
+    let error = link_with("main.o", &[main, shared_interface()], pie).unwrap_err();
+    assert!(error.contains("-fPIC"), "{error}");
 }
 #[test]
 fn dynamic_hash_tables_find_every_symbol() {
@@ -912,12 +965,6 @@ fn undefined_symbols_without_references_need_no_definition() {
     let exe = link(&[object(&format!("{START}.globl nowhere, _DYNAMIC\n"))]).unwrap();
     let file = object::File::parse(exe.bytes.as_slice()).unwrap();
     assert!(file.symbols().all(|s| s.name().unwrap() != "nowhere"));
-}
-#[test]
-fn readonly_pointers_to_imported_functions_are_rejected() {
-    let shared = shared_interface();
-    let pointer = object(".text\n.globl _start\n_start:\nret\n.section .rodata\n.quad answer\n");
-    assert!(link(&[pointer, shared]).unwrap_err().contains("-fPIC"));
 }
 #[test]
 fn strong_archive_definition_overrides_tentative_common() {
@@ -1085,14 +1132,15 @@ fn absent_weak_direct_addresses_bind_zero_without_losing_dynamic_lookups() {
         assert_eq!(word(&exe.bytes, field) as u32, expected as u32);
     }
 
-    // A real provider still requires a runtime relocation; never turn a
-    // provided weak symbol into zero to get around an unsupported relocation.
+    // A provided weak function has an address, its stub's.
     let provided =
         object(".text\n.globl _start\n_start: mov eax, offset answer\nret\n.weak answer\n");
-    assert!(
-        link(&[provided, shared.clone()])
-            .unwrap_err()
-            .contains("-fPIC")
+    let exe = link(&[provided, shared.clone()]).unwrap();
+    let f = object::File::parse(exe.bytes.as_slice()).unwrap();
+    let text = f.section_by_name(".text").unwrap().data().unwrap();
+    assert_eq!(
+        u64::from(u32::from_le_bytes(text[1..5].try_into().unwrap())),
+        f.section_by_name(".plt").unwrap().address()
     );
     let strong = object(".text\n.globl _start\n_start: mov eax, offset absent\nret\n");
     assert!(

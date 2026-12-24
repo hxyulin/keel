@@ -268,6 +268,11 @@ and writable `R_X86_64_64` relocations. PLT32 calls use short indirect stubs
 through imported GOT slots, and GOT-based function addresses equal the address
 seen inside the DSO.
 
+A non-PIC executable may also take an imported function's address directly.
+The function's stub in the executable then becomes its address in every module,
+as the psABI describes, so function pointers still compare equal. The stub
+jumps through its own `JUMP_SLOT` record.
+
 Imported `STT_OBJECT` data that non-PIC or PIE code addresses directly gets a
 copy relocation, as GCC's default PIE objects expect for globals such as `stdout` and
 `optind`. Direct references are PC32, 32, 32S, PC64 and read-only 64-bit
@@ -277,8 +282,7 @@ aligned like the library's definition, defines the symbol there in
 `.dynsym` so the library binds to the copy too, and emits `R_X86_64_COPY` or
 `R_AARCH64_COPY`. Every reference then resolves to the copy at link time;
 GOT loads keep their `GLOB_DAT` slot. Imported data without a size is an
-error. A direct reference to an imported function's address (a canonical
-PLT entry) and dynamic relocations into read-only sections are diagnosed;
+error. Dynamic relocations into read-only sections are diagnosed;
 compile such code with `-fPIC`. Lazy binding is not implemented.
 
 ### Position-independent executables
