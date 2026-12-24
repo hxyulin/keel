@@ -1,5 +1,5 @@
 //! Fold pointer increments in unrolled byte range checks after allocation.
-use super::{asm_arg, condition, memory, r64, sized};
+use super::{asm_arg, condition, memory, r64, sized, symbol_address};
 use keel_asm_ir::x86::{Instruction, Modifier, Opcode, Operand, Register};
 use keel_asm_ir::{Item, Program};
 use keel_ir::{Function, InstData};
@@ -18,6 +18,8 @@ struct Chain {
     success: usize,
     advance: usize,
     end: usize,
+    /// The common exit, if another block follows the checks.
+    far_exit: Option<Operand>,
 }
 
 fn instruction(item: &Item) -> Option<&Instruction> {
@@ -45,6 +47,7 @@ fn recognize(items: &[Item], start: usize) -> Option<Chain> {
         .filter(|&i| !matches!(&items[i], Item::Text(t) if t.starts_with("\t# ")));
     let mut steps = Vec::new();
     let mut exit = None;
+    let mut far_exit = None;
     let mut base = None;
     let (fallthrough, success, advance, end, ptr) = loop {
         let label = positions.next()?;
@@ -68,8 +71,9 @@ fn recognize(items: &[Item], start: usize) -> Option<Chain> {
         let load = positions.next()?;
         let read = instruction(&items[load])?;
         if read.opcode == Opcode::Jmp {
-            if !matches!(&items[positions.next()?], Item::Label(l) if Some(l.as_str()) == exit) {
-                return None;
+            let exit = exit?;
+            if !matches!(&items[positions.next()?], Item::Label(l) if l == exit) {
+                far_exit = Some(asm_arg(symbol_address(exit, Modifier::None)));
             }
             break (label, label, add, load, *ptr);
         }
@@ -151,6 +155,7 @@ fn recognize(items: &[Item], start: usize) -> Option<Chain> {
         success,
         advance,
         end,
+        far_exit,
     })
 }
 
@@ -174,7 +179,7 @@ fn detached_success(
 }
 
 impl Chain {
-    fn apply(self, items: &mut [Item]) {
+    fn apply(self, items: &mut Vec<Item>) {
         let Self {
             steps,
             ptr,
@@ -182,6 +187,7 @@ impl Chain {
             advance,
             success,
             end,
+            far_exit,
         } = self;
         // Fall through to a single advance on success. Leave each load
         // behind the previous check so a failure never reads the next byte.
@@ -215,6 +221,14 @@ impl Chain {
             });
             items[step.label..fallthrough + moved].rotate_left(step.add + 1 - step.label);
         }
+        if let Some(exit) = far_exit {
+            let jump = Instruction {
+                opcode: Opcode::Jmp,
+                operands: vec![exit],
+                lock: false,
+            };
+            items.insert(end + 1, Item::X86Instruction(jump));
+        }
     }
 }
 
@@ -244,6 +258,33 @@ pub(super) fn fold(program: &mut Program, func: &Function) {
 mod tests {
     use super::*;
     use keel_asm_ir::x86::parse_program;
+
+    #[test]
+    fn a_failed_check_jumps_to_an_exit_out_of_line() {
+        let check = |label| {
+            format!(
+                "{label}:\nadd rdi, 1\nmovzx eax, byte ptr [rdi]\nsub eax, 1\ncmp eax, 9\njae .Lout\n"
+            )
+        };
+        let chain = [".La", ".Lb", ".Lc"].map(check).concat();
+        let source = format!("{chain}.Ld:\nadd rdi, 1\njmp .Lhead\n.Lother:\nud2\n.Lout:\nret");
+        let mut program = parse_program(&source).unwrap();
+        let module = keel_ir::parse("func @f() {\nblock0:\n return\n}").unwrap();
+        fold(&mut program, &module.functions[0]);
+        let mut expected = String::new();
+        for (i, label) in [".La", ".Lb", ".Lc"].iter().enumerate() {
+            expected.push_str(&format!(
+                "movzx eax, byte ptr [rdi + {}]\nsub eax, 1\ncmp eax, 9\njae {label}\n",
+                i + 1
+            ));
+        }
+        expected.push_str(".Ld:\nadd rdi, 4\njmp .Lhead\n");
+        for label in [".Lc", ".Lb", ".La"] {
+            expected.push_str(&format!("{label}:\nlea rdi, [rdi + 1]\n"));
+        }
+        expected.push_str("jmp .Lout\n.Lother:\nud2\n.Lout:\nret");
+        assert_eq!(program, parse_program(&expected).unwrap());
+    }
 
     #[test]
     fn requires_a_common_exit_and_private_steps() {

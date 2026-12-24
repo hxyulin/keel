@@ -828,9 +828,14 @@ fn unroll_counted_scan(items: &mut Vec<Item>, align: usize, load: usize, back: u
     use Operand::Register as Reg;
 
     const GROUP: i128 = 64;
-    let (Item::Label(header), Some(Item::Label(exit))) = (&items[align + 1], items.get(back + 1))
-    else {
+    let Item::Label(header) = &items[align + 1] else {
         return;
+    };
+    // The loop falls through to its exit, or jumps there.
+    let exit = match items.get(back + 1) {
+        Some(Item::Label(exit)) => vec![asm_arg(exit)],
+        Some(Item::X86Instruction(i)) if i.opcode == Opcode::Jmp => i.operands.clone(),
+        _ => return,
     };
     // The caller checked the scan prefix and ruled out other entries.
     // Require the exact unsigned countdown before skipping any bounds checks.
@@ -917,7 +922,7 @@ fn unroll_counted_scan(items: &mut Vec<Item>, align: usize, load: usize, back: u
         jump("ae", &group),
         Item::X86Instruction((*cmp).clone()),
         jump("ae", header),
-        inst(Opcode::Jmp, vec![asm_arg(exit)]),
+        inst(Opcode::Jmp, exit),
     ]);
 
     // Share the cold exits. A hit at offset k falls through k/8 steps

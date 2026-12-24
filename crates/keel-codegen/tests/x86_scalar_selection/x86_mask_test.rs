@@ -243,11 +243,48 @@ block4:
             .contains("\tmovq\txmm13,"),
         "{fallback}"
     );
-    keel_test_support::native_program!("scan-words")
-        .file("scan.o", object)
-        .file(
-            "main.c",
-            r#"
+    // A countdown that placement joins to its own latch puts the exit of the
+    // scan out of line. The grouped loop then jumps there.
+    let far = source
+        .replace("block1(v14, v15), block4", "block1(v14, v15), block4(v4)")
+        .replace(
+            "block4:\n v18 = iconst.i64 0\n return v18",
+            "block4(v21: i64):
+ brif v21, block5, block6
+block5:
+ v22 = iconst.i64 57
+ v23 = ushr v21, v22
+ jump block4(v23)
+block6:
+ v18 = iconst.i64 0
+ return v18",
+        );
+    let module = keel_ir::parse(&far).unwrap();
+    keel_ir::verify_module(&module).unwrap();
+    let mut emission = EmissionOptions::default();
+    emission.place_blocks = true;
+    let target = keel_codegen::Target::X86_64LinuxGnu;
+    let request = Request::new(
+        target,
+        CodegenPipeline {
+            selector: &SelectionTier::Full,
+            allocator: &AllocationTier::Bounded,
+        },
+    )
+    .emission(emission);
+    let placed = request.text(&module).unwrap();
+    assert_eq!(placed.matches("\tpcmpeqb\t").count(), 9, "{placed}");
+    assert!(
+        placed.contains("\tjae\t\".Lscan_block1\"\n\tjmp\t"),
+        "{placed}"
+    );
+    let far_object = keel_asm::assemble_source_for(target, &placed).unwrap();
+    for object in [object, far_object] {
+        keel_test_support::native_program!("scan-words")
+            .file("scan.o", object)
+            .file(
+                "main.c",
+                r#"
 #include <stdint.h>
 #include <sys/mman.h>
 #include <unistd.h>
@@ -279,9 +316,10 @@ int main(void) {
     return 0;
 }
 "#,
-        )
-        .link(["main.c", "scan.o"])
-        .check();
+            )
+            .link(["main.c", "scan.o"])
+            .check();
+    }
 }
 
 #[test]
