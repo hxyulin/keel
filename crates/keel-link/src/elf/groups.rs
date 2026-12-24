@@ -16,7 +16,8 @@ pub(super) struct Plan {
     /// sections are linker metadata, never providers of program symbols.
     metadata: BTreeSet<usize>,
     pub frames: BTreeMap<usize, super::unwind::Filtered>,
-    /// Symbols referenced by retained allocated sections, and by any allocated section.
+    /// Symbols referenced by retained allocated sections, and by any allocated
+    /// section. Empty when [`Plan::dead_symbol`] cannot depend on them.
     pub live: Marks,
     pub referenced: Marks,
 }
@@ -45,19 +46,12 @@ pub(super) struct Metadata<'a> {
     groups: Vec<Group<'a>>,
     signature_symbols: BTreeSet<usize>,
     metadata: BTreeSet<usize>,
-    references: Vec<Reference>,
     section_names: Vec<Option<Result<&'a str>>>,
     pub symbols: Vec<Symbol<'a>>,
 }
 struct Group<'a> {
     name: &'a str,
     members: Vec<usize>,
-}
-struct Reference {
-    section: usize,
-    offset: u64,
-    symbol: usize,
-    target_section: SymbolSection,
 }
 pub(super) struct Symbol<'a> {
     pub index: usize,
@@ -198,43 +192,13 @@ impl<'a> Metadata<'a> {
                 }
             }
         }
-        let mut references = Vec::new();
         let mut section_names = Vec::new();
         for section in file.sections() {
             let name = section
                 .name()
                 .map_err(|e| crate::Error::from(e.to_string()));
             section_names.resize_with(section.index().0 + 1, || None);
-            section_names[section.index().0] = Some(name.clone());
-            if section.elf_section_header().sh_flags(file.endian())
-                & u64::from(object::elf::SHF_ALLOC)
-                == 0
-            {
-                continue;
-            }
-            for (offset, relocation) in section.relocations() {
-                if matches!(
-                    relocation.flags(),
-                    object::RelocationFlags::Elf { r_type: 0 }
-                ) {
-                    continue;
-                }
-                let RelocationTarget::Symbol(symbol) = relocation.target() else {
-                    continue;
-                };
-                references.push(Reference {
-                    section: section.index().0,
-                    offset,
-                    symbol: symbol.0,
-                    target_section: if name.as_ref().is_ok_and(|name| *name == ".sframe") {
-                        file.symbol_by_index(symbol)
-                            .map_err(|e| e.to_string())?
-                            .section()
-                    } else {
-                        SymbolSection::None
-                    },
-                });
-            }
+            section_names[section.index().0] = Some(name);
         }
         let mut symbols = Vec::new();
         for symbol in file.symbols() {
@@ -260,7 +224,6 @@ impl<'a> Metadata<'a> {
             groups,
             signature_symbols,
             metadata,
-            references,
             section_names,
             symbols,
         })
@@ -285,13 +248,10 @@ impl<'a> Metadata<'a> {
     }
 
     pub fn select(&self, conflicts: &[bool]) -> Result<Plan> {
-        let symbols = self.symbols.last().map_or(0, |s| s.index + 1);
         let mut plan = Plan {
             membership: self.membership.clone(),
             signature_symbols: self.signature_symbols.clone(),
             metadata: self.metadata.clone(),
-            live: Marks::new(symbols),
-            referenced: Marks::new(symbols),
             ..Plan::default()
         };
         for (group, &conflict) in self.groups.iter().zip(conflicts) {
@@ -321,27 +281,8 @@ impl<'a> Metadata<'a> {
                 }
             }
         }
-        for reference in &self.references {
-            if !plan.discarded.contains(&reference.section)
-                && *self.section_names[reference.section]
-                    .as_ref()
-                    .expect("section name was decoded")
-                    .as_ref()
-                    .map_err(Clone::clone)?
-                    == ".sframe"
-                && matches!(reference.target_section, SymbolSection::Section(i) if plan.discarded.contains(&i.0))
-            {
-                return Err(
-                    ".sframe: references discarded COMDAT code; COMDAT filtering is unsupported"
-                        .into(),
-                );
-            }
-            plan.referenced.insert(reference.symbol);
-            if !plan.discarded.contains(&reference.section)
-                && plan.offset(reference.section, reference.offset).is_some()
-            {
-                plan.live.insert(reference.symbol);
-            }
+        if !plan.discarded.is_empty() || self.symbols.iter().any(|s| self.depends_on_use(s)) {
+            self.mark(&mut plan)?;
         }
         // Filtered unwind offsets must not silently retarget references.
         for symbol in &self.symbols {
@@ -356,6 +297,65 @@ impl<'a> Metadata<'a> {
             }
         }
         Ok(plan)
+    }
+
+    /// Whether a symbol names a group without a program definition here, so
+    /// that only its uses tell if the object needs it.
+    fn depends_on_use(&self, symbol: &Symbol<'_>) -> bool {
+        match symbol.section {
+            SymbolSection::Undefined => self.signature_symbols.contains(&symbol.index),
+            SymbolSection::Section(i) => self.metadata.contains(&i.0),
+            _ => false,
+        }
+    }
+
+    /// Record which symbols the allocated sections refer to.
+    fn mark(&self, plan: &mut Plan) -> Result<()> {
+        let symbols = self.symbols.last().map_or(0, |s| s.index + 1);
+        plan.live = Marks::new(symbols);
+        plan.referenced = Marks::new(symbols);
+        for section in self.file.sections() {
+            let index = section.index().0;
+            if section.elf_section_header().sh_flags(self.file.endian())
+                & u64::from(object::elf::SHF_ALLOC)
+                == 0
+            {
+                continue;
+            }
+            let name = self.section_names[index]
+                .as_ref()
+                .expect("section name was decoded")
+                .as_ref()
+                .map_err(Clone::clone)?;
+            let retained = !plan.discarded.contains(&index);
+            for (offset, relocation) in section.relocations() {
+                if matches!(
+                    relocation.flags(),
+                    object::RelocationFlags::Elf { r_type: 0 }
+                ) {
+                    continue;
+                }
+                let RelocationTarget::Symbol(symbol) = relocation.target() else {
+                    continue;
+                };
+                if retained && *name == ".sframe" {
+                    let target = self.file.symbol_by_index(symbol);
+                    let target = target.map_err(|e| e.to_string())?.section();
+                    if matches!(target, SymbolSection::Section(i) if plan.discarded.contains(&i.0))
+                    {
+                        return Err(
+                            ".sframe: references discarded COMDAT code; COMDAT filtering is unsupported"
+                                .into(),
+                        );
+                    }
+                }
+                plan.referenced.insert(symbol.0);
+                if retained && plan.offset(index, offset).is_some() {
+                    plan.live.insert(symbol.0);
+                }
+            }
+        }
+        Ok(())
     }
 }
 impl Plan {

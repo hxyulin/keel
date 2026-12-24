@@ -74,19 +74,17 @@ pub(super) fn read_object<'a, 'b>(
 }
 
 #[derive(Default)]
-// Archive members and selected inputs retain their original input storage.
-// Ordered maps still compare name contents, including equal names in different
-// members/DSOs, without allocating another copy for each demand/provider set.
+/// The names an object defines, with their ranks, and those it needs.
 struct Symbols<'data> {
-    defined: Map<&'data str, u8>,
-    required: Set<&'data str>,
+    defined: Vec<(&'data str, u8)>,
+    required: Vec<&'data str>,
 }
 fn symbols<'a>(metadata: &Metadata<'a>, plan: &Plan, renames: &Renames<'a>) -> Result<Symbols<'a>> {
     let mut out = Symbols::default();
     for symbol in &metadata.symbols {
         if plan.dead_symbol(symbol.index, symbol.section) {
             if plan.live.contains(&symbol.index) && symbol.global && !symbol.weak {
-                out.required.insert(
+                out.required.push(
                     symbol
                         .name
                         .as_ref()
@@ -108,11 +106,11 @@ fn symbols<'a>(metadata: &Metadata<'a>, plan: &Plan, renames: &Renames<'a>) -> R
         if symbol.section == object::SymbolSection::Undefined {
             let name = renames.get(name).copied().unwrap_or(name);
             if !symbol.weak && !super::linker_owned(name) {
-                out.required.insert(name);
+                out.required.push(name);
             }
         } else {
             out.defined
-                .insert(name, super::definition_rank(symbol.weak, symbol.common));
+                .push((name, super::definition_rank(symbol.weak, symbol.common)));
         }
     }
     Ok(out)
@@ -348,6 +346,7 @@ fn parse_sysv_index<'a>(bytes: &'a [u8], data_offsets: &[u64]) -> Option<Archive
     }
 
     let mut index = ArchiveIndex::default();
+    index.reserve(count);
     let mut str_pos = offsets_end;
     for i in 0..count {
         let off_at = offsets_start + i * entry_size;
@@ -359,7 +358,9 @@ fn parse_sysv_index<'a>(bytes: &'a [u8], data_offsets: &[u64]) -> Option<Archive
             ))
         };
         let &member_idx = header_to_index.get(&member_offset)?;
-        let nul = body.get(str_pos..)?.iter().position(|&b| b == 0)?;
+        let nul = std::ffi::CStr::from_bytes_until_nul(body.get(str_pos..)?)
+            .ok()?
+            .count_bytes();
         let name = std::str::from_utf8(&body[str_pos..str_pos + nul]).ok()?;
         str_pos += nul + 1;
         index
@@ -442,7 +443,7 @@ impl<'a> Demand<'a> {
         new_demands
     }
 
-    fn wants(&self, defined: &Map<&str, u8>) -> bool {
+    fn wants(&self, defined: &[(&str, u8)]) -> bool {
         defined.iter().any(|(name, rank)| {
             self.unresolved.contains(name) || (*rank == 3 && self.commons.contains(name))
         })
@@ -469,6 +470,138 @@ pub(super) fn prepare<'a>(
         inputs: selected,
         libraries,
     })
+}
+
+impl<'a> ArchiveState<'a> {
+    fn new(input: Input<'a>) -> Result<Self> {
+        let archive =
+            object::read::archive::ArchiveFile::parse(input.bytes).map_err(|e| e.to_string())?;
+        if archive.is_thin() {
+            return Err("thin archives are unsupported; use a regular archive".into());
+        }
+        let mut members = Vec::new();
+        let mut data_offsets = Vec::new();
+        for member in archive.members() {
+            let member = member.map_err(|e| e.to_string())?;
+            // `object` treats `/SYM64/` as a GNU64 index, but not `/SYM64` without
+            // a trailing slash. Skip a leading `/SYM64` symbol table member too.
+            if member.file_range().0 == 68 && member.name() == b"/SYM64" {
+                continue;
+            }
+            let bytes = member.data(input.bytes).map_err(|e| e.to_string())?;
+            let name = format!("{}({})", input.name, String::from_utf8_lossy(member.name()));
+            data_offsets.push(member.file_range().0);
+            members.push(Some(Member::new(name, bytes)));
+        }
+        let index = parse_sysv_index(input.bytes, &data_offsets);
+        Ok(Self { members, index })
+    }
+
+    /// Prepare the members in `ready` that were not, together.
+    fn prepare_ready(
+        &mut self,
+        ready: &BTreeSet<usize>,
+        signatures: &BTreeSet<String>,
+        renames: &Renames<'a>,
+    ) {
+        let mut batch = Vec::new();
+        for &i in ready {
+            if let Some(member) = self.members[i].take_if(|m| m.metadata.is_none()) {
+                batch.push((i, member));
+            }
+        }
+        let prepared = super::parallel_map(
+            batch,
+            |(_, member)| member.bytes.len(),
+            DECODED_PER_WORKER,
+            |(i, mut member)| {
+                // Whoever needs the member prepares it again and reports this.
+                let _ = member.prepare(signatures, renames);
+                (i, member)
+            },
+        );
+        for (i, member) in prepared {
+            self.members[i] = Some(member);
+        }
+    }
+}
+
+/// Input bytes that keep one more thread busy while decoding.
+const DECODED_PER_WORKER: usize = 1 << 19;
+
+/// Decode an object or a shared library.
+fn decode(input: Input<'_>) -> Result<Decoded<'_>> {
+    let file = ElfFile64::<object::Endianness>::parse(input.bytes).map_err(|e| {
+        if let Some(message) = lto_input(input.bytes) {
+            message.into()
+        } else if object::File::parse(input.bytes).is_err()
+            && (input.bytes.windows(5).any(|w| w == b"GROUP")
+                || input.bytes.windows(5).any(|w| w == b"INPUT"))
+        {
+            "GNU linker scripts are unsupported; pass concrete ELF libraries (e.g. -l:libc.so.6)"
+                .into()
+        } else {
+            e.to_string()
+        }
+    })?;
+    if file.kind() == object::ObjectKind::Dynamic {
+        let library = Library::parse_file(input.name, input.bytes, file)?;
+        return Ok(Decoded::Library(Box::new(library)));
+    }
+    let member = Member::from_file(input.name.into(), input.bytes, file)?;
+    Ok(Decoded::Object(Box::new(member)))
+}
+
+/// An input decoded before selection reaches it.
+enum Decoded<'a> {
+    Archive(ArchiveState<'a>),
+    Object(Box<Member<'a>>),
+    Library(Box<Library<'a>>),
+}
+
+impl<'a> Decoded<'a> {
+    /// `None` for an invalid input. Selection decodes it again in order, so it
+    /// reports the first error of the command line.
+    fn new(input: Input<'a>, renames: &Renames<'a>) -> Option<Self> {
+        if input.bytes.starts_with(b"!<arch>\n") {
+            return ArchiveState::new(input).ok().map(Self::Archive);
+        }
+        let mut decoded = decode(input).ok()?;
+        if let Self::Object(member) = &mut decoded {
+            member.prepare(&BTreeSet::new(), renames).ok()?;
+        }
+        Some(decoded)
+    }
+
+    /// The bytes that [`Decoded::new`] reads, roughly.
+    fn cost(input: &Input<'_>) -> usize {
+        let bytes = input.bytes;
+        if bytes.starts_with(b"!<arch>\n") {
+            // The size of the first member, the symbol table.
+            let size = bytes.get(56..66).and_then(|s| std::str::from_utf8(s).ok());
+            let size = size.and_then(|s| s.trim().parse::<usize>().ok());
+            return size.unwrap_or(0).min(bytes.len());
+        }
+        let shared = bytes.get(16..18) == Some(&[3, 0]);
+        if shared {
+            bytes.len() / 16
+        } else {
+            bytes.len()
+        }
+    }
+
+    fn all(requests: &[Request<'a>], renames: &Renames<'a>) -> Vec<Option<Self>> {
+        let inputs = requests.iter().map(|request| match *request {
+            Request::File { name, bytes } => Some(Input { name, bytes }),
+            _ => None,
+        });
+        super::parallel_map(
+            inputs.collect(),
+            |input| input.as_ref().map_or(0, Self::cost),
+            DECODED_PER_WORKER,
+            |input| Self::new(input?, renames),
+        )
+    }
 }
 
 impl<'a> Selection<'a> {
@@ -555,6 +688,7 @@ pub(super) fn prepare_requests<'a>(
         }
     }
     let renames = Renames::new(renames);
+    let mut decoded = Decoded::all(requests, &renames);
     while position < requests.len() {
         let index = position;
         position += 1;
@@ -585,37 +719,16 @@ pub(super) fn prepare_requests<'a>(
         let result = (|| -> Result<()> {
             if input.bytes.starts_with(b"!<arch>\n") || input.bytes.starts_with(b"!<thin>\n") {
                 if remaining[index].is_none() {
-                    let archive = object::read::archive::ArchiveFile::parse(input.bytes)
-                        .map_err(|e| e.to_string())?;
-                    if archive.is_thin() {
-                        return Err("thin archives are unsupported; use a regular archive".into());
-                    }
-                    let mut members = Vec::new();
-                    let mut data_offsets = Vec::new();
-                    for member in archive.members() {
-                        let member = member.map_err(|e| e.to_string())?;
-                        // `object` treats `/SYM64/` as a GNU64 index, but not `/SYM64` without
-                        // a trailing slash. Skip a leading `/SYM64` symbol table member too.
-                        if member.file_range().0 == 68 && member.name() == b"/SYM64" {
-                            continue;
-                        }
-                        let bytes = member.data(input.bytes).map_err(|e| e.to_string())?;
-                        let name =
-                            format!("{}({})", input.name, String::from_utf8_lossy(member.name()));
-                        data_offsets.push(member.file_range().0);
-                        members.push(Some(Member::new(name, bytes)));
-                    }
-                    let archive_index = parse_sysv_index(input.bytes, &data_offsets);
-                    remaining[index] = Some(ArchiveState {
-                        members,
-                        index: archive_index,
+                    remaining[index] = Some(match decoded[index].take() {
+                        Some(Decoded::Archive(state)) => state,
+                        _ => ArchiveState::new(input)?,
                     });
                 }
                 let state = remaining[index].as_mut().expect("archive was parsed");
-                let members = &mut state.members;
-                if let Some(archive_index) = state.index.as_ref().filter(|_| !whole_archive) {
+                if state.index.is_some() && !whole_archive {
                     let mut ready = BTreeSet::<usize>::new();
                     let mut waiting = Map::<usize, Vec<&'a str>>::default();
+                    let archive_index = state.index.take().expect("indexed archive");
                     let queue =
                         |name: &str,
                          min_exclusive: Option<usize>,
@@ -634,9 +747,17 @@ pub(super) fn prepare_requests<'a>(
                             }
                         };
                     for &name in demand.unresolved.iter().chain(demand.commons.iter()) {
-                        queue(name, None, members, &mut ready, &mut waiting);
+                        queue(name, None, &state.members, &mut ready, &mut waiting);
                     }
-                    while let Some(i) = ready.pop_first() {
+                    while let Some(&i) = ready.first() {
+                        if state.members[i]
+                            .as_ref()
+                            .is_some_and(|m| m.metadata.is_none())
+                        {
+                            state.prepare_ready(&ready, &signatures, &renames);
+                        }
+                        ready.remove(&i);
+                        let members = &mut state.members;
                         let names = waiting.remove(&i).unwrap_or_default();
                         if members[i].is_none() {
                             for name in names {
@@ -675,7 +796,9 @@ pub(super) fn prepare_requests<'a>(
                             }
                         }
                     }
+                    state.index = Some(archive_index);
                 } else {
+                    let members = &mut state.members;
                     // Fallback full member scan (unindexed archive, malformed
                     // symbol table, or --whole-archive). Keep the input-order
                     // frontier lazy: an earlier member needs another visit only
@@ -695,7 +818,7 @@ pub(super) fn prepare_requests<'a>(
                         let plan = member.selection.as_ref().expect("member was prepared");
                         if !whole_archive && !demand.wants(&plan.symbols.defined) {
                             groups_seen.extend(plan.groups.signatures.iter().cloned());
-                            for (&name, &rank) in &plan.symbols.defined {
+                            for &(name, rank) in &plan.symbols.defined {
                                 let (_, strong) = providers.entry(name).or_insert((i, None));
                                 if rank == 3 {
                                     strong.get_or_insert(i);
@@ -744,20 +867,12 @@ pub(super) fn prepare_requests<'a>(
                     return Ok(());
                 }
                 visited[index] = true;
-                let file = ElfFile64::<object::Endianness>::parse(input.bytes).map_err(|e| {
-                    if let Some(message) = lto_input(input.bytes) {
-                        message.into()
-                    } else if object::File::parse(input.bytes).is_err()
-                        && (input.bytes.windows(5).any(|w| w == b"GROUP")
-                            || input.bytes.windows(5).any(|w| w == b"INPUT"))
-                    {
-                        "GNU linker scripts are unsupported; pass concrete ELF libraries (e.g. -l:libc.so.6)".into()
-                    } else {
-                        e.to_string()
-                    }
-                })?;
-                if file.kind() == object::ObjectKind::Dynamic {
-                    let mut library = Library::parse_file(input.name, input.bytes, file)?;
+                let input_decoded = match decoded[index].take() {
+                    Some(decoded) => decoded,
+                    None => decode(input)?,
+                };
+                if let Decoded::Library(library) = input_decoded {
+                    let mut library = *library;
                     library.as_needed = as_needed;
                     if let Some(existing) = libraries
                         .iter_mut()
@@ -789,8 +904,7 @@ pub(super) fn prepare_requests<'a>(
                     }
                     libraries.push(library);
                     concrete.push((input.name.into(), input.bytes));
-                } else {
-                    let mut member = Member::from_file(input.name.into(), input.bytes, file)?;
+                } else if let Decoded::Object(mut member) = input_decoded {
                     member.prepare(&signatures, &renames)?;
                     let (member, summary) = member.select(&renames);
                     signatures.extend(member.groups.signatures.iter().cloned());
@@ -827,7 +941,8 @@ mod tests {
                 .unwrap()
                 .symbols
                 .defined
-                .contains_key("choice")
+                .iter()
+                .any(|(name, _)| *name == "choice")
         );
         assert!(
             selected.is_empty(),
@@ -850,7 +965,8 @@ mod tests {
                 .unwrap()
                 .symbols
                 .defined
-                .contains_key("choice")
+                .iter()
+                .any(|(name, _)| *name == "choice")
         );
         member.prepare(&selected, &Renames::default()).unwrap();
         assert_eq!(member.preparations, 2);
