@@ -441,15 +441,27 @@ pub(super) fn collect(
     // Keep constant-time membership through validation and compaction. Only
     // SFrame needs an ordered-set adapter at its existing API boundary.
     let mut references = None;
+    let mut exported = None;
     for section in owners
         .keys()
         .copied()
         .chain(sframe.as_ref().map(|(i, _)| *i))
     {
-        if globals.iter().any(|(&name, &key)| {
-            target(lookups[key.0].get(key.1).expect("export symbol")) == Some(section)
-                && exports.contains(name, units[key.0].symbols[&key.1].other)
-        }) {
+        // One pass over the globals serves every rewritten section. A scan per
+        // section would cost the unwind section count times the global count.
+        let exported = exported.get_or_insert_with(|| {
+            globals
+                .iter()
+                .filter_map(|(&name, &key)| {
+                    let section = target(lookups[key.0].get(key.1).expect("export symbol"))?;
+                    let rewritten = owners.contains_key(&section)
+                        || sframe.as_ref().is_some_and(|(i, _)| *i == section);
+                    (rewritten && exports.contains(name, units[key.0].symbols[&key.1].other))
+                        .then_some(section)
+                })
+                .collect::<BTreeSet<_>>()
+        });
+        if exported.contains(&section) {
             return Err(format!(
                 "--gc-sections exports into rewritten {} are unsupported",
                 sections[section].name
