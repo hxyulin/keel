@@ -752,13 +752,15 @@ pub(super) fn collect(
         }
     }
     let mut remap = vec![None; sections.len()];
-    let mut output = Vec::new();
-    for (i, s) in std::mem::take(sections).into_iter().enumerate() {
-        if live.contains(&i) {
-            remap[i] = Some(output.len());
-            output.push(s);
+    let mut kept = 0;
+    for (output, &live) in remap.iter_mut().zip(&live.marked) {
+        if live {
+            *output = Some(kept);
+            kept += 1;
         }
     }
+    let mut marks = live.marked.iter();
+    sections.retain(|_| *marks.next().expect("one mark for each section"));
     super::parallel_map(
         units.iter_mut().zip(&lookups).collect(),
         |(unit, _)| unit.relocs.len() + unit.symbols.bound(),
@@ -819,7 +821,6 @@ pub(super) fn collect(
         *section = remap[*section].ok_or(".sframe: metadata was discarded")?;
         sframe_targets.as_mut().unwrap().remap(&remap)?;
     }
-    *sections = output;
     Ok(remap)
 }
 

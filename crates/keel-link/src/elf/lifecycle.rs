@@ -99,18 +99,20 @@ pub(super) fn order(sections: &[Section], permissions: u32, bss: bool) -> Vec<us
         .filter(|(_, s)| s.permissions() == permissions && s.bss == bss)
         .map(|(i, _)| i)
         .collect();
+    let groups: Vec<_> = indices.iter().map(|&i| group(&sections[i].name)).collect();
     let mut seen = [false; 6];
     let mut result = Vec::with_capacity(indices.len());
-    for &i in &indices {
-        if let Some(g) = group(&sections[i].name) {
+    for (&i, &of) in indices.iter().zip(&groups) {
+        if let Some(g) = of {
             if seen[g] {
                 continue;
             }
             seen[g] = true;
             let mut members: Vec<_> = indices
                 .iter()
-                .copied()
-                .filter(|&j| group(&sections[j].name) == Some(g))
+                .zip(&groups)
+                .filter(|&(_, &of)| of == Some(g))
+                .map(|(&j, _)| j)
                 .collect();
             if (2..5).contains(&g) {
                 // Validated before layout; stable ties preserve input order.

@@ -1,6 +1,6 @@
 //! Registration-table boundaries and the grouping of sections by output name.
 use super::{Result, Section, Unit};
-use object::SymbolSection;
+use crate::fx::Map;
 use std::collections::{BTreeMap, BTreeSet};
 
 fn identifier(name: &str) -> bool {
@@ -19,20 +19,27 @@ pub(super) fn ordinary(s: &Section) -> bool {
 /// order within a name. All indices, symbols and relocations still refer to
 /// their original section.
 pub(super) fn order(sections: &[Section], indices: Vec<usize>) -> Vec<usize> {
-    let mut groups: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
-    for &i in &indices {
-        groups
-            .entry(super::output_name(&sections[i].name))
-            .or_default()
-            .push(i);
-    }
-    let mut result = Vec::with_capacity(indices.len());
-    for i in indices {
-        if let Some(members) = groups.remove(super::output_name(&sections[i].name)) {
-            result.extend(members);
-        }
-    }
-    result
+    // Number the names in the order they appear. Neighbours mostly share one.
+    let mut numbers = Map::<&str, u32>::default();
+    let mut last = ("", None);
+    let mut numbered: Vec<_> = indices
+        .into_iter()
+        .map(|i| {
+            let name = super::output_name(&sections[i].name);
+            let number = match last {
+                (previous, Some(number)) if previous == name => number,
+                _ => {
+                    let next = numbers.len() as u32;
+                    *numbers.entry(name).or_insert(next)
+                }
+            };
+            last = (name, Some(number));
+            (number, i)
+        })
+        .collect();
+    // The sort is stable.
+    numbered.sort_by_key(|&(number, _)| number);
+    numbered.into_iter().map(|(_, i)| i).collect()
 }
 
 /// An output group's start observes the strongest contribution alignment.
@@ -121,7 +128,7 @@ impl Bound {
 pub(super) fn symbols(
     sections: &[Section],
     units: &[Unit],
-    globals: &super::Globals,
+    undefined: &[Vec<usize>],
     dynamic: bool,
 ) -> Result<Symbols> {
     let mut groups: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
@@ -140,13 +147,8 @@ pub(super) fn symbols(
     }
     let undefined: BTreeSet<_> = units
         .iter()
-        .flat_map(|u| u.symbols.values())
-        .filter(|s| {
-            s.global()
-                && s.section == SymbolSection::Undefined
-                && s.global_definition(globals).is_none()
-        })
-        .map(|s| s.name)
+        .zip(undefined)
+        .flat_map(|(unit, undefined)| undefined.iter().map(|si| unit.symbols[si].name))
         .collect();
     let mut result = BTreeMap::new();
     for (name, (first, last)) in groups {

@@ -429,19 +429,23 @@ pub(super) fn merge(
     debug_assert!(Frames::parse(&data).is_ok_and(|parsed| parsed == records));
     merged.data = data.into();
     let first = *frames.first_key_value().unwrap().0;
-    let mut output = Vec::with_capacity(sections.len() - frames.len() + 1);
-    let mut merged = Some(merged);
-    for (index, section) in std::mem::take(sections).into_iter().enumerate() {
-        if frames.contains_key(&index) {
-            remap[index] = first;
-            if index == first {
-                output.push(merged.take().unwrap());
-            }
+    let mut contributions = frames.keys().copied().peekable();
+    let mut removed = 0;
+    for (index, output) in remap.iter_mut().enumerate() {
+        if contributions.next_if_eq(&index).is_some() {
+            *output = first;
+            removed += usize::from(index != first);
         } else {
-            remap[index] = output.len();
-            output.push(section);
+            *output = index - removed;
         }
     }
+    sections[first] = merged;
+    let mut index = 0;
+    sections.retain(|_| {
+        let kept = index == first || remap[index] != first;
+        index += 1;
+        kept
+    });
     let renumber = |unit: &mut Unit| {
         for symbol in unit.symbols.values_mut() {
             if let Some(output) = symbol.mapped_section(&unit.sections) {
@@ -462,7 +466,6 @@ pub(super) fn merge(
         super::gc::RELOCATIONS_PER_WORKER,
         renumber,
     );
-    *sections = output;
     frames.clear();
     frames.insert(first, records);
     Ok(remap)

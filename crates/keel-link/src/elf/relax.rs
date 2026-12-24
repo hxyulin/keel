@@ -222,17 +222,40 @@ impl Consumed {
 // mov %fs:0,%rax
 const LOAD_THREAD_POINTER: [u8; 9] = [0x64, 0x48, 0x8b, 0x04, 0x25, 0, 0, 0, 0];
 
+/// The TLS access sequences among the relocations of a unit.
+struct TlsUse {
+    general: bool,
+    local: bool,
+}
+
+/// Relax general- and local-dynamic TLS accesses.
+pub(super) fn tls(sections: &mut [Section], units: &mut [Unit], globals: &Globals) -> Result<()> {
+    let uses = super::parallel_map(
+        units.iter().collect(),
+        |unit| unit.relocs.len(),
+        super::SYMBOLS_PER_WORKER,
+        |unit| {
+            let mut uses = TlsUse {
+                general: false,
+                local: false,
+            };
+            for r in &unit.relocs {
+                uses.general |= r.kind == elf::R_X86_64_TLSGD;
+                uses.local |= r.kind == elf::R_X86_64_TLSLD;
+            }
+            uses
+        },
+    );
+    if uses.iter().any(|uses| uses.general) {
+        tls_general(sections, units, globals)?;
+    }
+    tls_local(sections, units, &uses);
+    Ok(())
+}
+
 /// Relax the ABI's padded GD sequence without changing section sizes. Other
 /// instruction forms keep their resolver call and ordinary dynamic TLS records.
-pub(super) fn tls_general(
-    sections: &mut [Section],
-    units: &mut [Unit],
-    globals: &Globals,
-) -> Result<()> {
-    let general = |unit: &Unit| unit.relocs.iter().any(|r| r.kind == elf::R_X86_64_TLSGD);
-    if !units.iter().any(general) {
-        return Ok(());
-    }
+fn tls_general(sections: &mut [Section], units: &mut [Unit], globals: &Globals) -> Result<()> {
     let imports = BTreeMap::new();
     let selected = selected::Index::new(units, globals, &imports, false);
     let mut edits = Vec::new();
@@ -285,13 +308,10 @@ pub(super) fn tls_general(
 }
 
 /// Relax complete local-dynamic units so DTPOFF users keep a consistent base.
-pub(super) fn tls_local(sections: &mut [Section], units: &mut [Unit]) {
-    for unit in units {
+fn tls_local(sections: &mut [Section], units: &mut [Unit], uses: &[TlsUse]) {
+    for (unit, _) in units.iter_mut().zip(uses).filter(|(_, uses)| uses.local) {
         // Descriptor code adds DTPOFF values to the template start instead.
         if unit.symbols.values().any(|s| s.name == TLS_MODULE_BASE) {
-            continue;
-        }
-        if !unit.relocs.iter().any(|r| r.kind == elf::R_X86_64_TLSLD) {
             continue;
         }
         let fields = Fields::new(unit);

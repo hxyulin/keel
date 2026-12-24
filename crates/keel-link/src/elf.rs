@@ -787,16 +787,17 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
     }
     let (common_locations, common_sizes) =
         allocate_commons(&mut sections, &units, &globals, commons)?;
-    let bounds = bounds::symbols(&sections, &units, &globals, dynamic_output)?;
+    let undefined = undefined_symbols(&units, &globals);
+    let bounds = bounds::symbols(&sections, &units, &undefined, dynamic_output)?;
     // A shared library's TLS block has no fixed thread-pointer offset, so
     // general- and local-dynamic accesses stay as they are.
     if !arm && !options.shared {
-        relax::tls_general(&mut sections, &mut units, &globals)?;
-        relax::tls_local(&mut sections, &mut units);
+        relax::tls(&mut sections, &mut units, &globals)?;
     }
     let mut imports = plan_imports(
         &units,
         &globals,
+        &undefined,
         &bounds,
         libraries,
         &options,
@@ -1057,6 +1058,9 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
 /// The most threads one phase uses. The phases read inputs and fill new memory,
 /// so more threads add page faults and allocator arenas but no speed.
 const MAX_WORKERS: usize = 8;
+
+/// Symbols or relocations that keep one more thread busy while scanning them.
+const SYMBOLS_PER_WORKER: usize = 1 << 15;
 
 fn parallel_map<T: Send, R: Send>(
     items: Vec<T>,
@@ -1987,9 +1991,31 @@ fn common_section<'a>(
 
 /// Check undefined globals against the linker-defined bounds and the shared
 /// libraries, and number the imports in name order starting at 1.
+/// The indices of each unit's undefined globals that no input defines.
+fn undefined_symbols(units: &[Unit], globals: &Globals) -> Vec<Vec<usize>> {
+    parallel_map(
+        units.iter().collect(),
+        |unit| unit.symbols.bound(),
+        SYMBOLS_PER_WORKER,
+        |unit| {
+            let symbols = unit.symbols.iter();
+            symbols
+                .filter(|(_, s)| {
+                    s.global()
+                        && s.section == SymbolSection::Undefined
+                        && s.global_definition(globals).is_none()
+                })
+                .map(|(si, _)| si)
+                .collect()
+        },
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
 fn plan_imports<'a>(
     units: &[Unit<'a>],
     globals: &Globals<'a>,
+    undefined: &[Vec<usize>],
     bounds: &bounds::Symbols,
     libraries: &[dynamic::Library<'a>],
     options: &Options,
@@ -2005,13 +2031,11 @@ fn plan_imports<'a>(
     let mut direct_weak = BTreeSet::new();
     // A hidden reference never looks beyond the executable.
     let mut hidden = BTreeSet::new();
-    for unit in units {
-        for s in unit.symbols.values() {
-            if s.global() && s.section == SymbolSection::Undefined && s.other & 3 != 0 {
-                hidden.insert(s.name);
-            }
-        }
-        if !arm {
+    for (unit, undefined) in units.iter().zip(undefined) {
+        // Relaxation removes TLS resolver symbols.
+        let undefined = || undefined.iter().filter_map(|si| unit.symbols.get(si));
+        hidden.extend(undefined().filter(|s| s.other & 3 != 0).map(|s| s.name));
+        if !arm && undefined().any(Symbol::weak) {
             for r in &unit.relocs {
                 if matches!(
                     r.kind,
@@ -2030,7 +2054,7 @@ fn plan_imports<'a>(
         }
     }
     let mut imports: BTreeMap<&'a str, dynamic::Import<'a>> = BTreeMap::new();
-    for u in units {
+    for (u, undefined) in units.iter().zip(undefined) {
         let relocated = std::cell::OnceCell::new();
         let referenced = |si: usize| {
             let marks: &Vec<bool> = relocated.get_or_init(|| {
@@ -2044,13 +2068,10 @@ fn plan_imports<'a>(
             });
             marks[si]
         };
-        for (si, s) in u.symbols.iter() {
-            if !s.global()
-                || s.section != SymbolSection::Undefined
-                || s.global_definition(globals).is_some()
-            {
+        for &si in undefined {
+            let Some(s) = u.symbols.get(&si) else {
                 continue;
-            }
+            };
             if bounds.contains_key(s.name) {
                 continue;
             }
@@ -2215,24 +2236,39 @@ fn plan_bindings<'a>(
     arm: bool,
     imports: &mut BTreeMap<&'a str, dynamic::Import<'a>>,
 ) {
-    // Whether each symbol of the unit names an import, once known.
-    let mut known: Vec<Option<bool>> = Vec::new();
+    #[derive(Clone, Copy)]
+    enum Use {
+        /// The symbol does not name an import, or nothing binds it.
+        None,
+        Unbound,
+        Slot,
+        Stub,
+    }
     let replaceable = imports.values().any(|import| import.defined);
-    for u in units {
-        known.clear();
-        known.resize(u.symbols.bound(), None);
+    let bindings = |u: &Unit<'a>| {
+        let mut uses = vec![Use::None; u.symbols.bound()];
+        let mut any = false;
+        for (si, s) in u.symbols.iter() {
+            if s.global()
+                && (replaceable || s.global_definition(globals).is_none())
+                && imports
+                    .get(s.name)
+                    .is_some_and(|import| import.kind != object::elf::STT_TLS)
+            {
+                uses[si] = Use::Unbound;
+                any = true;
+            }
+        }
+        if !any {
+            return Vec::new();
+        }
         for r in &u.relocs {
-            let Some(s) = u.symbols.get(&r.symbol).filter(|s| s.global()) else {
+            let Some(used) = uses.get_mut(r.symbol) else {
                 continue;
             };
-            let imported = *known[r.symbol].get_or_insert_with(|| {
-                (replaceable || s.global_definition(globals).is_none())
-                    && imports.contains_key(s.name)
-            });
-            if !imported {
+            if matches!(used, Use::None | Use::Stub) {
                 continue;
             }
-            let import = imports.get_mut(s.name).expect("known import");
             let (got, absolute) = if arm {
                 (aarch64::got(r.kind), r.kind == object::elf::R_AARCH64_ABS64)
             } else {
@@ -2241,13 +2277,27 @@ fn plan_bindings<'a>(
                     r.kind == object::elf::R_X86_64_64,
                 )
             };
-            if import.kind == object::elf::STT_TLS || tls::model(r.kind, arm).is_some() || absolute
-            {
+            if tls::model(r.kind, arm).is_some() || absolute {
                 continue;
             }
-            import.slot = true;
-            import.stub |= !got;
+            *used = if got { Use::Slot } else { Use::Stub };
         }
+        let bound = uses.iter().enumerate();
+        bound
+            .filter(|(_, used)| matches!(used, Use::Slot | Use::Stub))
+            .map(|(si, used)| (u.symbols[&si].name, matches!(used, Use::Stub)))
+            .collect()
+    };
+    let bound = parallel_map(
+        units.iter().collect(),
+        |unit| unit.relocs.len() + unit.symbols.bound(),
+        SYMBOLS_PER_WORKER,
+        bindings,
+    );
+    for (name, stub) in bound.into_iter().flatten() {
+        let import = imports.get_mut(name).expect("known import");
+        import.slot = true;
+        import.stub |= stub;
     }
 }
 

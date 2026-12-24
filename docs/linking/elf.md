@@ -247,7 +247,7 @@ metadata once. Extracted members leave stable empty slots, preserving scan order
 without shifting later members. Cached demand summaries and selection plans are
 recomputed only when a selected COMDAT signature changes that candidate's group
 retention. Unselected candidates never reserve signatures. Provider searches
-still follow the original scan order; there is no provider index.
+follow the original scan order.
 
 The CLI snapshots GNU thin archives by reading member paths relative to the
 archive. This materialization validates all member objects and regenerates an
