@@ -137,7 +137,7 @@ impl Plan {
     ) -> Result<Self> {
         let mut functions = Vec::new();
         for (name, tag) in [("_init", 12), ("_fini", 13)] {
-            let Some(&(ui, si)) = globals.get(name) else {
+            let Some((ui, si)) = globals.get(name) else {
                 continue;
             };
             let symbol = &units[ui].symbols[&si];

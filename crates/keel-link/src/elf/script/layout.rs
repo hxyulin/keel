@@ -191,7 +191,7 @@ impl Layout<'_> {
             return Err(format!("cyclic script symbol expression involving `{name}`").into());
         }
         let Some(definitions) = self.definitions.get(name) else {
-            let &(ui, si) = self
+            let (ui, si) = self
                 .globals
                 .get(name)
                 .ok_or_else(|| format!("unresolved script symbol `{name}`"))?;
@@ -1061,18 +1061,14 @@ fn emit(
                 layout
                     .globals
                     .get(&symbol.name)
-                    .map(|&(u, i)| &layout.units[u].symbols[&i])
+                    .map(|(u, i)| &layout.units[u].symbols[&i])
                     .unwrap_or(symbol)
             } else {
                 symbol
             };
             if let Some(model) = crate::elf::tls::model(r.kind, false) {
                 let key = if symbol.global() {
-                    layout
-                        .globals
-                        .get(&symbol.name)
-                        .copied()
-                        .unwrap_or((ui, r.symbol))
+                    layout.globals.get(&symbol.name).unwrap_or((ui, r.symbol))
                 } else {
                     (ui, r.symbol)
                 };

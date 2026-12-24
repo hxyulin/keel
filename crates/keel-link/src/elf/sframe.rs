@@ -1096,6 +1096,7 @@ mod tests {
                     size: 5,
                     info: 0x12,
                     other: 0,
+                    id: crate::elf::UNBOUND,
                 },
             )]),
             relocs: vec![],

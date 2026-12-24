@@ -343,7 +343,12 @@ struct Symbol<'a> {
     size: u64,
     info: u8,
     other: u8,
+    /// The number of its name in [`Globals`], or `UNBOUND` before
+    /// `resolve_globals` and for a local symbol.
+    id: u32,
 }
+/// The `id` of a symbol whose definition is looked up by name.
+const UNBOUND: u32 = u32::MAX;
 impl Symbol<'_> {
     fn global(&self) -> bool {
         self.info >> 4 != 0
@@ -364,7 +369,7 @@ impl Symbol<'_> {
 
     fn global_definition(&self, globals: &Globals<'_>) -> Option<(usize, usize)> {
         if self.global() {
-            globals.get(self.name).copied()
+            globals.definition(self.id, self.name)
         } else {
             None
         }
@@ -593,13 +598,85 @@ pub fn link_selected(selection: &Selection<'_>, options: Options) -> Result<Exec
     link_prepared(&selection.prepared, resolved)
 }
 
-/// Selected definition of each global name, as `(unit, symbol)`.
-type Globals<'a> = crate::fx::Map<&'a str, (usize, usize)>;
+/// Selected definition of each global name, as `(unit, symbol)`. Every name has
+/// a number, which `Symbol::id` holds, so a lookup from a symbol needs no hash.
+#[derive(Default)]
+struct Globals<'a> {
+    ids: crate::fx::Map<&'a str, u32>,
+    names: Vec<&'a str>,
+    /// Absent for a name that is only referenced or was collected.
+    definitions: Vec<Option<(u32, u32)>>,
+}
+
+impl<'a> Globals<'a> {
+    fn id(&mut self, name: &'a str) -> u32 {
+        let next = self.names.len() as u32;
+        let id = *self.ids.entry(name).or_insert(next);
+        if id == next {
+            self.names.push(name);
+            self.definitions.push(None);
+        }
+        id
+    }
+    fn at(&self, id: u32) -> Option<(usize, usize)> {
+        self.definitions[id as usize].map(|(unit, symbol)| (unit as usize, symbol as usize))
+    }
+    fn definition(&self, id: u32, name: &str) -> Option<(usize, usize)> {
+        if id == UNBOUND {
+            self.get(name)
+        } else {
+            self.at(id)
+        }
+    }
+    fn get(&self, name: &str) -> Option<(usize, usize)> {
+        self.at(*self.ids.get(name)?)
+    }
+    fn contains_key(&self, name: &str) -> bool {
+        self.get(name).is_some()
+    }
+    fn set(&mut self, id: u32, (unit, symbol): (usize, usize)) {
+        // Both number entries of ELF tables, whose indices are 32-bit.
+        self.definitions[id as usize] = Some((unit as u32, symbol as u32));
+    }
+    /// Returns the name's number.
+    fn insert(&mut self, name: &'a str, key: (usize, usize)) -> u32 {
+        let id = self.id(name);
+        self.set(id, key);
+        id
+    }
+    /// The defined names in the order the inputs first mention them.
+    fn iter(&self) -> impl Iterator<Item = (&'a str, (usize, usize))> {
+        let definitions = self.names.iter().zip(&self.definitions);
+        definitions.filter_map(|(&name, key)| {
+            let (unit, symbol) = (*key)?;
+            Some((name, (unit as usize, symbol as usize)))
+        })
+    }
+    fn retain(&mut self, mut keep: impl FnMut((usize, usize)) -> bool) {
+        for key in &mut self.definitions {
+            if let Some((unit, symbol)) = *key
+                && !keep((unit as usize, symbol as usize))
+            {
+                *key = None;
+            }
+        }
+    }
+}
+
+impl<'a> FromIterator<(&'a str, (usize, usize))> for Globals<'a> {
+    fn from_iter<I: IntoIterator<Item = (&'a str, (usize, usize))>>(entries: I) -> Self {
+        let mut globals = Self::default();
+        for (name, key) in entries {
+            globals.insert(name, key);
+        }
+        globals
+    }
+}
 /// The selected globals in name order, for output that lists them.
 type OrderedGlobals<'a> = Vec<(&'a str, (usize, usize))>;
 
 fn ordered<'a>(globals: &Globals<'a>) -> OrderedGlobals<'a> {
-    let mut ordered: OrderedGlobals<'a> = globals.iter().map(|(&name, &key)| (name, key)).collect();
+    let mut ordered: OrderedGlobals<'a> = globals.iter().collect();
     ordered.sort_unstable_by(|a, b| a.0.cmp(b.0));
     ordered
 }
@@ -1443,6 +1520,7 @@ impl<'a> Parsed<'a> {
                 size: 0,
                 info: 0,
                 other: 0,
+                id: UNBOUND,
             },
         );
         for s in file.symbols() {
@@ -1546,6 +1624,7 @@ impl<'a> Parsed<'a> {
                 size: s.size(),
                 info,
                 other,
+                id: UNBOUND,
             };
             if let Some(index) = symbol.section.index() {
                 let section = file.section_by_index(index).map_err(|e| e.to_string())?;
@@ -1662,14 +1741,18 @@ fn debug_input<'a>(
 fn resolve_globals<'a>(units: &mut [Unit<'a>]) -> Result<(Globals<'a>, Commons<'a>)> {
     let mut globals = Globals::default();
     let mut commons: Commons = BTreeMap::new();
-    let mut visibility: crate::fx::Map<&str, u8> = Default::default();
+    let mut visibility: Vec<u8> = Vec::new();
+    let mut ids = Vec::new();
     for (ui, u) in units.iter().enumerate() {
         for (si, s) in u.symbols.iter() {
             if !s.global() {
                 continue;
             }
+            let id = globals.id(s.name);
+            ids.push(id);
             if s.other & 3 != 0 {
-                let merged = visibility.entry(s.name).or_default();
+                visibility.resize(globals.names.len(), 0);
+                let merged = &mut visibility[id as usize];
                 *merged = merge_visibility(*merged, s.other);
             }
             if s.rank() == 0 {
@@ -1688,7 +1771,7 @@ fn resolve_globals<'a>(units: &mut [Unit<'a>]) -> Result<(Globals<'a>, Commons<'
                 c.0 = c.0.max(s.size);
                 c.1 = c.1.max(s.value.max(1));
             }
-            if let Some(&(prev_u, prev_s)) = globals.get(&s.name) {
+            if let Some((prev_u, prev_s)) = globals.at(id) {
                 let previous = &units[prev_u].symbols[&prev_s];
                 if previous.rank() == 3 && s.rank() == 3 {
                     return fail_kind(
@@ -1703,12 +1786,18 @@ fn resolve_globals<'a>(units: &mut [Unit<'a>]) -> Result<(Globals<'a>, Commons<'
                     continue;
                 }
             }
-            globals.insert(s.name, (ui, si));
+            globals.set(id, (ui, si));
         }
     }
-    for (name, visibility) in visibility {
-        if let Some((ui, si)) = globals.get(name) {
-            let definition = units[*ui].symbols.get_mut(si).expect("selected definition");
+    let mut ids = ids.into_iter();
+    for unit in &mut *units {
+        for symbol in unit.symbols.values_mut().filter(|s| s.global()) {
+            symbol.id = ids.next().expect("numbered global");
+        }
+    }
+    for (id, visibility) in visibility.into_iter().enumerate().filter(|(_, v)| *v != 0) {
+        if let Some((ui, si)) = globals.at(id as u32) {
+            let definition = units[ui].symbols.get_mut(&si).expect("selected definition");
             definition.other = definition.other & !3 | visibility;
         }
     }
@@ -1863,7 +1952,7 @@ fn selected_commons<'a>(
     mut commons: Commons<'a>,
 ) -> Commons<'a> {
     commons.retain(|name, _| {
-        let (unit, symbol) = globals[name];
+        let (unit, symbol) = globals.get(name).expect("common definition");
         units[unit].symbols[&symbol].section == SymbolSection::Common
     });
     commons
@@ -1948,7 +2037,9 @@ fn plan_imports<'a>(
                 .contains(&si)
         };
         for (si, s) in u.symbols.iter() {
-            if !s.global() || s.section != SymbolSection::Undefined || globals.contains_key(&s.name)
+            if !s.global()
+                || s.section != SymbolSection::Undefined
+                || s.global_definition(globals).is_some()
             {
                 continue;
             }
@@ -2070,7 +2161,7 @@ fn preemptible_definitions<'a>(
     policy: &export::Policy,
     imports: &mut BTreeMap<&'a str, dynamic::Import<'a>>,
 ) {
-    for (&name, &(ui, si)) in globals {
+    for (name, (ui, si)) in globals.iter() {
         let s = &units[ui].symbols[&si];
         let kind = s.info & 15;
         let retained = match s.section {
@@ -2171,7 +2262,7 @@ fn check_property_references(
     // weak property definition or a same-named local is not the provider.
     for library in libraries {
         for name in &library.references {
-            if let Some(&(ui, si)) = globals.get(*name) {
+            if let Some((ui, si)) = globals.get(name) {
                 let target = &units[ui].symbols[&si];
                 // Hidden/internal definitions are not executable exports and
                 // cannot satisfy a DSO lookup, even with the same name.
@@ -2833,7 +2924,7 @@ impl<'a> Placed<'a> {
             globals,
             ..
         } = self;
-        let &(entry_u, entry_s) = globals.get(name).ok_or_else(|| {
+        let (entry_u, entry_s) = globals.get(name).ok_or_else(|| {
             Error::new(
                 ErrorKind::UndefinedSymbol,
                 format!("missing entry symbol `{}`", name),

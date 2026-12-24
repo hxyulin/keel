@@ -142,7 +142,9 @@ pub(super) fn symbols(
         .iter()
         .flat_map(|u| u.symbols.values())
         .filter(|s| {
-            s.global() && s.section == SymbolSection::Undefined && !globals.contains_key(&s.name)
+            s.global()
+                && s.section == SymbolSection::Undefined
+                && s.global_definition(globals).is_none()
         })
         .map(|s| s.name)
         .collect();

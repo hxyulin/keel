@@ -81,10 +81,11 @@ pub(super) fn apply<'a>(
                     size: 0,
                     info: elf::STB_GLOBAL << 4,
                     other: 0,
+                    id: globals.id(name),
                 },
             ),
             Some(symbol) => {
-                let &(ui, si) = globals.get(symbol).ok_or_else(|| {
+                let (ui, si) = globals.get(symbol).ok_or_else(|| {
                     error(
                         ErrorKind::UndefinedSymbol,
                         "no input object defines the symbol",
@@ -105,6 +106,7 @@ pub(super) fn apply<'a>(
                         size: 0,
                         info: elf::STB_GLOBAL << 4 | target.info & 15,
                         other: 0,
+                        id: globals.id(name),
                         ..target.clone()
                     },
                 )

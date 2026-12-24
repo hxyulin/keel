@@ -124,7 +124,7 @@ impl Policy {
     ) -> Result<Map<&'a str, u16>> {
         let mut versions = Map::default();
         if !self.exclude_libs.is_empty() {
-            for &(ui, si) in globals.values() {
+            for (_, (ui, si)) in globals.iter() {
                 if self.excluded(&units[ui].name) {
                     hide(units, (ui, si));
                 }
@@ -155,7 +155,7 @@ impl Policy {
                 exact.entry(name).or_insert(elf::VER_NDX_LOCAL);
             }
         }
-        for (&name, &key) in globals {
+        for (name, key) in globals.iter() {
             let version = exact
                 .get(name)
                 .copied()

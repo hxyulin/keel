@@ -17,6 +17,9 @@ pub(super) struct Index<'a> {
     units: &'a [Unit<'a>],
     globals: &'a super::Globals<'a>,
     imports: &'a BTreeMap<&'a str, dynamic::Import<'a>>,
+    /// Whether another module can replace a definition, so that a defined name
+    /// can be an import.
+    replaceable: bool,
     dense: Vec<Vec<Option<Selection<'a>>>>,
 }
 
@@ -30,6 +33,7 @@ impl<'a> Index<'a> {
             units,
             globals,
             imports,
+            replaceable: imports.values().any(|import| import.defined),
             dense: Vec::with_capacity(units.len()),
         };
         for (ui, unit) in units.iter().enumerate() {
@@ -56,8 +60,10 @@ impl<'a> Index<'a> {
             } else {
                 &self.units[key.0].symbols[&key.1]
             },
-            import: (symbol.global() && self.imports.contains_key(symbol.name))
-                .then_some(symbol.name),
+            import: (symbol.global()
+                && (key == (ui, si) || self.replaceable)
+                && self.imports.contains_key(symbol.name))
+            .then_some(symbol.name),
         }
     }
 
@@ -93,6 +99,7 @@ mod tests {
             size: 0,
             info,
             other: 0,
+            id: crate::elf::UNBOUND,
         }
     }
 

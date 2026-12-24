@@ -305,12 +305,12 @@ pub(super) fn collect(
         }
     };
     for name in std::iter::once(entry).chain(undefined.iter().map(String::as_str)) {
-        if let Some(&(u, s)) = globals.get(name) {
+        if let Some((u, s)) = globals.get(name) {
             mark_symbol(lookups[u].get(s).expect("root symbol"), &mut live);
         }
     }
     // Dynamic exports, including common symbols, are roots.
-    for (&name, &(u, s)) in globals.iter() {
+    for (name, (u, s)) in globals.iter() {
         let id = lookups[u].get(s).expect("export symbol");
         if exports.contains(name, selected[id].symbol.other) {
             mark_symbol(id, &mut live);
@@ -470,7 +470,7 @@ pub(super) fn collect(
         let exported = exported.get_or_insert_with(|| {
             globals
                 .iter()
-                .filter_map(|(&name, &key)| {
+                .filter_map(|(name, key)| {
                     let section = target(lookups[key.0].get(key.1).expect("export symbol"))?;
                     let rewritten = owners.contains_key(&section)
                         || sframe.as_ref().is_some_and(|(i, _)| *i == section);
@@ -684,8 +684,7 @@ pub(super) fn collect(
             keep
         });
     }
-    globals.retain(|_, key| {
-        let (u, raw) = *key;
+    globals.retain(|(u, raw)| {
         retained_symbols[lookups[u].get(raw).expect("selected global identity")]
     });
     *frames = std::mem::take(frames)
@@ -726,6 +725,7 @@ mod tests {
             size: 1,
             info,
             other: 0,
+            id: crate::elf::UNBOUND,
         };
         let mut sections = vec![
             section(".text"),
@@ -794,7 +794,7 @@ mod tests {
             SymbolSection::Section(object::SectionIndex(9))
         );
         assert!(!units[1].symbols.contains_key(&(8)));
-        assert_eq!(globals["choice"], (1, 9));
+        assert_eq!(globals.get("choice"), Some((1, 9)));
     }
 
     #[test]
@@ -831,6 +831,7 @@ mod tests {
             value: u64::MAX,
             size: u64::MAX,
             other: 0,
+            id: crate::elf::UNBOUND,
         };
         let mut units = vec![];
         for (sparse, raw_section) in [(false, 1), (true, 900)] {
@@ -872,7 +873,7 @@ mod tests {
         for (ui, unit) in units.iter().enumerate() {
             for (raw, symbol) in unit.symbols.iter() {
                 let key = if symbol.global() {
-                    globals.get(&symbol.name).copied().unwrap_or((ui, raw))
+                    globals.get(symbol.name).unwrap_or((ui, raw))
                 } else {
                     (ui, raw)
                 };
@@ -932,6 +933,7 @@ mod tests {
             size,
             info,
             other: 0,
+            id: crate::elf::UNBOUND,
         };
         let mut units = [Unit {
             name: "sparse.o".into(),
