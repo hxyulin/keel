@@ -50,7 +50,7 @@ pub mod layout;
 pub mod loops;
 pub mod memory;
 mod merge;
-pub use merge::{internalize, merge_modules};
+pub use merge::{Origins, internalize, merge_modules, merge_modules_with_origins, rename_symbols};
 pub mod module;
 mod neon;
 pub mod parser;
@@ -83,7 +83,8 @@ pub use debug::{
 pub use entity::{Arena, EntityRef};
 pub use function::{
     AbiParam, ArgExt, CallArgs, CallConv, FuncDecl, Function, FunctionAttrs, FunctionId,
-    InsertPoint, Purpose, Signature, SourceLoc, StackSlotData, ValueData, ValueDef, X86VectorAbi,
+    InsertPoint, ProgramCycle, Purpose, Signature, SourceLoc, StackSlotData, UnitRole, ValueData,
+    ValueDef, X86VectorAbi,
 };
 pub use function_policy::{
     FunctionEntryContract, FunctionOptLevel, FunctionOptimization, FunctionPolicy,

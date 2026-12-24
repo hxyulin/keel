@@ -13,6 +13,24 @@ use std::collections::{HashMap, HashSet};
 /// name is not renamed. Modules with debug info are rejected, as are programs
 /// where two such modules use one name.
 pub fn merge_modules(modules: Vec<Module>) -> Result<Module, String> {
+    merge_modules_with_origins(modules).map(|(module, _)| module)
+}
+
+/// The input module each definition of a merged module came from, in the
+/// order of its functions and of its data.
+#[derive(Clone, Debug, Default)]
+pub struct Origins {
+    pub functions: Vec<usize>,
+    pub data: Vec<usize>,
+    /// The former names of the locals that merging renamed.
+    pub renamed: HashMap<String, String>,
+}
+
+/// [`merge_modules`], and where each definition came from.
+///
+/// # Errors
+/// As [`merge_modules`].
+pub fn merge_modules_with_origins(modules: Vec<Module>) -> Result<(Module, Origins), String> {
     if modules
         .iter()
         .any(|m| !m.files.is_empty() || !m.debug_types.is_empty() || !m.debug_globals.is_empty())
@@ -33,6 +51,7 @@ pub fn merge_modules(modules: Vec<Module>) -> Result<Module, String> {
         .collect();
     let mut taken: HashSet<String> = mentions.iter().flatten().cloned().collect();
     let mut merged = Module::default();
+    let mut origins = Origins::default();
     let mut functions: HashMap<String, usize> = HashMap::new();
     let mut data: HashMap<String, usize> = HashMap::new();
     let mut decls: HashMap<String, usize> = HashMap::new();
@@ -64,7 +83,9 @@ pub fn merge_modules(modules: Vec<Module>) -> Result<Module, String> {
             renames.insert(name.to_string(), fresh);
         }
         if !renames.is_empty() {
-            rename(&mut module, &renames);
+            rename_symbols(&mut module, |name| renames.get(name).cloned());
+            let former = renames.into_iter().map(|(old, new)| (new, old));
+            origins.renamed.extend(former);
         }
 
         merged.assembly.append(&mut module.assembly);
@@ -78,7 +99,10 @@ pub fn merge_modules(modules: Vec<Module>) -> Result<Module, String> {
                         func.attrs.weak || func.weak_odr,
                     ) {
                         (_, true) => {}
-                        (true, false) => merged.functions[at] = func,
+                        (true, false) => {
+                            merged.functions[at] = func;
+                            origins.functions[at] = index;
+                        }
                         (false, false) => {
                             return Err(format!("`{}` is defined more than once", func.name));
                         }
@@ -88,24 +112,33 @@ pub fn merge_modules(modules: Vec<Module>) -> Result<Module, String> {
                 functions.insert(func.name.clone(), merged.functions.len());
             }
             merged.functions.push(func);
+            origins.functions.push(index);
         }
         for object in module.data {
             if object.local {
                 merged.data.push(object);
+                origins.data.push(index);
                 continue;
             }
             let Some(&at) = data.get(&object.name) else {
                 data.insert(object.name.clone(), merged.data.len());
                 merged.data.push(object);
+                origins.data.push(index);
                 continue;
             };
             let old = &mut merged.data[at];
             match (old.init.is_some(), object.init.is_some()) {
                 (_, false) => old.weak &= object.weak || old.init.is_some(),
-                (false, true) => *old = object,
+                (false, true) => {
+                    *old = object;
+                    origins.data[at] = index;
+                }
                 (true, true) => match (weak(old), weak(&object)) {
                     (_, true) => {}
-                    (true, false) => *old = object,
+                    (true, false) => {
+                        *old = object;
+                        origins.data[at] = index;
+                    }
                     (false, false) => {
                         return Err(format!("`{}` is defined more than once", object.name));
                     }
@@ -124,7 +157,7 @@ pub fn merge_modules(modules: Vec<Module>) -> Result<Module, String> {
     }
     merged.decls.retain(|d| !functions.contains_key(&d.name));
     merged.sync_function_attrs();
-    Ok(merged)
+    Ok((merged, origins))
 }
 
 /// Makes every global definition local except those `exported` keeps,
@@ -230,8 +263,9 @@ fn mentioned(module: &Module) -> HashSet<String> {
     names
 }
 
-fn rename(module: &mut Module, renames: &HashMap<String, String>) {
-    let new = |name: &str| renames.get(name).cloned();
+/// Renames definitions, declarations and every reference to them, except in
+/// assembly text.
+pub fn rename_symbols(module: &mut Module, new: impl Fn(&str) -> Option<String>) {
     for decl in &mut module.decls {
         if let Some(name) = new(&decl.name) {
             decl.name = name;
@@ -253,7 +287,7 @@ fn rename(module: &mut Module, renames: &HashMap<String, String>) {
         if let Some(name) = new(&func.name) {
             func.name = name;
         }
-        func.rename_symbols(new);
+        func.rename_symbols(&new);
     }
 }
 

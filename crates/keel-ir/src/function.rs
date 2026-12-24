@@ -681,6 +681,31 @@ pub struct FunctionProfile {
     pub edges: Vec<Vec<u64>>,
 }
 
+/// Whether a function of a split program can call itself.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ProgramCycle {
+    /// Only as the calls in this unit show.
+    #[default]
+    None,
+    /// Only through a function that never returns and is never inlined.
+    NoReturn,
+    /// By calls that inlining may expand.
+    Expandable,
+}
+
+/// The part a function body plays in one unit of a split program.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum UnitRole {
+    /// An ordinary definition.
+    #[default]
+    Whole,
+    /// A formerly local definition that other units refer to.
+    Exported,
+    /// A copy of another unit's definition that only the inliner may read. It
+    /// is never emitted.
+    InlineOnly,
+}
+
 #[derive(Clone)]
 pub struct Function {
     /// Definition-only C restrict access contracts, indexed into entry parameters.
@@ -747,6 +772,12 @@ pub struct Function {
     /// Visible only within its module, like C's `static`: not exported to
     /// the linker, so other modules may use the name for their own.
     pub local: bool,
+    /// What this body is while a program is split into units. The textual
+    /// form leaves it out.
+    pub unit_role: UnitRole,
+    /// Call cycles this function was on before a split, which the calls in
+    /// one unit no longer show. The textual form leaves it out.
+    pub program_cycle: ProgramCycle,
     /// ODR definition coalesced by the linker across translation units.
     pub weak_odr: bool,
     /// A nonlocal definition visible to the other objects of a link but not
@@ -869,6 +900,8 @@ impl Function {
             inst_names: None,
             personality: None,
             local: false,
+            unit_role: UnitRole::Whole,
+            program_cycle: ProgramCycle::None,
             weak_odr: false,
             hidden: false,
             debug_return: None,
@@ -877,6 +910,21 @@ impl Function {
             debug_vars: Vec::new(),
             debug_values: Vec::new(),
         }
+    }
+
+    /// Whether this body was private to the program before it was split. Cost
+    /// heuristics treat it like a local one. Its signature is fixed and it may
+    /// have callers elsewhere, so passes that rewrite those need [`Self::local`].
+    #[inline]
+    pub fn is_program_private(&self) -> bool {
+        self.local || self.unit_role != UnitRole::Whole
+    }
+
+    /// Whether the body exists only for the inliner: calls that remain, and
+    /// every address, refer to the definition in another unit.
+    #[inline]
+    pub fn is_inline_only(&self) -> bool {
+        self.unit_role == UnitRole::InlineOnly
     }
 
     pub fn create_stack_slot(&mut self, size: u32, align: u32) -> StackSlot {
@@ -2211,7 +2259,14 @@ impl Function {
         let mut h = crate::fxhash::FxHasher::default();
         self.sig.hash(&mut h);
         self.restrict_params.hash(&mut h);
-        (self.local, self.weak_odr, self.hidden).hash(&mut h);
+        (
+            self.local,
+            self.unit_role,
+            self.program_cycle,
+            self.weak_odr,
+            self.hidden,
+        )
+            .hash(&mut h);
         self.personality.hash(&mut h);
         self.layout.hash(&mut h);
         for &block in &self.layout {
