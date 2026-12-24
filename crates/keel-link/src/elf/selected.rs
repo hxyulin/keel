@@ -68,6 +68,23 @@ impl<'a> Index<'a> {
         index
     }
 
+    /// An index that selects each symbol when asked, for few lookups. It knows
+    /// no special relocations.
+    pub fn on_demand(
+        units: &'a [Unit<'a>],
+        globals: &'a super::Globals<'a>,
+        imports: &'a BTreeMap<&'a str, dynamic::Import<'a>>,
+    ) -> Self {
+        Self {
+            units,
+            globals,
+            imports,
+            replaceable: imports.values().any(|import| import.defined),
+            dense: vec![Vec::new(); units.len()],
+            special: vec![Vec::new(); units.len()],
+        }
+    }
+
     /// The selections of a unit's symbols and its special relocations.
     fn unit(
         &self,

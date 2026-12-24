@@ -763,12 +763,14 @@ fn elf_option(arg: &str) -> Option<(ElfOption, String, Option<&str>)> {
         | "no-dynamic-linker"
         | "no-merge-constants"
         | "no-pie"
+        | "no-relax"
         | "no-relax-got"
         | "no-whole-archive"
         | "print-map"
         | "nostartfiles"
         | "nostdlib"
         | "pie"
+        | "relax"
         | "relax-got"
         | "relocatable"
         | "shared"
@@ -1129,8 +1131,8 @@ fn run_elf(args: &[String], machine: keel_link::elf::Machine) -> Result<(), Stri
             "--wrap" => wraps.push(keel_link::elf_selection::Wrap::new(&value()?)),
             "--fatal-warnings" => fatal_warnings = true,
             "--no-fatal-warnings" => fatal_warnings = false,
-            "--relax-got" => options.relax_got = true,
-            "--no-relax-got" => options.relax_got = false,
+            "--relax" | "--relax-got" => options.relax_got = true,
+            "--no-relax" | "--no-relax-got" => options.relax_got = false,
             "--dynamic-linker" => options.interpreter = value()?,
             "--no-dynamic-linker" => options.no_interpreter = true,
             "--rpath" => options.runpath.push(value()?),
@@ -1529,14 +1531,13 @@ fn run_elf(args: &[String], machine: keel_link::elf::Machine) -> Result<(), Stri
     }
     if relocatable
         && (options.gc_sections
-            || options.relax_got
             || options.merge_constants
             || !options.runpath.is_empty()
             || options.script.is_some()
             || map.is_some()
             || options.max_page_size.is_some())
     {
-        return Err("partial linking does not support -Map, scripts, maximum-page-size overrides, --gc-sections, --relax-got, --merge-constants or --rpath".into());
+        return Err("partial linking does not support -Map, scripts, maximum-page-size overrides, --gc-sections, --merge-constants or --rpath".into());
     }
     if force_static
         && owned.iter().flatten().any(|(_, source)| {

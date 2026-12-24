@@ -107,8 +107,13 @@ fn layout_relocations_got_bss_and_determinism() {
         ".text\n.globl answer\nanswer:\nmov eax,42\nret\n.globl got_load\ngot_load:\nmov rax, qword ptr [rip+answer@GOTPCREL]\nret\n",
     );
     let inputs = [start, answer];
-    let exe = link(&inputs).unwrap();
-    assert_eq!(exe.bytes, link(&inputs).unwrap().bytes);
+    let options = || elf::Options {
+        relax_got: false,
+        ..Default::default()
+    };
+    let exe = link_with("fixture.o", &inputs, options()).unwrap();
+    let again = link_with("fixture.o", &inputs, options()).unwrap();
+    assert_eq!(exe.bytes, again.bytes);
     let file = object::File::parse(exe.bytes.as_slice()).unwrap();
     assert_eq!(file.kind(), object::ObjectKind::Executable);
     assert_eq!(file.entry(), value(&file, "_start"));

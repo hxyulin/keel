@@ -78,6 +78,29 @@ fn got_loads_of_selected_definitions_become_direct_addresses_without_slots() {
 }
 
 #[test]
+fn branches_through_the_got_become_direct() {
+    let source = got_object(
+        ".text\n.globl _start\n_start: call qword ptr [rip+answer@GOTPCREL]\njmp qword ptr [rip+answer@GOTPCREL]\n",
+        object::elf::R_X86_64_GOTPCRELX,
+    );
+    let objects = [source, assemble(".text\n.globl answer\nanswer: ret\n")];
+    // Relaxation is the default.
+    let image = super::link(&objects).unwrap().bytes;
+    assert_eq!(image, link(&objects, true).bytes);
+    let file = object::File::parse(image.as_slice()).unwrap();
+    let code = file.section_by_name(".text").unwrap().data().unwrap();
+    for (at, opcode) in [(0, [0x67, 0xe8]), (6, [0x67, 0xe9])] {
+        assert_eq!(code[at..at + 2], opcode);
+        let displacement = i32::from_le_bytes(code[at + 2..at + 6].try_into().unwrap());
+        assert_eq!(
+            (file.entry() + at as u64 + 6).wrapping_add_signed(displacement.into()),
+            value(&file, "answer")
+        );
+    }
+    assert_eq!(file.section_by_name(".got").unwrap().size(), 0);
+}
+
+#[test]
 fn noncanonical_forms_keep_the_got() {
     for (instruction, kind) in [
         ("add rax,qword ptr [rip+answer@GOTPCREL]", 9),

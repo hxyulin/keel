@@ -449,8 +449,8 @@ fn elf_cli_gc_is_opt_in_and_failure_preserves_output() {
 }
 
 #[test]
-fn elf_cli_got_relaxation_is_explicit_and_rejected_for_partial_links() {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("elf-cli-relax-got");
+fn elf_cli_gc_is_rejected_for_partial_links_and_keeps_the_output() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("elf-cli-partial");
     std::fs::create_dir_all(&dir).unwrap();
     let obj = keel_asm::x86::assemble_object(".text\n.globl _start\n_start: ret\n").unwrap();
     std::fs::write(dir.join("input.o"), obj).unwrap();
@@ -461,7 +461,7 @@ fn elf_cli_got_relaxation_is_explicit_and_rejected_for_partial_links() {
         "input.o",
         "-o",
         "program",
-        "--relax-got",
+        "--gc-sections",
     ];
     let result = invoke(&dir, &args);
     assert!(
@@ -473,9 +473,9 @@ fn elf_cli_got_relaxation_is_explicit_and_rejected_for_partial_links() {
     args.push("-r");
     let result = invoke(&dir, &args);
     assert!(!result.status.success());
-    assert!(String::from_utf8_lossy(&result.stderr).contains("--relax-got"));
+    assert!(String::from_utf8_lossy(&result.stderr).contains("--gc-sections"));
     assert_eq!(std::fs::read(dir.join("program")).unwrap(), image);
-    args.push("--no-relax-got");
+    args.push("--no-gc-sections");
     let result = invoke(&dir, &args);
     assert!(
         result.status.success(),

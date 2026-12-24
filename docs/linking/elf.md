@@ -74,7 +74,7 @@ keel link --target x86_64-unknown-linux-gnu --sysroot ubuntu hello.o -lm -o hell
 | `--rpath PATH`, `-rpath PATH` | Emit `DT_RUNPATH`; repeat to join paths with colons. |
 | `--fatal-warnings` | Fail without output when the link has warnings. |
 | `--gc-sections`, `--no-gc-sections` | Opt-in section garbage collection (last option wins). |
-| `--relax-got`, `--no-relax-got` | Opt-in x86-64 GOT-load relaxation (last option wins). |
+| `--relax-got`, `--no-relax-got`; `--relax`, `--no-relax` | Address definitions in the x86-64 output directly instead of through the GOT (the default), or do not (last option wins). |
 | `--merge-constants`, `--no-merge-constants` | Opt-in record and exact string pooling (last option wins). |
 | `-S`, `--strip-debug` | Omit input `.debug_*` sections. |
 | `-s`, `--strip-all` | Omit `.symtab` and debug sections. |
@@ -167,14 +167,14 @@ For bounded GNU script final linking through the library API, see
   different objects keep distinct identities.
 - RELA relocations: `R_X86_64_NONE`, `64`, `PC32`, `PLT32`, `GOTPCREL`, `32`,
   `32S`, `PC8`, `PC64`, `GOTPCRELX` and `REX_GOTPCRELX`. Ordinary static calls bind directly.
-  GOT loads use resolved read-only GOT slots by default. With `--relax-got`,
-  canonical 64-bit RIP-relative MOV address loads (`REX_GOTPCRELX` or `GOTPCREL`)
-  for selected section or common definitions become LEA, and no longer need those
-  slots.
+  For selected section or common definitions, canonical 64-bit RIP-relative MOV
+  address loads (`REX_GOTPCRELX` or `GOTPCREL`) become LEA, and calls and jumps
+  through the GOT (`GOTPCRELX` or `GOTPCREL`) become direct, so they need no GOT
+  slot. `--no-relax-got` keeps the loads, calls and jumps through resolved slots.
   Imports, undefined weak and absolute symbols, nonstandard addends/prefixes,
-  overlapping relocation fields and other instruction forms keep GOT loads.
-  Relaxation requires the default x86-64 final layout; scripts, AArch64 and
-  partial links reject it. Instruction lengths do not change. S + A and
+  overlapping relocation fields and other instruction forms keep the GOT.
+  AArch64 output, linker scripts and partial links keep every GOT reference.
+  Instruction lengths do not change. S + A and
   S + A - P use ELF64 address arithmetic, which wraps modulo
   2^64. The wrapped result is then overflow-checked against the field: `32`
   as unsigned, `32S` and the PC-relative fields as signed. A PC-relative
@@ -674,7 +674,7 @@ Linker scripts support neither extension.
 `-pie` with `-static` or `--no-dynamic-linker` writes a position-independent
 executable without `PT_INTERP`. Its startup code, such as glibc's `rcrt1.o`,
 applies `.rela.dyn`. On x86-64 the linker turns GOT loads, calls and jumps to
-definitions in the image into direct ones, as with `--relax-got`, because
+definitions in the image into direct ones even with `--no-relax-got`, because
 `_start` runs before the GOT is relocated.
 
 ### Static startup

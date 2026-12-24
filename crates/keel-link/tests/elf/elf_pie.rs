@@ -59,7 +59,10 @@ fn pie_relocates_pointers_and_got_slots_into_the_image() {
     let shared = shared_interface();
     let bytes = link(
         &[("main.o", &main), ("libvalue.so", &shared)],
-        pie(elf::Machine::X86_64),
+        elf::Options {
+            relax_got: false,
+            ..pie(elf::Machine::X86_64)
+        },
     )
     .unwrap();
     let file = object::File::parse(bytes.as_slice()).unwrap();

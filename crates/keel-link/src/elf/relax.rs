@@ -1,4 +1,4 @@
-//! Opt-in, size-preserving x86-64 GOT-load relaxation before GOT planning.
+//! Size-preserving x86-64 GOT and TLS relaxation before GOT planning.
 use super::{Globals, Section, TLS_MODULE_BASE, Unit, dynamic, reloc::x86_64, selected};
 use crate::Result;
 use object::{SymbolSection, elf};
@@ -36,67 +36,86 @@ impl Fields {
     }
 }
 
-/// Replace canonical RIP-relative 64-bit MOV loads with LEA for definitions
-/// inside this executable. Its default layout fits in 512 MiB, so any two
-/// section/common addresses are within PC32 reach. Absolute, undefined and
-/// imported symbols keep GOT addressing, including undefined weak symbols.
-///
-/// With `branches`, indirect calls and jumps through the GOT become direct
-/// ones under the same conditions.
-pub(super) fn got_loads<'a>(
+/// Replace canonical RIP-relative 64-bit MOV loads from the GOT with LEA, and
+/// indirect calls and jumps through it with direct ones, for definitions inside
+/// this output. Its default layout fits in 512 MiB, so any two section/common
+/// addresses are within PC32 reach. Absolute, undefined and imported symbols
+/// keep GOT addressing, including undefined weak symbols.
+pub(super) fn got<'a>(
     sections: &mut [Section<'_>],
     units: &mut [Unit<'a>],
     globals: &Globals<'a>,
     imports: &BTreeMap<&'a str, dynamic::Import<'a>>,
-    branches: bool,
 ) -> Result<()> {
-    let selected = selected::Index::new(units, globals, imports, false);
-    let mut edits = Vec::new();
-    for (ui, unit) in units.iter().enumerate() {
-        let fields = Fields::new(unit);
-        for (ri, r) in unit.relocs.iter().enumerate() {
-            // Keel's assembler and older ones emit plain GOTPCREL. The checks
-            // of the instruction below hold for it as well.
-            let load = matches!(r.kind, elf::R_X86_64_GOTPCREL | elf::R_X86_64_REX_GOTPCRELX);
-            let branch =
-                branches && matches!(r.kind, elf::R_X86_64_GOTPCREL | elf::R_X86_64_GOTPCRELX);
-            if !(load || branch) || r.addend != -4 {
-                continue;
-            }
-            let selection = selected.get(ui, r.symbol)?;
-            if selection.import.is_some() {
-                continue;
-            }
-            let defined = match selection.definition.section {
-                SymbolSection::Common => true,
-                SymbolSection::Section(index) => units[selection.key.0]
-                    .sections
-                    .get(&index.0)
-                    .is_some_and(|&index| selection.definition.value <= sections[index].size),
-                _ => false,
-            };
-            let section = &sections[r.section];
-            if !defined || section.flags & u64::from(elf::SHF_EXECINSTR) == 0 {
-                continue;
-            }
-            let Some((start, bytes)) = direct_form(&section.data, r.offset as usize, load, branch)
-            else {
-                continue;
-            };
-            if fields
-                .overlapping(r.section, start as u64, r.offset + 4)
-                .any(|index| index != ri)
-            {
-                continue;
-            }
-            edits.push((ui, ri, r.section, start, bytes));
+    let edits = {
+        let selected = selected::Index::on_demand(units, globals, imports);
+        let sections = &*sections;
+        super::parallel_map(
+            units.iter().enumerate().collect(),
+            |(_, unit)| unit.relocs.len(),
+            super::gc::RELOCATIONS_PER_WORKER,
+            |(ui, unit)| got_edits(sections, units, &selected, ui, unit),
+        )
+    };
+    for (ui, edits) in edits.into_iter().enumerate() {
+        for (ri, start, bytes) in edits? {
+            let r = &mut units[ui].relocs[ri];
+            r.kind = elf::R_X86_64_PC32;
+            sections[r.section].data.to_mut()[start..start + 2].copy_from_slice(&bytes);
         }
     }
-    for (ui, ri, section, start, bytes) in edits {
-        sections[section].data.to_mut()[start..start + 2].copy_from_slice(&bytes);
-        units[ui].relocs[ri].kind = elf::R_X86_64_PC32;
-    }
     Ok(())
+}
+
+/// `(relocation, instruction offset, new first bytes)` of the GOT references
+/// of unit `ui` that can be direct.
+fn got_edits(
+    sections: &[Section<'_>],
+    units: &[Unit<'_>],
+    selected: &selected::Index<'_>,
+    ui: usize,
+    unit: &Unit<'_>,
+) -> Result<Vec<(usize, usize, [u8; 2])>> {
+    let mut edits = Vec::new();
+    let mut fields = None;
+    for (ri, r) in unit.relocs.iter().enumerate() {
+        // Keel's assembler and older ones emit plain GOTPCREL. The checks
+        // of the instruction below hold for it as well.
+        let load = matches!(r.kind, elf::R_X86_64_GOTPCREL | elf::R_X86_64_REX_GOTPCRELX);
+        let branch = matches!(r.kind, elf::R_X86_64_GOTPCREL | elf::R_X86_64_GOTPCRELX);
+        if !(load || branch) || r.addend != -4 {
+            continue;
+        }
+        let selection = selected.get(ui, r.symbol)?;
+        if selection.import.is_some() {
+            continue;
+        }
+        let defined = match selection.definition.section {
+            SymbolSection::Common => true,
+            SymbolSection::Section(index) => units[selection.key.0]
+                .sections
+                .get(&index.0)
+                .is_some_and(|&index| selection.definition.value <= sections[index].size),
+            _ => false,
+        };
+        let section = &sections[r.section];
+        if !defined || section.flags & u64::from(elf::SHF_EXECINSTR) == 0 {
+            continue;
+        }
+        let Some((start, bytes)) = direct_form(&section.data, r.offset as usize, load, branch)
+        else {
+            continue;
+        };
+        if fields
+            .get_or_insert_with(|| Fields::new(unit))
+            .overlapping(r.section, start as u64, r.offset + 4)
+            .any(|index| index != ri)
+        {
+            continue;
+        }
+        edits.push((ri, start, bytes));
+    }
+    Ok(edits)
 }
 
 /// The start of the GOT instruction whose displacement is at `field`, and the

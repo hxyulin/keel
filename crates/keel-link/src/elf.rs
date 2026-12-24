@@ -76,7 +76,9 @@ impl Machine {
 
 #[derive(Debug)]
 pub struct Options {
-    /// Relax eligible x86-64 GOT address loads. Disabled by default.
+    /// Address definitions in the output directly instead of through the GOT
+    /// where x86-64 instructions allow it. Enabled by default. AArch64 output
+    /// and linker scripts keep the GOT references.
     pub relax_got: bool,
     /// Deduplicate eligible ELF merge records and exact strings. Disabled by default.
     pub merge_constants: bool,
@@ -227,7 +229,7 @@ impl BuildId {
 impl Default for Options {
     fn default() -> Self {
         Self {
-            relax_got: false,
+            relax_got: true,
             merge_constants: false,
             gc_sections: false,
             script: None,
@@ -538,12 +540,6 @@ fn resolve_options(mut options: Options) -> Result<ResolvedOptions> {
     if arm && options.interpreter == "/lib64/ld-linux-x86-64.so.2" {
         options.interpreter = "/lib/ld-linux-aarch64.so.1".into();
     }
-    if options.relax_got && (arm || script.is_some()) {
-        return fail_kind(
-            ErrorKind::Unsupported,
-            "GOT relaxation requires default-layout x86-64 ELF output",
-        );
-    }
     if options.merge_constants && (arm || script.is_some()) {
         return fail_kind(
             ErrorKind::Unsupported,
@@ -821,8 +817,8 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
     // The first instructions of a static PIE run before its GOT is relocated,
     // so they must not depend on it.
     let static_pie = !arm && options.pie && options.no_interpreter;
-    if options.relax_got || static_pie {
-        relax::got_loads(&mut sections, &mut units, &globals, &imports, static_pie)?;
+    if !arm && options.relax_got || static_pie {
+        relax::got(&mut sections, &mut units, &globals, &imports)?;
     }
     // GOT keys retain selected raw identities, including independent locals.
     // Build after the final symbol/section rewrites; address validation stays lazy.
