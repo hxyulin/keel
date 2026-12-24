@@ -683,7 +683,7 @@ pub(in crate::elf) fn link(
             .values_mut()
             .filter(|s| s.section == SymbolSection::Common)
         {
-            let Some(&(size, offset)) = common_offsets.get(&symbol.name) else {
+            let Some(&(size, offset)) = common_offsets.get(symbol.name) else {
                 continue;
             };
             symbol.section = SymbolSection::Section(object::SectionIndex(synthetic));
@@ -1060,7 +1060,7 @@ fn emit(
             let definition = if symbol.global() {
                 layout
                     .globals
-                    .get(&symbol.name)
+                    .get(symbol.name)
                     .map(|(u, i)| &layout.units[u].symbols[&i])
                     .unwrap_or(symbol)
             } else {
@@ -1068,7 +1068,7 @@ fn emit(
             };
             if let Some(model) = crate::elf::tls::model(r.kind, false) {
                 let key = if symbol.global() {
-                    layout.globals.get(&symbol.name).unwrap_or((ui, r.symbol))
+                    layout.globals.get(symbol.name).unwrap_or((ui, r.symbol))
                 } else {
                     (ui, r.symbol)
                 };

@@ -641,7 +641,7 @@ fn section_metadata_abi_bounds_and_additional_abi_contracts_are_checked() {
             assert!(link(&[bad]).unwrap_err().contains("requires SHT_NOTE"));
         }
         // Only the property note, which the linker rewrites, may be unallocated.
-        let mut unallocated = valid.clone();
+        let mut unallocated = valid;
         put64(&mut unallocated, header + 8, 0);
         let linked = link(&[unallocated]);
         if name == ".note.gnu.property" {

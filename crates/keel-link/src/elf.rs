@@ -1293,7 +1293,7 @@ impl<'a> Parsed<'a> {
                 );
             }
             let sframe = sframe::validate_section(
-                &name,
+                name,
                 kind,
                 sh_flags,
                 section.align(),
@@ -1302,7 +1302,7 @@ impl<'a> Parsed<'a> {
                 raw.sh_info(file.endian()),
             )?;
             let note = notes::validate(
-                &name,
+                name,
                 kind,
                 sh_flags,
                 section.align(),
@@ -1342,7 +1342,7 @@ impl<'a> Parsed<'a> {
                 }
             }
             let lifecycle = lifecycle::validate(
-                &name,
+                name,
                 kind,
                 sh_flags & !u64::from(object::elf::SHF_GROUP),
                 section.size(),

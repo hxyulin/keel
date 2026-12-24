@@ -297,7 +297,7 @@ fn static_ifunc_needs_a_resolver_and_startup_and_only_live_references_get_slots(
     let dispatch = gnu_object(".text\n.globl dispatch\ndispatch: ret\n", "dispatch", IFUNC);
     let caller =
         obj(".text\n.globl _start\n_start: ret\n.data\n.quad dispatch,__rela_iplt_start\n");
-    let inputs = [caller, dispatch.clone()];
+    let inputs = [caller, dispatch];
     let error = link(&inputs).unwrap_err();
     assert!(error.contains("__rela_iplt_end"), "{error}");
     let image = super::link_with(
