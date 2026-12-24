@@ -218,10 +218,10 @@ pub(crate) fn run_as_ld(args: Vec<String>) -> Result<(), String> {
     if args.len() != verbose {
         println!("{version}");
         // Only `-m` is left when a script asks for the version of `$LD`.
-        let rest =
-            args.iter()
-                .position(emulation)
-                .map_or(0, |i| if args[i] == "-m" { 2 } else { 1 });
+        let rest = args
+            .iter()
+            .position(emulation)
+            .map_or(0, |i| if args[i] == "-m" { 2 } else { 1 });
         if args.len() <= rest {
             return Ok(());
         }
@@ -1153,6 +1153,7 @@ fn run_elf(args: &[String], machine: keel_link::elf::Machine) -> Result<(), Stri
             }
             a if a.starts_with("-u") => options.undefined.push(a[2..].into()),
             a if a.starts_with("-z") => elf_keyword(&a[2..], &mut options)?,
+            a if a.starts_with("-h") => options.soname = Some(a[2..].to_owned()),
             a if a.starts_with("-T") => append_elf_script(&mut options.script, &a[2..])?,
             a if a.starts_with("-L") => directories.push(PathBuf::from(&a[2..])),
             a if a.starts_with("-l") => {
@@ -1179,7 +1180,7 @@ fn run_elf(args: &[String], machine: keel_link::elf::Machine) -> Result<(), Stri
         return Err("--start-group without --end-group".into());
     }
     if !requests.iter().any(|r| !matches!(r, Request::Control(_))) {
-        return Err("usage: keel link --target x86_64-unknown-linux-gnu [-e _start] [-L dir] [-l name] <input.o|input.a|input.so>... -o executable".into());
+        return Err("no input files".into());
     }
     // Cross links consult only explicitly supplied paths or the target sysroot.
     // Native Linux links also search conventional target-library directories.

@@ -1521,10 +1521,27 @@ fn a_link_named_ld_answers_what_build_tools_ask() {
             assert!(!version.contains(" 0.") && !version.contains(" 1."));
         }
         assert!(invoke(&["--help"]).contains(": supported targets: elf"));
+        let empty = Command::new(&program)
+            .args(["-melf_x86_64", "-o", "out"])
+            .output()
+            .unwrap();
+        assert!(!empty.status.success());
+        assert!(String::from_utf8_lossy(&empty.stderr).contains("no input files"));
         // An unknown program name would be read as a subcommand.
         invoke(&["-m", "elf_x86_64", "-o", "program", "start.o"]);
         assert!(invoke(&["-v", "-melf_x86_64", "-o", "program", "start.o"]).contains("GNU ld"));
         let image = std::fs::read(dir.join("program")).unwrap();
         assert_eq!(&image[..4], b"\x7fELF");
+        let short = [
+            "-melf_x86_64",
+            "-shared",
+            "-hlibshort.so.1",
+            "-o",
+            "libshort.so",
+            "start.o",
+        ];
+        invoke(&short);
+        let library = std::fs::read(dir.join("libshort.so")).unwrap();
+        assert!(library.windows(14).any(|w| w == b"libshort.so.1\0"));
     }
 }
