@@ -1,7 +1,8 @@
 //! Scoped, cost-balanced work with results restored to input order.
 
 pub(crate) use pool::run;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Condvar, Mutex, PoisonError};
 
 #[cfg(test)]
 thread_local! {
@@ -92,6 +93,75 @@ pub(crate) fn map_with_workers<T: Send, R: Send>(
 
 /// How often a thread asks for more work while mapping.
 const SHARES_PER_WORKER: usize = 8;
+
+/// Call `visit` on `items` and on all items that it adds to its list, in any
+/// order.
+pub(crate) fn explore<T: Send>(
+    items: Vec<T>,
+    workers: usize,
+    visit: impl Fn(T, &mut Vec<T>) + Sync,
+) {
+    /// Items that a thread hands over at once. A visit is short.
+    const BATCH: usize = 64;
+    if workers <= 1 {
+        let mut items = items;
+        while let Some(item) = items.pop() {
+            visit(item, &mut items);
+        }
+        return;
+    }
+    struct Shared<T> {
+        batches: Vec<Vec<T>>,
+        /// Threads that visit items, which can add others.
+        running: usize,
+    }
+    /// Ends a batch, even in a panic.
+    struct Running<'a, T>(&'a Mutex<Shared<T>>, &'a Condvar);
+    impl<T> Drop for Running<'_, T> {
+        fn drop(&mut self) {
+            let mut shared = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            shared.running -= 1;
+            if shared.running == 0 {
+                self.1.notify_all();
+            }
+        }
+    }
+    let shared = Mutex::new(Shared {
+        batches: vec![items],
+        running: 0,
+    });
+    let shared = &shared;
+    let lock = || shared.lock().unwrap_or_else(PoisonError::into_inner);
+    let changed = &Condvar::new();
+    let waiting = AtomicUsize::new(0);
+    run(workers, &|| {
+        let mut state = lock();
+        loop {
+            if let Some(mut items) = state.batches.pop() {
+                state.running += 1;
+                drop(state);
+                let running = Running(shared, changed);
+                while let Some(item) = items.pop() {
+                    visit(item, &mut items);
+                    if items.len() >= 2 * BATCH && waiting.load(Ordering::Relaxed) != 0 {
+                        // The oldest items lead to the most others.
+                        let rest = items.split_off(items.len() / 2);
+                        lock().batches.push(std::mem::replace(&mut items, rest));
+                        changed.notify_one();
+                    }
+                }
+                drop(running);
+                state = lock();
+            } else if state.running == 0 {
+                return;
+            } else {
+                waiting.fetch_add(1, Ordering::Relaxed);
+                state = changed.wait(state).unwrap_or_else(PoisonError::into_inner);
+                waiting.fetch_sub(1, Ordering::Relaxed);
+            }
+        }
+    });
+}
 
 mod pool {
     //! Threads that stay for the next phase of a link.
@@ -257,5 +327,17 @@ mod tests {
         });
         assert!(failed.is_err());
         assert_eq!(nested(), [40, 80, 120]);
+    }
+
+    #[test]
+    fn explore_visits_every_added_item() {
+        for workers in [1, 4] {
+            let sum = AtomicUsize::new(0);
+            explore(vec![1usize], workers, |i, items| {
+                sum.fetch_add(i, Ordering::Relaxed);
+                items.extend([2 * i, 2 * i + 1].into_iter().filter(|&i| i < 5000));
+            });
+            assert_eq!(sum.into_inner(), 4999 * 5000 / 2);
+        }
     }
 }

@@ -2,6 +2,8 @@
 use super::{Result, Section, Symbol, Unit, sframe, unwind};
 use object::SymbolSection;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{LazyLock, Mutex, PoisonError};
 
 type Key = (usize, usize);
 
@@ -120,39 +122,31 @@ struct References {
 }
 
 /// Section indices are the selected contribution indices used by edges and
-/// unit mappings. Mark on enqueue so cycles and duplicate edges visit once.
-struct LiveSections {
-    marked: Vec<bool>,
-    pending: Vec<usize>,
-}
+/// unit mappings. Threads mark together.
+struct LiveSections(Vec<AtomicBool>);
 impl LiveSections {
-    fn new(count: usize) -> Self {
-        Self {
-            marked: vec![false; count],
-            pending: Vec::new(),
-        }
-    }
-
-    fn insert(&mut self, section: usize) {
-        if !std::mem::replace(&mut self.marked[section], true) {
-            self.pending.push(section);
-        }
+    /// Whether this call marked the section.
+    fn insert(&self, section: usize) -> bool {
+        mark(&self.0[section])
     }
 
     fn contains(&self, section: &usize) -> bool {
-        self.marked[*section]
+        self.0[*section].load(Ordering::Relaxed)
     }
 
     fn iter(&self) -> impl Iterator<Item = usize> + '_ {
-        self.marked
-            .iter()
-            .enumerate()
-            .filter_map(|(section, &live)| live.then_some(section))
+        (0..self.0.len()).filter(|section| self.contains(section))
     }
+}
 
-    fn as_set(&self) -> BTreeSet<usize> {
-        self.iter().collect()
-    }
+/// Set a mark. Returns whether it was clear. Nothing else is read because of a
+/// mark, so the order in which threads see marks does not matter.
+fn mark(mark: &AtomicBool) -> bool {
+    !mark.load(Ordering::Relaxed) && !mark.swap(true, Ordering::Relaxed)
+}
+
+fn unmarked(count: usize) -> Vec<AtomicBool> {
+    (0..count).map(|_| AtomicBool::new(false)).collect()
 }
 
 /// Original (unit, relocation) indices, including every relocation at a field.
@@ -272,8 +266,9 @@ fn rewrite_frame_references(
     frames: &BTreeMap<usize, unwind::Frames>,
     referenced: &BTreeMap<usize, Option<&unwind::Filtered>>,
 ) -> Result<()> {
-    let mut edits = Vec::new();
-    for (ui, unit) in units.iter().enumerate() {
+    // The new addends of a unit, by relocation.
+    let edits = |(ui, unit): (usize, &Unit)| -> Result<Vec<(usize, i64)>> {
+        let mut edits = Vec::new();
         for (ri, r) in unit.relocs.iter().enumerate() {
             if !live.contains(&r.section) {
                 continue;
@@ -315,12 +310,22 @@ fn rewrite_frame_references(
             }
             let addend = address as i64 - mapped.value as i64;
             if addend != r.addend {
-                edits.push((ui, ri, addend));
+                edits.push((ri, addend));
             }
         }
-    }
-    for (ui, ri, addend) in edits {
-        units[ui].relocs[ri].addend = addend;
+        Ok(edits)
+    };
+    let edits = super::parallel_map(
+        units.iter().enumerate().collect(),
+        |(_, unit)| unit.relocs.len(),
+        RELOCATIONS_PER_WORKER,
+        edits,
+    );
+    let edits = edits.into_iter().collect::<Result<Vec<_>>>()?;
+    for (unit, edits) in units.iter_mut().zip(edits) {
+        for (ri, addend) in edits {
+            unit.relocs[ri].addend = addend;
+        }
     }
     Ok(())
 }
@@ -351,24 +356,28 @@ pub(super) fn collect(
         exports,
     } = roots;
     let ids = Symbols::new(units, globals);
-    let mut live = LiveSections::new(sections.len());
-    let mut symbols = vec![false; ids.targets.len()];
-    let mut mark_symbol = |id: usize, live: &mut LiveSections| {
-        if !std::mem::replace(&mut symbols[id], true)
+    let live = LiveSections(unmarked(sections.len()));
+    let symbols = unmarked(ids.targets.len());
+    // Marks go on when a section enters `pending`, so that cycles and
+    // duplicate edges visit it once.
+    let mark_symbol = |id: usize, pending: &mut Vec<usize>| {
+        if mark(&symbols[id])
             && let Some(section) = ids.target(id)
+            && live.insert(section)
         {
-            live.insert(section);
+            pending.push(section);
         }
     };
+    let mut pending = Vec::new();
     for name in std::iter::once(entry).chain(undefined.iter().map(String::as_str)) {
         if let Some((u, s)) = globals.get(name) {
-            mark_symbol(ids.id(u, s).expect("root symbol"), &mut live);
+            mark_symbol(ids.id(u, s).expect("root symbol"), &mut pending);
         }
     }
     // Dynamic exports, including common symbols, are roots.
     for (name, (u, s)) in exports.candidates(globals) {
         if exports.contains(name, units[u].symbols[&s].other) {
-            mark_symbol(ids.id(u, s).expect("export symbol"), &mut live);
+            mark_symbol(ids.id(u, s).expect("export symbol"), &mut pending);
         }
     }
     for (i, s) in sections.iter().enumerate() {
@@ -379,7 +388,7 @@ pub(super) fn collect(
             )
             || matches!(s.kind, 14..=16)
         {
-            live.insert(i);
+            pending.extend(live.insert(i).then_some(i));
         }
     }
     let mut unwinds = vec![false; sections.len()];
@@ -462,7 +471,7 @@ pub(super) fn collect(
             for &s in &members {
                 section_groups[s].push(group);
             }
-            groups.push(Some(members));
+            groups.push(members);
         }
     }
     // Metadata has an owner, never an unconditional edge to its code. CIE
@@ -537,44 +546,46 @@ pub(super) fn collect(
     // when the undefined symbol was already seeded by entry/export policy.
     // Remove each name after expansion: start/stop aliases and duplicate edges
     // must not repeatedly scan all selected contributions.
-    let boundaries = || {
+    let boundaries = LazyLock::new(|| {
         let mut boundaries = BTreeMap::<&str, Vec<usize>>::new();
         for section in super::bounds::registrations(sections) {
             let members = boundaries.entry(&sections[section].name).or_default();
             members.push(section);
         }
-        boundaries
-    };
-    let mut boundaries = std::cell::LazyCell::new(boundaries);
+        Mutex::new(boundaries)
+    });
     let referenced_by = |section: usize| {
         let runs = runs.of(section).iter();
         let symbols = runs.flat_map(|run| &references[run.unit].symbols[run.relocations.clone()]);
         symbols.filter(|&&id| id != NONE).map(|&id| id as usize)
     };
-    while let Some(section) = live.pending.pop() {
+    let visited_groups = unmarked(groups.len());
+    let visit = |section: usize, pending: &mut Vec<usize>| {
         for &group in &section_groups[section] {
-            if let Some(members) = groups[group].take() {
-                for member in members {
-                    live.insert(member);
-                }
+            if mark(&visited_groups[group]) {
+                let members = groups[group].iter().copied();
+                pending.extend(members.filter(|&member| live.insert(member)));
             }
         }
-        for member in dependents.remove(&section).into_iter().flatten() {
-            live.insert(member);
-        }
+        let dependents = dependents.get(&section).into_iter().flatten().copied();
+        pending.extend(dependents.filter(|&member| live.insert(member)));
         let mut mark = |id: usize| {
-            mark_symbol(id, &mut live);
+            mark_symbol(id, pending);
             if ids.targets[id] == BOUNDARY {
                 let (unit, symbol) = ids.key(id);
                 let group = boundary(&units[unit].symbols[&symbol]).expect("a boundary symbol");
-                for member in boundaries.remove(group).into_iter().flatten() {
-                    live.insert(member);
-                }
+                let mut boundaries = boundaries.lock().unwrap_or_else(PoisonError::into_inner);
+                let members = boundaries.remove(group).into_iter().flatten();
+                pending.extend(members.filter(|&member| live.insert(member)));
             }
         };
         referenced_by(section).for_each(&mut mark);
         owned.of(section).for_each(&mut mark);
-    }
+    };
+    let relocations_total = units.iter().map(|unit| unit.relocs.len()).sum();
+    let workers = crate::parallel::workers(relocations_total, RELOCATIONS_PER_WORKER);
+    crate::parallel::explore(pending, workers.min(super::MAX_WORKERS), visit);
+    drop(boundaries);
     // Keep constant-time membership through validation and compaction. Only
     // SFrame needs an ordered-set adapter at its existing API boundary.
     let mut rewritten = None;
@@ -609,13 +620,21 @@ pub(super) fn collect(
         // DWARF sections become live only after compaction below. Their CIE
         // personality/FDE LSDA edges already belong to live code owners, so
         // consult those edges too before SFrame anchors can be reset/pruned.
-        if sframe.as_ref().is_some_and(|(i, _)| *i == section)
-            && live.iter().any(|owner| {
-                let mut keys = referenced_by(owner).chain(owned.of(owner));
-                keys.any(|key| ids.target(key) == Some(section))
-            })
-        {
-            return Err("--gc-sections references into rewritten .sframe are unsupported".into());
+        if sframe_section == Some(section) {
+            let refers = |id: usize| ids.target(id) == Some(section);
+            let referenced = units.iter().zip(&references).any(|(unit, found)| {
+                found.rewritten.iter().any(|&ri| {
+                    let id = found.symbols[ri as usize];
+                    let owner = unit.relocs[ri as usize].section;
+                    id != NONE && refers(id as usize) && live.contains(&owner)
+                })
+            });
+            let owned = |owner| owned.of(owner).any(refers);
+            if referenced || live.iter().any(owned) {
+                return Err(
+                    "--gc-sections references into rewritten .sframe are unsupported".into(),
+                );
+            }
         }
         // Build only when this validation is reached, after export/SFrame
         // checks. Cache targets in input traversal order and defer the first
@@ -772,7 +791,7 @@ pub(super) fn collect(
         let targets = sframe_targets
             .as_mut()
             .ok_or(".sframe: missing original bindings")?;
-        let indices = table.live_indices(targets, &live.as_set());
+        let indices = table.live_indices(targets, |section| live.contains(&section));
         table.reconstruct(targets, indices, *section, sections, units)?;
         live.insert(*section);
         for u in units.iter_mut() {
@@ -780,15 +799,11 @@ pub(super) fn collect(
         }
     }
     let mut remap = vec![None; sections.len()];
-    let mut kept = 0;
-    for (output, &live) in remap.iter_mut().zip(&live.marked) {
-        if live {
-            *output = Some(kept);
-            kept += 1;
-        }
+    for (kept, section) in live.iter().enumerate() {
+        remap[section] = Some(kept);
     }
-    let mut marks = live.marked.iter();
-    sections.retain(|_| *marks.next().expect("one mark for each section"));
+    let mut marks = remap.iter();
+    sections.retain(|_| marks.next().expect("one mark for each section").is_some());
     super::parallel_map(
         units.iter_mut().enumerate().collect(),
         |(_, unit)| unit.relocs.len() + unit.symbols.bound(),
@@ -817,7 +832,8 @@ pub(super) fn collect(
                 }
             });
             u.symbols.retain(|&si, s| {
-                let wanted = related[si] || symbols[ids.id(ui, si).expect("original symbol")];
+                let wanted = related[si]
+                    || symbols[ids.id(ui, si).expect("original symbol")].load(Ordering::Relaxed);
                 match s.section {
                     SymbolSection::Section(i) => {
                         // Offsets between debug sections name their symbols.

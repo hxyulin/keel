@@ -3361,7 +3361,9 @@ impl<'a> Placed<'a> {
                 written.error = Some((key, error));
             }
         }
-        written.imports.sort_unstable_by_key(|&(key, _)| key);
+        // Few output sections have imports, and each keeps the input order, so
+        // a stable sort finds long sorted runs.
+        written.imports.sort_by_key(|&(key, _)| key);
         written
     }
 

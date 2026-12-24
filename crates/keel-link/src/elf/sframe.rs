@@ -657,12 +657,12 @@ impl Table {
         Ok(())
     }
 
-    pub fn live_indices(&self, targets: &Bindings, live: &BTreeSet<usize>) -> Vec<usize> {
+    pub fn live_indices(&self, targets: &Bindings, live: impl Fn(usize) -> bool) -> Vec<usize> {
         targets
             .functions
             .iter()
             .enumerate()
-            .filter(|(_, b)| live.contains(&b.section))
+            .filter(|(_, b)| live(b.section))
             .map(|(i, _)| i)
             .collect()
     }
