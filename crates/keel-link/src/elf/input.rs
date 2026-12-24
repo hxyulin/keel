@@ -442,13 +442,18 @@ impl<'a> Demand<'a> {
 /// Normal left-to-right archives, rescanned to a fixed point within each
 /// archive. Undefined weak references do not cause extraction. Thin archives
 /// would require filesystem access and are deliberately rejected.
-pub(super) fn prepare<'a>(inputs: &[Input<'a>], entry: &str) -> Result<super::Prepared<'a>> {
-    let requests = inputs
+pub(super) fn prepare<'a>(
+    inputs: &[Input<'a>],
+    entry: &str,
+    undefined: &'a [String],
+) -> Result<super::Prepared<'a>> {
+    let requests = undefined
         .iter()
-        .map(|input| Request::File {
+        .map(|name| Request::Undefined(name))
+        .chain(inputs.iter().map(|input| Request::File {
             name: input.name,
             bytes: input.bytes,
-        })
+        }))
         .collect::<Vec<_>>();
     let (selected, libraries, _) = prepare_requests(&requests, entry, &|_| false)?;
     Ok(super::Prepared {
@@ -511,7 +516,7 @@ pub(super) fn prepare_requests<'a>(
             Request::PopState => {
                 (whole, as_needed) = states.pop().ok_or("--pop-state without --push-state")?;
             }
-            Request::File { .. } => {}
+            Request::File { .. } | Request::Undefined(_) => {}
         }
         modes.push((whole, as_needed));
     }
@@ -527,6 +532,11 @@ pub(super) fn prepare_requests<'a>(
     let mut signatures = BTreeSet::new();
     let mut libraries = Vec::new();
     let mut demand = Demand::new(entry, available);
+    for request in requests {
+        if let Request::Undefined(name) = request {
+            demand.require(name);
+        }
+    }
     while position < requests.len() {
         let index = position;
         position += 1;
@@ -547,7 +557,8 @@ pub(super) fn prepare_requests<'a>(
             | Request::AsNeeded
             | Request::NoAsNeeded
             | Request::PushState
-            | Request::PopState => continue,
+            | Request::PopState
+            | Request::Undefined(_) => continue,
             Request::File { name, bytes } => (name, bytes),
         };
         let input = Input { name, bytes };

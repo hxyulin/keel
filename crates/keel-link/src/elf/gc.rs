@@ -270,6 +270,7 @@ fn rewrite_frame_references(
 
 pub(super) struct Roots<'a> {
     pub entry: &'a str,
+    pub undefined: &'a [String],
     pub exports: super::Exports<'a>,
 }
 
@@ -282,7 +283,11 @@ pub(super) fn collect(
     sframe: &mut Option<(usize, sframe::Table)>,
     sframe_targets: &mut Option<sframe::Bindings>,
 ) -> Result<Vec<Option<usize>>> {
-    let Roots { entry, exports } = roots;
+    let Roots {
+        entry,
+        undefined,
+        exports,
+    } = roots;
     let (lookups, selected) = selected_symbols(units, globals);
     let canonical = |u: usize, s: usize| -> Result<usize> {
         let id = lookups[u].get(s).ok_or("invalid GC relocation symbol")?;
@@ -299,8 +304,10 @@ pub(super) fn collect(
             live.insert(section);
         }
     };
-    if let Some(&(u, s)) = globals.get(entry) {
-        mark_symbol(lookups[u].get(s).expect("entry symbol"), &mut live);
+    for name in std::iter::once(entry).chain(undefined.iter().map(String::as_str)) {
+        if let Some(&(u, s)) = globals.get(name) {
+            mark_symbol(lookups[u].get(s).expect("root symbol"), &mut live);
+        }
     }
     // Dynamic exports, including common symbols, are roots.
     for (&name, &(u, s)) in globals.iter() {
@@ -759,6 +766,7 @@ mod tests {
             &mut globals,
             Roots {
                 entry: "_start",
+                undefined: &[],
                 exports: crate::elf::Exports::default(),
             },
             &mut None,
@@ -942,6 +950,7 @@ mod tests {
             &mut globals,
             Roots {
                 entry: "_start",
+                undefined: &[],
                 exports: crate::elf::Exports::default(),
             },
             &mut None,

@@ -961,6 +961,48 @@ fn the_most_constraining_visibility_of_a_name_applies() {
     );
 }
 #[test]
+fn defined_symbols_name_addresses_and_other_definitions() {
+    let main = object(
+        ".text\n.globl _start\n_start: ret\n.globl own\nown: ret\n.data\n.globl uses\nuses: .quad fixed, alias, own, chained\n",
+    );
+    let member = object(".data\n.globl target\ntarget: .quad 1, 2\n");
+    let archive = archive(&[("target.o", member)]);
+    let options = |defined: &[(&str, &str)]| elf::Options {
+        defined: defined
+            .iter()
+            .map(|&(name, value)| (name.to_owned(), value.to_owned()))
+            .collect(),
+        gc_sections: true,
+        undefined: vec!["uses".into()],
+        ..Default::default()
+    };
+    let link = |defined: &[(&str, &str)]| {
+        link_with("main.o", &[main.clone(), archive.clone()], options(defined))
+    };
+    let definitions = [
+        ("fixed", "0x1234"),
+        ("alias", "target + 8"),
+        ("own", "_start"),
+        ("chained", "alias-8"),
+    ];
+    let bytes = link(&definitions).unwrap().bytes;
+    let file = object::File::parse(bytes.as_slice()).unwrap();
+    let uses = value(&file, "uses");
+    let target = value(&file, "target");
+    let words = [0, 8, 16, 24].map(|at| word(&bytes, uses + at));
+    assert_eq!(words, [0x1234, target + 8, value(&file, "_start"), target]);
+    for (value, message) in [
+        ("missing", "undefined symbol"),
+        ("1 +", "expected an address"),
+    ] {
+        let error = link(&[definitions[0], ("alias", value)]).unwrap_err();
+        assert!(
+            error.contains(message) || error.contains("no input object defines"),
+            "{error}"
+        );
+    }
+}
+#[test]
 fn undefined_symbols_without_references_need_no_definition() {
     let exe = link(&[object(&format!("{START}.globl nowhere, _DYNAMIC\n"))]).unwrap();
     let file = object::File::parse(exe.bytes.as_slice()).unwrap();

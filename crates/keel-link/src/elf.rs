@@ -3,8 +3,10 @@
 pub(crate) mod aarch64;
 mod bounds;
 mod debug;
+mod defsym;
 mod dynamic;
 mod erratum;
+mod export;
 mod gc;
 mod groups;
 mod ifunc;
@@ -115,6 +117,60 @@ pub struct Options {
     pub shared: bool,
     /// The shared library's `DT_SONAME`.
     pub soname: Option<String>,
+    /// GNU version script text: which definitions to export, and with which
+    /// symbol version.
+    pub version_script: Option<String>,
+    /// Reject a version script that names a symbol no input defines.
+    pub no_undefined_version: bool,
+    /// Dynamic list texts. An executable exports the listed definitions. A
+    /// shared library binds its references to all others within itself.
+    pub dynamic_lists: Vec<String>,
+    /// Glob patterns of definitions to treat as if in a dynamic list, without
+    /// binding the others.
+    pub export_dynamic_symbols: Vec<String>,
+    /// Archive basenames, or `ALL`, whose members' definitions stay hidden.
+    pub exclude_libs: Vec<String>,
+    /// Which references a shared library binds to its own definitions.
+    pub symbolic: Symbolic,
+    /// Reject undefined symbols in a shared library. Executables always do.
+    pub no_undefined: bool,
+    /// Symbols to extract from archives, and to keep during section garbage
+    /// collection, as if an input referred to them.
+    pub undefined: Vec<String>,
+    /// `(name, value)` of symbols to define. A value is an address, or a
+    /// symbol of an input object with an optional `+N` or `-N`.
+    pub defined: Vec<(String, String)>,
+    /// Record `runpath` as `DT_RPATH`, which also applies to the libraries of
+    /// libraries and precedes `LD_LIBRARY_PATH`.
+    pub legacy_rpath: bool,
+    /// The size to request for the main thread's stack in `PT_GNU_STACK`.
+    pub stack_size: u64,
+    /// `-z` keywords recorded in the dynamic table for the loader.
+    pub loader_flags: LoaderFlags,
+}
+
+/// Which references a shared library binds to its own exported definitions
+/// instead of leaving them to the loader.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Symbolic {
+    /// None: another module can replace each definition.
+    #[default]
+    None,
+    /// References to functions that are not weak.
+    NonWeakFunctions,
+    /// References to functions.
+    Functions,
+    /// All references.
+    All,
+}
+
+/// Requests to the loader in `DT_FLAGS` and `DT_FLAGS_1`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LoaderFlags {
+    /// Never unload the library (`-z nodelete`).
+    pub no_delete: bool,
+    /// Expand `$ORIGIN` in library paths (`-z origin`).
+    pub origin: bool,
 }
 
 /// Which local symbols `.symtab` omits.
@@ -176,6 +232,18 @@ impl Default for Options {
             build_id: BuildId::default(),
             shared: false,
             soname: None,
+            version_script: None,
+            no_undefined_version: false,
+            dynamic_lists: Vec::new(),
+            export_dynamic_symbols: Vec::new(),
+            exclude_libs: Vec::new(),
+            symbolic: Symbolic::default(),
+            no_undefined: false,
+            undefined: Vec::new(),
+            defined: Vec::new(),
+            legacy_rpath: false,
+            stack_size: 0,
+            loader_flags: LoaderFlags::default(),
         }
     }
 }
@@ -198,6 +266,17 @@ impl Options {
             .clone();
         validate_entry(&entry)?;
         Ok(entry)
+    }
+
+    /// The symbols that options refer to, which archives must provide as if
+    /// an input object referred to them.
+    pub fn demanded(&self) -> Vec<String> {
+        self.undefined
+            .iter()
+            .map(String::as_str)
+            .chain(defsym::targets(&self.defined))
+            .map(str::to_owned)
+            .collect()
     }
 }
 fn validate_entry(entry: &str) -> Result<()> {
@@ -409,6 +488,7 @@ pub(crate) struct Prepared<'a> {
 struct ResolvedOptions {
     options: Options,
     script: Option<script::Script>,
+    policy: export::Policy,
     page: u64,
 }
 
@@ -460,6 +540,7 @@ fn resolve_options(mut options: Options) -> Result<ResolvedOptions> {
         );
     }
     Ok(ResolvedOptions {
+        policy: export::Policy::new(&options)?,
         options,
         script,
         page,
@@ -471,7 +552,8 @@ pub fn link(inputs: &[Input<'_>], options: Options) -> Result<Executable> {
         return fail_kind(ErrorKind::InvalidInput, "no input objects");
     }
     let resolved = resolve_options(options)?;
-    let prepared = input::prepare(inputs, &resolved.options.entry)?;
+    let undefined = resolved.options.demanded();
+    let prepared = input::prepare(inputs, &resolved.options.entry, &undefined)?;
     link_prepared(&prepared, resolved)
 }
 
@@ -544,6 +626,7 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
     let ResolvedOptions {
         options,
         script,
+        policy,
         page,
     } = resolved;
     let arm = options.machine == Machine::Aarch64;
@@ -572,6 +655,8 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
         return Err("GNU IFUNC and UNIQUE definitions are unsupported with linker scripts".into());
     }
     let (mut globals, mut commons) = resolve_globals(&mut parsed.units)?;
+    defsym::apply(&options.defined, &mut parsed.units, &mut globals)?;
+    let versions = policy.apply(&mut parsed.units, &globals)?;
     if let Some(script) = script {
         return link_script(script, parsed, globals, commons, &options);
     }
@@ -580,7 +665,7 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
         &mut globals,
         &mut commons,
         &options,
-        Exports::new(&options, libraries),
+        Exports::new(&options, &policy, libraries),
     )?;
     merge_metadata(&mut parsed, &mut sframe_targets, options.gc_sections)?;
     let ordered = ordered(&globals);
@@ -616,8 +701,8 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
         &globals,
         &bounds,
         libraries,
-        arm,
-        options.shared,
+        &options,
+        &policy,
         dynamic_output,
     )?;
     let used = used_libraries(libraries, &mut imports);
@@ -671,9 +756,15 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
     let mut dynamic = if !dynamic_output {
         None
     } else {
-        let exports = Exports::new(&options, libraries);
-        let definitions =
-            dynamic_definitions(&units, &ordered, &common_sizes, exports, iplt.as_ref());
+        let exports = Exports::new(&options, &policy, libraries);
+        let definitions = dynamic_definitions(
+            &units,
+            &ordered,
+            &common_sizes,
+            exports,
+            &versions,
+            iplt.as_ref(),
+        );
         let lifecycle = lifecycle::Plan::new(&sections, &units, &globals)?;
         Some(dynamic::Dynamic::prepare(
             &mut sections,
@@ -682,6 +773,7 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
             libraries,
             &used,
             &options,
+            policy.versions(),
             absolute
                 + got.tls.relocation_count(&selected)?
                 + relative.count()
@@ -828,6 +920,7 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
         sframe_section.as_ref().map(|(section, _)| *section),
         &note_plan,
         relro,
+        options.stack_size,
     )?;
     write_file_header(
         &mut bytes,
@@ -1647,6 +1740,7 @@ fn collect(
             globals,
             gc::Roots {
                 entry: &options.entry,
+                undefined: &options.undefined,
                 exports,
             },
             sframe_section,
@@ -1760,10 +1854,12 @@ fn plan_imports<'a>(
     globals: &Globals<'a>,
     bounds: &bounds::Symbols,
     libraries: &[dynamic::Library<'a>],
-    arm: bool,
-    shared: bool,
+    options: &Options,
+    policy: &export::Policy,
     dynamic_output: bool,
 ) -> Result<BTreeMap<&'a str, dynamic::Import<'a>>> {
+    let arm = options.machine == Machine::Aarch64;
+    let shared = options.shared;
     // Non-PIC executable startup objects take direct addresses of optional
     // functions. With no DSO provider, these references bind to zero, as in GNU
     // ld. Bind the whole symbol consistently, including any GOT references in
@@ -1831,7 +1927,7 @@ fn plan_imports<'a>(
                     continue;
                 }
                 // A shared library leaves its undefined symbols to the loader.
-                if !shared {
+                if !shared || options.no_undefined {
                     return fail_kind(
                         ErrorKind::UndefinedSymbol,
                         format!("{}: undefined symbol `{}`", u.name, s.name),
@@ -1885,7 +1981,7 @@ fn plan_imports<'a>(
         }
     }
     if shared {
-        preemptible_definitions(units, globals, bounds, &mut imports);
+        preemptible_definitions(units, globals, bounds, policy, &mut imports);
     }
     plan_bindings(units, arm, &mut imports);
     for (i, import) in imports.values_mut().enumerate() {
@@ -1918,11 +2014,12 @@ fn used_libraries(
 
 /// Adds a shared library's default-visibility definitions, which another
 /// module can preempt, as imports that keep their definition. Hidden and
-/// protected definitions bind locally.
+/// protected definitions bind locally, as do those `policy` binds.
 fn preemptible_definitions<'a>(
     units: &[Unit<'a>],
     globals: &Globals<'a>,
     bounds: &bounds::Symbols,
+    policy: &export::Policy,
     imports: &mut BTreeMap<&'a str, dynamic::Import<'a>>,
 ) {
     for (&name, &(ui, si)) in globals {
@@ -1938,6 +2035,7 @@ fn preemptible_definitions<'a>(
             || !matches!(kind, 0 | 1 | 2 | 6 | 10)
             || bounds.contains_key(name)
             || linker_owned(name)
+            || !policy.preemptible(name, s)
         {
             continue;
         }
@@ -2094,17 +2192,23 @@ fn plan_got(
 
 /// Which visible executable definitions `.dynsym` exports: every one with
 /// `--export-dynamic`, otherwise those a linked shared library looks up, as
-/// GNU ld and LLD do. Exports are GC roots.
+/// GNU ld and LLD do, and those an option names. Exports are GC roots.
 #[derive(Clone, Copy, Default)]
 pub(super) struct Exports<'a> {
     all: bool,
+    policy: Option<&'a export::Policy>,
     libraries: &'a [dynamic::Library<'a>],
 }
 
 impl<'a> Exports<'a> {
-    fn new(options: &Options, libraries: &'a [dynamic::Library<'a>]) -> Self {
+    fn new(
+        options: &Options,
+        policy: &'a export::Policy,
+        libraries: &'a [dynamic::Library<'a>],
+    ) -> Self {
         Self {
             all: options.export_dynamic || options.shared,
+            policy: Some(policy),
             libraries,
         }
     }
@@ -2113,7 +2217,9 @@ impl<'a> Exports<'a> {
     /// is exported.
     pub(super) fn contains(&self, name: &str, other: u8) -> bool {
         matches!(other & 3, 0 | 3)
-            && (self.all || self.libraries.iter().any(|l| l.references.contains(name)))
+            && (self.all
+                || self.libraries.iter().any(|l| l.references.contains(name))
+                || self.policy.is_some_and(|p| p.exports(name)))
     }
 }
 
@@ -2124,6 +2230,7 @@ fn dynamic_definitions<'a>(
     ordered: &OrderedGlobals<'a>,
     common_sizes: &BTreeMap<&'a str, u64>,
     exports: Exports<'_>,
+    versions: &crate::fx::Map<&str, u16>,
     iplt: Option<&ifunc::Plan>,
 ) -> Vec<dynamic::Definition<'a>> {
     let mut definitions = Vec::new();
@@ -2146,6 +2253,10 @@ fn dynamic_definitions<'a>(
             info,
             other: s.other,
             size: common_sizes.get(name).copied().unwrap_or(s.size),
+            version: versions
+                .get(name)
+                .copied()
+                .unwrap_or(export::GLOBAL_VERSION),
         });
     }
     definitions
@@ -3237,6 +3348,7 @@ fn program_headers(
     sframe_section: Option<usize>,
     note_plan: &notes::Plan,
     relro: Option<(u64, u64)>,
+    stack_size: u64,
 ) -> Result<Vec<ProgramHeader>> {
     let tls = tls_header(sections);
     let phnum = segments.len()
@@ -3287,7 +3399,7 @@ fn program_headers(
     if let Some((start, size)) = relro {
         phdrs.push((object::elf::PT_GNU_RELRO, 4, start, size, size, 1));
     }
-    phdrs.push((0x6474e551, 6, 0, 0, 0, 16));
+    phdrs.push((object::elf::PT_GNU_STACK, 6, 0, 0, stack_size, 16));
     if phdrs.len() != phnum {
         return Err("inconsistent ELF program header count".into());
     }

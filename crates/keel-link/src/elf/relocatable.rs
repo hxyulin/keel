@@ -69,7 +69,7 @@ fn string(table: &mut Vec<u8>, value: &[u8]) -> Result<u32> {
 /// Returns an error for malformed input, conflicting strong definitions,
 /// unsupported ELF metadata, REL relocations, or output exceeding 512 MiB.
 pub fn link(inputs: &[Input<'_>], machine: Machine) -> Result<Executable> {
-    let prepared = input::prepare(inputs, "")?;
+    let prepared = input::prepare(inputs, "", &[])?;
     link_prepared(&prepared, machine)
 }
 

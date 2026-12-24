@@ -439,6 +439,8 @@ pub(super) struct Definition<'a> {
     pub info: u8,
     pub other: u8,
     pub size: u64,
+    /// Its `.gnu.version` entry.
+    pub version: u16,
 }
 /// Each synthesized section carries its ELF header metadata separately from
 /// normal PROGBITS/NOBITS contributions.
@@ -479,16 +481,20 @@ pub(super) struct Dynamic<'a> {
     symbol_names: crate::fx::Map<&'a str, u32>,
     /// The `.dynstr` offset of each library's name, unless it is unused.
     needed: Vec<Option<u32>>,
-    runpath: Option<u32>,
+    /// The tag and value of `DT_RUNPATH` or `DT_RPATH`.
+    runpath: Option<(u32, u32)>,
+    /// The `.gnu.version_d` section and its contents.
+    verdef: Option<(usize, Vec<u8>, usize)>,
     /// `(version_index, dynstr_offset)` per `(library, version)`.
     versions: BTreeMap<(usize, &'a str), (u16, u32)>,
     pub relocations: Vec<(u64, u32, u32, i64)>,
     expected_relocations: usize,
     dynbss: usize,
     ibt: bool,
-    pie: bool,
     shared: bool,
     soname: Option<u32>,
+    /// `DT_FLAGS` and `DT_FLAGS_1`.
+    flags: [u32; 2],
     /// The address of image offset 0.
     base: u64,
     lifecycle: lifecycle::Plan,
@@ -502,6 +508,7 @@ impl<'a> Dynamic<'a> {
         libraries: &[Library<'a>],
         used: &[bool],
         options: &super::Options,
+        nodes: &[super::export::Node],
         absolute_relocations: usize,
         Direct { copied, functions }: &Direct<'a>,
         ibt: bool,
@@ -587,7 +594,14 @@ impl<'a> Dynamic<'a> {
             .zip(used)
             .map(|(l, used)| used.then(|| string(&mut strings, &l.needed)))
             .collect::<Vec<_>>();
-        let runpath = (!runpath.is_empty()).then(|| string(&mut strings, &runpath.join(":")));
+        let runpath = (!runpath.is_empty()).then(|| {
+            let tag = if options.legacy_rpath {
+                object::elf::DT_RPATH
+            } else {
+                object::elf::DT_RUNPATH
+            };
+            (tag, string(&mut strings, &runpath.join(":")))
+        });
         let soname = options.soname.as_ref().map(|s| string(&mut strings, s));
         let mut symbol_names: crate::fx::Map<&'a str, u32> = Default::default();
         symbol_names.reserve(undefined + hashed.len());
@@ -605,7 +619,7 @@ impl<'a> Dynamic<'a> {
             if let (Some(lib), Some(version)) = (import.library, import.version) {
                 let key = (lib, version);
                 if !versions.contains_key(&key) {
-                    let index = versions.len() + 2;
+                    let index = versions.len() + 2 + nodes.len();
                     if index >= 0x8000 {
                         return Err("too many symbol versions".into());
                     }
@@ -613,6 +627,9 @@ impl<'a> Dynamic<'a> {
                 }
             }
         }
+        let version_definitions = (!nodes.is_empty()).then(|| {
+            version_definitions(nodes, options.soname.as_deref().unwrap_or(""), &mut strings)
+        });
         let mut headers = Vec::new();
         let mut add = |name: &str,
                        kind: u32,
@@ -696,6 +713,19 @@ impl<'a> Dynamic<'a> {
             0,
             2,
         );
+        let verdef = version_definitions.map(|table| {
+            let index = add(
+                ".gnu.version_d",
+                object::elf::SHT_GNU_VERDEF,
+                2,
+                4,
+                vec![0; table.len()],
+                dynstr as u32 + 1,
+                nodes.len() as u32 + 1,
+                0,
+            );
+            (index, table, nodes.len() + 1)
+        });
         let version_libraries = versions
             .keys()
             .map(|(l, _)| *l)
@@ -792,6 +822,7 @@ impl<'a> Dynamic<'a> {
             0,
             24,
         );
+        let flags = dynamic_flags(options);
         // DT_NEEDED + SONAME + hash tables + seven basic tags + DT_DEBUG +
         // version tags + RUNPATH + DT_FLAGS + DT_FLAGS_1 + NULL.
         let count = needed.iter().flatten().count()
@@ -801,10 +832,12 @@ impl<'a> Dynamic<'a> {
             + 8
             + usize::from(!options.shared)
             + lifecycle_tags
-            + if versions.is_empty() { 0 } else { 3 }
+            + usize::from(!versions.is_empty() || verdef.is_some())
+            + if versions.is_empty() { 0 } else { 2 }
+            + if verdef.is_some() { 2 } else { 0 }
             + usize::from(runpath.is_some())
             + 1
-            + usize::from(options.pie && !options.shared);
+            + usize::from(flags[1] != 0);
         let table = add(
             ".dynamic",
             6,
@@ -847,7 +880,8 @@ impl<'a> Dynamic<'a> {
             expected_relocations,
             dynbss: dynbss_index,
             ibt,
-            pie: options.pie && !options.shared,
+            flags,
+            verdef,
             shared: options.shared,
             soname,
             base: super::image_base(options),
@@ -1001,10 +1035,13 @@ impl<'a> Dynamic<'a> {
             );
             put64(&mut dynsym, i * 24 + 8, *value);
             put64(&mut dynsym, i * 24 + 16, d.size);
-            put16(&mut versym, i * 2, 1);
+            put16(&mut versym, i * 2, d.version);
         }
         bytes[at(self.dynsym)..at(self.dynsym) + dynsym.len()].copy_from_slice(&dynsym);
         bytes[at(self.versym)..at(self.versym) + versym.len()].copy_from_slice(&versym);
+        if let Some((index, table, _)) = &self.verdef {
+            bytes[at(*index)..at(*index) + table.len()].copy_from_slice(table);
+        }
         if let Some(hash) = self.hash {
             // The SysV hash table has one bucket per symbol, because the loader
             // searches the executable first for every symbol that it binds.
@@ -1126,26 +1163,31 @@ impl<'a> Dynamic<'a> {
         if let Some(soname) = self.soname {
             tags.push((u64::from(object::elf::DT_SONAME), u64::from(soname)));
         }
+        if !self.versions.is_empty() || self.verdef.is_some() {
+            tags.push((0x6ffffff0, self.base + sections[self.versym].offset));
+        }
+        if let Some((index, _, count)) = self.verdef {
+            tags.extend([
+                (
+                    u64::from(object::elf::DT_VERDEF),
+                    self.base + sections[index].offset,
+                ),
+                (u64::from(object::elf::DT_VERDEFNUM), count as u64),
+            ]);
+        }
         if !self.versions.is_empty() {
             tags.extend([
-                (0x6ffffff0, self.base + sections[self.versym].offset),
                 (0x6ffffffe, self.base + sections[self.verneed].offset),
                 (0x6fffffff, groups.len() as u64),
             ]);
         }
-        if let Some(runpath) = self.runpath {
-            tags.push((29, u64::from(runpath)));
+        if let Some((tag, runpath)) = self.runpath {
+            tags.push((u64::from(tag), u64::from(runpath)));
         }
         tags.extend(self.lifecycle.tags(sections, self.base)?);
-        tags.push((
-            u64::from(object::elf::DT_FLAGS),
-            u64::from(object::elf::DF_BIND_NOW),
-        ));
-        if self.pie {
-            tags.push((
-                u64::from(object::elf::DT_FLAGS_1),
-                u64::from(object::elf::DF_1_PIE),
-            ));
+        tags.push((u64::from(object::elf::DT_FLAGS), u64::from(self.flags[0])));
+        if self.flags[1] != 0 {
+            tags.push((u64::from(object::elf::DT_FLAGS_1), u64::from(self.flags[1])));
         }
         tags.push((0, 0));
         if tags.len() * 16 != sections[self.table].size as usize {
@@ -1195,6 +1237,78 @@ impl Dynamic<'_> {
             put32(table, 16 + 8 * bloom_words + 4 * i, head);
         }
     }
+}
+
+/// `DT_FLAGS` and `DT_FLAGS_1`.
+fn dynamic_flags(options: &super::Options) -> [u32; 2] {
+    use object::elf::*;
+    let mut flags = [DF_BIND_NOW, 0];
+    // A dynamic list leaves its symbols to the loader, so it rules the flag out.
+    if options.shared
+        && options.symbolic == super::Symbolic::All
+        && options.dynamic_lists.is_empty()
+        && options.export_dynamic_symbols.is_empty()
+    {
+        flags[0] |= DF_SYMBOLIC;
+    }
+    if options.pie && !options.shared {
+        flags[1] |= DF_1_PIE;
+    }
+    if options.loader_flags.no_delete {
+        flags[1] |= DF_1_NODELETE;
+    }
+    if options.loader_flags.origin {
+        flags[0] |= DF_ORIGIN;
+        flags[1] |= DF_1_ORIGIN;
+    }
+    flags
+}
+
+/// The `.gnu.version_d` contents: the library itself, then each node with its
+/// parent.
+fn version_definitions(
+    nodes: &[super::export::Node],
+    library: &str,
+    strings: &mut Vec<u8>,
+) -> Vec<u8> {
+    let mut table = Vec::new();
+    let mut define = |index: usize, names: &[&str], last: bool| {
+        let at = table.len();
+        let length = 20 + 8 * names.len();
+        table.resize(at + length, 0);
+        put16(&mut table, at, 1);
+        put16(
+            &mut table,
+            at + 2,
+            if index == 1 {
+                object::elf::VER_FLG_BASE
+            } else {
+                0
+            },
+        );
+        put16(&mut table, at + 4, index as u16);
+        put16(&mut table, at + 6, names.len() as u16);
+        put32(&mut table, at + 8, elf_hash(names[0].as_bytes()));
+        put32(&mut table, at + 12, 20);
+        put32(&mut table, at + 16, if last { 0 } else { length as u32 });
+        for (i, name) in names.iter().enumerate() {
+            let aux = at + 20 + 8 * i;
+            put32(&mut table, aux, string(strings, name));
+            put32(
+                &mut table,
+                aux + 4,
+                if i + 1 == names.len() { 0 } else { 8 },
+            );
+        }
+    };
+    define(1, &[library], nodes.is_empty());
+    for (i, node) in nodes.iter().enumerate() {
+        let names: Vec<_> = std::iter::once(node.name.as_str())
+            .chain(node.parent.as_deref())
+            .collect();
+        define(i + 2, &names, i + 1 == nodes.len());
+    }
+    table
 }
 
 /// Writes `adrp`, `ldr`, `add` and `br` through the slot. IP0 ends up holding

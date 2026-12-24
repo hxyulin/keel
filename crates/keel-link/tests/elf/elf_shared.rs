@@ -350,3 +350,228 @@ fn aarch64_shared_libraries_bind_like_x86_64_ones() {
     .unwrap_err();
     assert!(error.contains("local-exec"), "{error}");
 }
+
+/// Three functions that call each other through the PLT.
+const CHAIN: &str = ".text\n.globl first, second, third\n.type first, @function\n.type second, @function\n.type third, @function\n\
+     first: call second@PLT\nret\nsecond: call third@PLT\nret\n.weak third\nthird: ret\n";
+
+fn shared_with(source: &str, options: elf::Options) -> Result<Vec<u8>, keel_link::Error> {
+    let options = elf::Options {
+        shared: true,
+        ..options
+    };
+    super::link_with("lib.o", &[object(source)], options).map(|e| e.bytes)
+}
+
+/// Defined dynamic symbols as (name, version, default version).
+fn versions(bytes: &[u8]) -> Vec<(String, Option<String>, bool)> {
+    use object::read::elf::{ElfFile64, FileHeader, SectionHeader};
+    let file = ElfFile64::<object::Endianness>::parse(bytes).unwrap();
+    let endian = file.endian();
+    let table = file
+        .elf_section_table()
+        .versions(endian, bytes)
+        .unwrap()
+        .unwrap();
+    assert_eq!(file.elf_header().e_type(endian), object::elf::ET_DYN);
+    assert!(
+        file.elf_section_table()
+            .iter()
+            .any(|s| s.sh_type(endian) == object::elf::SHT_GNU_VERDEF)
+    );
+    let mut symbols: Vec<_> = file
+        .dynamic_symbols()
+        .filter(|s| s.is_definition())
+        .map(|s| {
+            let index = table.version_index(endian, s.index());
+            let version = table
+                .version(index)
+                .unwrap()
+                .map(|v| String::from_utf8(v.name().to_vec()).unwrap());
+            (s.name().unwrap().to_owned(), version, !index.is_hidden())
+        })
+        .collect();
+    symbols.sort();
+    symbols
+}
+
+fn defined(bytes: &[u8]) -> Vec<String> {
+    let file = object::File::parse(bytes).unwrap();
+    let mut names: Vec<_> = file
+        .dynamic_symbols()
+        .filter(|s| !s.is_undefined())
+        .map(|s| s.name().unwrap().to_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+/// The symbols that the loader binds for the library's own references.
+fn bound_by_loader(bytes: &[u8]) -> Vec<String> {
+    let file = object::File::parse(bytes).unwrap();
+    let mut names: Vec<_> = relocations(&file).into_iter().map(|r| r.1).collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn version_scripts_define_versions_and_hide_local_names() {
+    let script = |text: &str| elf::Options {
+        version_script: Some(text.into()),
+        soname: Some("libchain.so".into()),
+        ..Default::default()
+    };
+    let bytes = shared_with(
+        CHAIN,
+        script("V1 { global: first; local: *; }; # old\nV2 { sec*; } V1; /* new */"),
+    )
+    .unwrap();
+    let named = |name: &str, version: &str| (name.to_owned(), Some(version.to_owned()), true);
+    assert_eq!(
+        versions(&bytes),
+        [named("first", "V1"), named("second", "V2")]
+    );
+    // `third` is hidden, so the call to it needs no loader.
+    assert_eq!(bound_by_loader(&bytes), ["second"]);
+    // A program that uses the library requires the versions it binds to.
+    let main = object(".text\n.globl _start\n_start: call first@PLT\nret\n");
+    let program = super::link_with("main.o", &[main, bytes], Default::default())
+        .unwrap()
+        .bytes;
+    let file = object::File::parse(program.as_slice()).unwrap();
+    let strings = file.section_by_name(".dynstr").unwrap().data().unwrap();
+    assert!(strings.windows(4).any(|w| w == b"\0V1\0"));
+    assert!(!strings.windows(4).any(|w| w == b"\0V2\0"));
+
+    // An anonymous script only selects names. Exact names win over patterns.
+    let bytes = shared_with(CHAIN, script("{ global: *; local: second; t[a-h]*; };")).unwrap();
+    assert_eq!(defined(&bytes), ["first"]);
+    let file = object::File::parse(bytes.as_slice()).unwrap();
+    assert!(file.section_by_name(".gnu.version_d").is_none());
+
+    let strict = elf::Options {
+        no_undefined_version: true,
+        ..script("{ global: first; missing; };")
+    };
+    let error = shared_with(CHAIN, strict).unwrap_err();
+    assert!(error.contains("undefined symbol `missing`"), "{error}");
+    shared_with(CHAIN, script("{ global: first; missing; };")).unwrap();
+    let error = shared_with(CHAIN, script("{ first }")).unwrap_err();
+    assert!(error.contains("version script: expected"), "{error}");
+}
+
+#[test]
+fn symbolic_options_and_dynamic_lists_bind_references_inside_the_library() {
+    use elf::Symbolic;
+    let symbolic = |symbolic| elf::Options {
+        symbolic,
+        ..Default::default()
+    };
+    let list = elf::Options {
+        dynamic_lists: vec!["{ second; };".into()],
+        ..Default::default()
+    };
+    let except = elf::Options {
+        export_dynamic_symbols: vec!["th*".into()],
+        ..symbolic(Symbolic::All)
+    };
+    for (options, bound, flag) in [
+        (symbolic(Symbolic::None), &["second", "third"][..], false),
+        (symbolic(Symbolic::NonWeakFunctions), &["third"], false),
+        (symbolic(Symbolic::Functions), &[], false),
+        (symbolic(Symbolic::All), &[], true),
+        (list, &["second"], false),
+        (except, &["third"], false),
+    ] {
+        let bytes = shared_with(CHAIN, options).unwrap();
+        assert_eq!(defined(&bytes), ["first", "second", "third"]);
+        assert_eq!(bound_by_loader(&bytes), bound);
+        let file = object::File::parse(bytes.as_slice()).unwrap();
+        let flags = dynamic_tag(&bytes, &file, object::elf::DT_FLAGS).unwrap();
+        assert_eq!(flags & u64::from(object::elf::DF_SYMBOLIC) != 0, flag);
+    }
+    // An executable exports what the options name.
+    let options = elf::Options {
+        pie: true,
+        dynamic_lists: vec!["{ sec*; };".into()],
+        export_dynamic_symbols: vec!["third".into()],
+        entry: "first".into(),
+        ..Default::default()
+    };
+    let bytes = super::link_with("main.o", &[object(CHAIN)], options)
+        .unwrap()
+        .bytes;
+    assert_eq!(defined(&bytes), ["second", "third"]);
+}
+
+#[test]
+fn archive_symbols_can_be_excluded_or_requested() {
+    let used = object(".text\n.globl used\nused: ret\n");
+    let extra = object(".text\n.globl extra\nextra: ret\n");
+    let archive = super::archive(&[("used.o", used), ("extra.o", extra)]);
+    let main = object(".text\n.globl api\napi: call used@PLT\nret\n");
+    let link = |options: elf::Options| {
+        let inputs = [("main.o", &main), ("dir/libparts.a", &archive)]
+            .map(|(name, bytes)| Input { name, bytes });
+        let options = elf::Options {
+            shared: true,
+            gc_sections: true,
+            ..options
+        };
+        defined(&elf::link(&inputs, options).unwrap().bytes)
+    };
+    let exclude = |name: &str| elf::Options {
+        exclude_libs: vec![name.into()],
+        ..Default::default()
+    };
+    assert_eq!(link(Default::default()), ["api", "used"]);
+    assert_eq!(link(exclude("libother.a")), ["api", "used"]);
+    assert_eq!(link(exclude("libparts.a")), ["api"]);
+    assert_eq!(link(exclude("ALL")), ["api"]);
+    let undefined = elf::Options {
+        undefined: vec!["extra".into(), "absent".into()],
+        ..Default::default()
+    };
+    assert_eq!(link(undefined), ["api", "extra", "used"]);
+}
+
+#[test]
+fn undefined_symbols_and_loader_flags_follow_the_z_options() {
+    let source = ".text\n.globl api\napi: call missing@PLT\nret\n";
+    shared_with(source, Default::default()).unwrap();
+    let strict = elf::Options {
+        no_undefined: true,
+        ..Default::default()
+    };
+    let error = shared_with(source, strict).unwrap_err();
+    assert!(error.contains("undefined symbol `missing`"), "{error}");
+    let options = elf::Options {
+        loader_flags: elf::LoaderFlags {
+            no_delete: true,
+            origin: true,
+        },
+        runpath: vec!["$ORIGIN".into()],
+        legacy_rpath: true,
+        stack_size: 0x20000,
+        ..Default::default()
+    };
+    let bytes = shared_with(source, options).unwrap();
+    let file = object::File::parse(bytes.as_slice()).unwrap();
+    assert!(dynamic_tag(&bytes, &file, object::elf::DT_RPATH).is_some());
+    assert!(dynamic_tag(&bytes, &file, object::elf::DT_RUNPATH).is_none());
+    let headers = bytes[64..].as_chunks::<56>().0;
+    let stack = headers
+        .iter()
+        .find(|h| h[..4] == object::elf::PT_GNU_STACK.to_le_bytes())
+        .unwrap();
+    assert_eq!(stack[40..48], 0x20000u64.to_le_bytes());
+    use object::elf::{DF_1_NODELETE, DF_1_ORIGIN, DF_BIND_NOW, DF_ORIGIN, DT_FLAGS, DT_FLAGS_1};
+    assert_eq!(
+        dynamic_tag(&bytes, &file, DT_FLAGS),
+        Some(u64::from(DF_BIND_NOW | DF_ORIGIN))
+    );
+    assert_eq!(
+        dynamic_tag(&bytes, &file, DT_FLAGS_1),
+        Some(u64::from(DF_1_NODELETE | DF_1_ORIGIN))
+    );
+}

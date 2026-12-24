@@ -24,6 +24,9 @@ pub enum Request<'a> {
     PushState,
     /// Restore the most recently saved settings.
     PopState,
+    /// Extract the archive member that defines this symbol, as if an earlier
+    /// input referred to it. The position does not matter.
+    Undefined(&'a str),
 }
 
 /// Selected objects and shared libraries, borrowing the original input storage.

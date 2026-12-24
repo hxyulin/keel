@@ -729,6 +729,49 @@ fn compiler_driver_command_lines_link_like_plain_ones() {
     assert!(ok, "{stderr}");
     assert!(image() == plain);
 
+    // Options that build systems add. The last ones change nothing.
+    std::fs::write(dir.join("names.map"), "{ global: main; local: *; };").unwrap();
+    std::fs::write(dir.join("names.list"), "{ main; };").unwrap();
+    let options = [
+        "-shared",
+        "--version-script=names.map",
+        "--no-undefined-version",
+        "--dynamic-list",
+        "names.list",
+        "--exclude-libs",
+        "ALL,liba.a",
+        "-Bsymbolic-functions",
+        "-uabsent",
+        "--undefined=main",
+        "--defsym=alias=main",
+        "--fatal-warnings",
+        "--dependency-file=program.d",
+        "--disable-new-dtags",
+        "-rpath",
+        "$ORIGIN",
+        "-z",
+        "defs",
+        "-z",
+        "nodelete",
+        "-zstack-size=0x100000",
+        "-z",
+        "pack-relative-relocs",
+        "--icf=safe",
+        "--fix-cortex-a53-843419",
+        "--build-id=tree",
+    ];
+    let (ok, stderr) = link(&[&["-m", "elf_x86_64"][..], &options, &base].concat());
+    assert!(ok, "{stderr}");
+    use object::{Object, ObjectSymbol};
+    let library = image();
+    let file = object::File::parse(library.as_slice()).unwrap();
+    let exported: Vec<_> = file.dynamic_symbols().map(|s| s.name().unwrap()).collect();
+    assert_eq!(exported, ["main"]);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("program.d")).unwrap(),
+        "program: \\\n  start.o\n\nstart.o:\n"
+    );
+
     let bitcode = b"BC\xc0\xde\x35\x14\0\0";
     std::fs::write(dir.join("bitcode.o"), bitcode).unwrap();
     let slim = keel_asm::x86::assemble_object(".comm __gnu_lto_slim,1,1\n").unwrap();

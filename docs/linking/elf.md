@@ -53,6 +53,7 @@ keel link --target x86_64-unknown-linux-gnu --sysroot ubuntu hello.o -lm -o hell
 | `-e SYM`, `--entry SYM` | Entry override; scripts may define a validated physical entry. |
 | `-T PATH`, `--script=PATH` | Bounded GNU script for static x86-64 final layout. |
 | `-z max-page-size=SIZE` | LOAD alignment override; decimal or hexadecimal. |
+| `-z stack-size=SIZE` | Request a main-thread stack size in `PT_GNU_STACK`. |
 | `-r`, `--relocatable` | Emit an ELF relocatable object without applying final addresses. |
 | `--whole-archive`, `--no-whole-archive` | Enable or disable unconditional archive member inclusion. |
 | `--start-group`, `--end-group` | Search an archive group to a fixed point; groups may nest. |
@@ -66,7 +67,11 @@ keel link --target x86_64-unknown-linux-gnu --sysroot ubuntu hello.o -lm -o hell
 | `-pie`, `-no-pie` | Write a position-independent executable or a fixed-address one (last option wins). Hosted links default to `-pie`, other links to `-no-pie`. |
 | `--dynamic-linker PATH` | Interpreter path (default `/lib64/ld-linux-x86-64.so.2`). |
 | `--no-dynamic-linker` | Name no interpreter. `-static -pie` implies it; see [Static PIE](#static-pie). |
+| `--defsym=NAME=VALUE` | Define `NAME` as an address, or as another defined symbol with an optional `+N` or `-N`. |
+| `--dependency-file=FILE` | Write a make rule that lists the inputs. |
+| `--disable-new-dtags`, `--enable-new-dtags` | Record `--rpath` as `DT_RPATH`, or as `DT_RUNPATH` (the default). |
 | `--rpath PATH`, `-rpath PATH` | Emit `DT_RUNPATH`; repeat to join paths with colons. |
+| `--fatal-warnings` | Fail without output when the link has warnings. |
 | `--gc-sections`, `--no-gc-sections` | Opt-in section garbage collection (last option wins). |
 | `--relax-got`, `--no-relax-got` | Opt-in x86-64 GOT-load relaxation (last option wins). |
 | `--merge-constants`, `--no-merge-constants` | Opt-in record and exact string pooling (last option wins). |
@@ -76,7 +81,7 @@ keel link --target x86_64-unknown-linux-gnu --sysroot ubuntu hello.o -lm -o hell
 | `-E`, `--export-dynamic`, `--no-export-dynamic` | Export every visible definition in `.dynsym`, or only those a linked shared library looks up (the default; last option wins). |
 | `-shared`, `-soname NAME`, `-h NAME` | Write a shared library; see [Shared libraries](#shared-libraries). |
 | `--hash-style=gnu`, `sysv`, `both` | Dynamic symbol hash tables (default `gnu`). |
-| `--build-id`, `--build-id=sha1`, `none`, `0xHEX` | Write `.note.gnu.build-id` with the SHA-1 of the output or the given bytes (default `none`). |
+| `--build-id`, `--build-id=sha1`, `none`, `0xHEX` | Write `.note.gnu.build-id` with the SHA-1 of the output or the given bytes (default `none`). `fast` and `tree` mean `sha1`. |
 | `--as-needed`, `--no-as-needed` | List subsequent shared libraries in `DT_NEEDED` only when a strong reference binds to them, or always (the default). |
 | `--push-state`, `--pop-state` | Save and restore the `--as-needed`, `--whole-archive` and `-Bstatic` settings. |
 | `--fix-cortex-a53-843419` | Work around this erratum; see [AArch64 Linux](#aarch64-linux). |
@@ -103,10 +108,17 @@ scripts means `--as-needed`.
 
 These driver and build-system options are accepted and change nothing, because
 the output is already that way or because they only tune how a linker works:
-`--eh-frame-hdr`, `--enable-new-dtags`, `--allow-shlib-undefined`,
-`--no-copy-dt-needed-entries`, `--no-add-needed`, `--sort-common`, `-O<N>`, `-EL`, `-rpath-link DIR`, and `-z` with `now`, `relro`,
-`noexecstack`, `separate-code`, `text`, `undefs` or `nostart-stop-gc`. Static
-output has no `GNU_RELRO` range, even with `-z relro`.
+`--eh-frame-hdr`, `--allow-shlib-undefined`, `--no-copy-dt-needed-entries`,
+`--no-add-needed`, `--sort-common`, `--icf=MODE`, `--color-diagnostics`,
+`--no-keep-memory`, `--warn-common`, `--warn-shared-textrel`,
+`--no-warn-execstack`, `--no-warn-mismatch`, `--no-warn-rwx-segments`,
+`-O<N>`, `-EL`, `-rpath-link DIR`, and `-z` with `now`, `lazy`, `relro`,
+`noexecstack`, `separate-code`, `text`, `undefs`, `nostart-stop-gc` or
+`common-page-size=N`. Three of these ask for something keel does not do, but
+the output works the same without it: imports bind at startup even with
+`-z lazy`, `--icf` folds nothing, and `-z pack-relative-relocs` and
+`--pack-dyn-relocs` leave relative relocations in `.rela.dyn`. Static output
+has no `GNU_RELRO` range, even with `-z relro`.
 
 `-plugin`, `-plugin-opt` and `-flto` are accepted because GCC passes the first
 two to every link, but no plugin runs: LLVM bitcode and GCC objects that hold
@@ -353,8 +365,10 @@ address 0, so the loader picks its address. Without `-nostdlib`, the link adds
 `crti.o`, `crtbeginS.o`, the C library, `crtendS.o` and `crtn.o`, as
 `gcc -shared` does. An entry symbol is optional.
 
-- Every visible definition is exported. A default-visibility definition stays
-  preemptible, as in GNU ld without `-Bsymbolic`: GOT loads of it use a
+- Every visible definition is exported, unless a [version script or
+  `--exclude-libs`](#exported-symbols-and-versions) hides it. A
+  default-visibility definition stays preemptible unless `-Bsymbolic` or a
+  dynamic list binds it: GOT loads of it use a
   `GLOB_DAT` slot, calls go through a stub, and 64-bit pointers to it in
   writable data become `R_X86_64_64` relocations against it. An executable's
   copy relocation or an `LD_PRELOAD` definition therefore replaces it inside
@@ -370,8 +384,30 @@ address 0, so the loader picks its address. Without `-nostdlib`, the link adds
   symbol, and a local-exec TLS relocation, are errors; compile such code with
   `-fPIC`.
 
-Not supported: symbol versioning, version scripts,
-`-Bsymbolic`, lazy binding and `--no-undefined`.
+Not supported: lazy binding and the versioned names that `.symver` puts in
+object files.
+
+### Exported symbols and versions
+
+| Option | Meaning |
+| --- | --- |
+| `--version-script=FILE` | Export the names under `global:`, hide those under `local:`, and give exported ones the version of their node. |
+| `--no-undefined-version` | Reject a version script that names an undefined symbol. |
+| `--dynamic-list=FILE` | An executable exports the listed definitions. A shared library binds its references to all other definitions within itself. |
+| `--export-dynamic-symbol=GLOB` | Treat matching definitions as listed, without affecting others. |
+| `--exclude-libs LIB,...` | Hide the definitions of these archives' members. `ALL` means every archive. |
+| `-Bsymbolic`, `-Bsymbolic-functions`, `-Bsymbolic-non-weak-functions`, `-Bno-symbolic` | Bind a shared library's references to all of its definitions, its functions, its functions that are not weak, or none (the default). |
+| `-u SYM`, `--undefined=SYM` | Extract the archive member that defines `SYM`, and keep it during garbage collection. |
+| `-z defs`, `--no-undefined` | Reject undefined symbols in a shared library. Executables always do. |
+| `-z nodelete`, `-z origin` | Set the loader flags `DF_1_NODELETE`, or `DF_ORIGIN` and `DF_1_ORIGIN`. |
+
+Version scripts and dynamic lists accept `*`, `?` and `[...]` patterns, quoted
+exact names, `#` and `/* */` comments, and `extern "C"` blocks. An exact name
+wins over a pattern, a later version's pattern over an earlier one's, and `*`
+matches what is left. Named versions are written to `.gnu.version_d`.
+`extern "C++"` blocks are errors, because the linker has no demangler; list
+mangled names instead. A definition a script hides becomes a local symbol and
+is no garbage collection root.
 
 ## Opt-in constant and string merging
 

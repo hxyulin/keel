@@ -720,14 +720,41 @@ fn elf_option(arg: &str) -> Option<(ElfOption, String, Option<&str>)> {
         {
             Flag
         }
+        "disable-new-dtags" | "enable-new-dtags" if value.is_none() => Flag,
+        "Bno-symbolic"
+        | "Bsymbolic"
+        | "Bsymbolic-functions"
+        | "Bsymbolic-non-weak-functions"
+        | "fatal-warnings"
+        | "no-fatal-warnings"
+        | "no-undefined"
+        | "no-undefined-version"
+        | "undefined-version"
+            if value.is_none() =>
+        {
+            Flag
+        }
         "dynamic-linker" | "entry" | "library" | "library-path" | "rpath" | "script" | "soname"
         | "sysroot" => Value,
+        "defsym"
+        | "dependency-file"
+        | "dynamic-list"
+        | "exclude-libs"
+        | "export-dynamic-symbol"
+        | "undefined"
+        | "version-script" => Value,
         "build-id" | "hash-style" | "Tbss" | "Tdata" | "Ttext" | "Ttext-segment"
         | "Trodata-segment" | "Tldata-segment" => Inline,
         "EL"
         | "allow-shlib-undefined"
         | "eh-frame-hdr"
-        | "enable-new-dtags"
+        | "color-diagnostics"
+        | "no-keep-memory"
+        | "no-warn-execstack"
+        | "no-warn-mismatch"
+        | "no-warn-rwx-segments"
+        | "warn-common"
+        | "warn-shared-textrel"
         | "no-add-needed"
         | "no-copy-dt-needed-entries"
         | "sort-common"
@@ -736,10 +763,12 @@ fn elf_option(arg: &str) -> Option<(ElfOption, String, Option<&str>)> {
         {
             Ignored
         }
+        // Relative relocations stay in `.rela.dyn`, which every loader reads.
+        "pack-dyn-relocs" | "color-diagnostics" | "icf" if value.is_some() => Ignored,
         "plugin" | "rpath-link" => IgnoredValue,
         "plugin-opt" => IgnoredValue,
         // Options that only exist to be rejected by their full name.
-        "emit-relocs" | "error-unresolved-symbols" | "exclude-libs" => Inline,
+        "emit-relocs" | "error-unresolved-symbols" => Inline,
         _ => return None,
     };
     Some((kind, format!("--{name}"), value))
@@ -801,12 +830,17 @@ fn response_arguments(text: &str) -> Vec<String> {
     out
 }
 
+fn read_text(path: &str) -> Result<String, String> {
+    std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))
+}
+
 /// Parses an ELF `--build-id=STYLE` value.
 fn elf_build_id(style: &str) -> Result<keel_link::elf::BuildId, String> {
     use keel_link::elf::BuildId;
     match style {
         "none" => Ok(BuildId::None),
-        "sha1" => Ok(BuildId::Sha1),
+        // The other names ask for any digest of the contents.
+        "sha1" | "fast" | "tree" => Ok(BuildId::Sha1),
         hex => hex
             .strip_prefix("0x")
             .filter(|d| !d.is_empty() && d.len() % 2 == 0)
@@ -827,25 +861,44 @@ fn elf_build_id(style: &str) -> Result<keel_link::elf::BuildId, String> {
 fn elf_keyword(keyword: &str, options: &mut keel_link::elf::Options) -> Result<(), String> {
     match keyword {
         // Output is laid out, bound and protected this way in any case.
-        "noexecstack" | "nostart-stop-gc" | "now" | "relro" | "separate-code" | "text"
+        "lazy"
+        | "noexecstack"
+        | "nopack-relative-relocs"
+        | "nostart-stop-gc"
+        | "now"
+        | "relro"
+        | "separate-code"
+        | "text"
         | "undefs" => {}
+        // Relative relocations stay in `.rela.dyn`, which every loader reads.
+        "pack-relative-relocs" => {}
+        _ if keyword.starts_with("common-page-size=") => {}
+        "defs" => options.no_undefined = true,
+        "nodelete" => options.loader_flags.no_delete = true,
+        "origin" => options.loader_flags.origin = true,
         _ => {
-            let Some(size) = keyword.strip_prefix("max-page-size=") else {
+            let number = |text: &str| {
+                match text.strip_prefix("0x") {
+                    Some(hex) => u64::from_str_radix(hex, 16),
+                    None => text.parse(),
+                }
+                .map_err(|_| format!("invalid number in -z option `{keyword}`"))
+            };
+            if let Some(size) = keyword.strip_prefix("max-page-size=") {
+                options.max_page_size =
+                    Some(number(size).map_err(|_| format!("invalid maximum page size `{size}`"))?);
+            } else if let Some(size) = keyword.strip_prefix("stack-size=") {
+                options.stack_size = number(size)?;
+            } else {
                 return Err(format!("unsupported native ELF -z option `{keyword}`"));
-            };
-            let page = match size.strip_prefix("0x") {
-                Some(hex) => u64::from_str_radix(hex, 16),
-                None => size.parse(),
-            };
-            options.max_page_size =
-                Some(page.map_err(|_| format!("invalid maximum page size `{size}`"))?);
+            }
         }
     }
     Ok(())
 }
 
 fn run_elf(args: &[String], machine: keel_link::elf::Machine) -> Result<(), String> {
-    use keel_link::elf::Discard;
+    use keel_link::elf::{Discard, Symbolic};
     use keel_link::elf_selection::{Request as SelectionRequest, Selection};
     enum Request {
         Path(PathBuf, Option<Source>),
@@ -861,6 +914,8 @@ fn run_elf(args: &[String], machine: keel_link::elf::Machine) -> Result<(), Stri
         ..Default::default()
     };
     let mut force_static = false;
+    let mut fatal_warnings = false;
+    let mut dependency_file = None;
     let mut static_libraries = false;
     let mut group_depth = 0usize;
     // The `-Bstatic` setting saved by each `--push-state`.
@@ -962,6 +1017,40 @@ fn run_elf(args: &[String], machine: keel_link::elf::Machine) -> Result<(), Stri
             }
             // It names an AArch64 processor, so other targets ignore it.
             "--fix-cortex-a53-843419" => options.fix_cortex_a53_843419 = true,
+            "--defsym" => {
+                let definition = value()?;
+                let (name, target) = definition
+                    .split_once('=')
+                    .ok_or("--defsym requires NAME=VALUE")?;
+                options.defined.push((name.into(), target.into()));
+            }
+            "--dependency-file" => dependency_file = Some(PathBuf::from(value()?)),
+            "--disable-new-dtags" => options.legacy_rpath = true,
+            "--enable-new-dtags" => options.legacy_rpath = false,
+            "--version-script" => {
+                let text = read_text(&value()?)?;
+                if options.version_script.replace(text).is_some() {
+                    return Err("--version-script can be given only once".into());
+                }
+            }
+            "--undefined-version" => options.no_undefined_version = false,
+            "--no-undefined-version" => options.no_undefined_version = true,
+            "--dynamic-list" => options.dynamic_lists.push(read_text(&value()?)?),
+            "--export-dynamic-symbol" => options.export_dynamic_symbols.push(value()?),
+            "--exclude-libs" => options.exclude_libs.extend(
+                value()?
+                    .split([',', ':'])
+                    .filter(|l| !l.is_empty())
+                    .map(str::to_owned),
+            ),
+            "--Bsymbolic" => options.symbolic = Symbolic::All,
+            "--Bsymbolic-functions" => options.symbolic = Symbolic::Functions,
+            "--Bsymbolic-non-weak-functions" => options.symbolic = Symbolic::NonWeakFunctions,
+            "--Bno-symbolic" => options.symbolic = Symbolic::None,
+            "--no-undefined" => options.no_undefined = true,
+            "-u" | "--undefined" => options.undefined.push(value()?),
+            "--fatal-warnings" => fatal_warnings = true,
+            "--no-fatal-warnings" => fatal_warnings = false,
             "--relax-got" => options.relax_got = true,
             "--no-relax-got" => options.relax_got = false,
             "--dynamic-linker" => options.interpreter = value()?,
@@ -989,6 +1078,7 @@ fn run_elf(args: &[String], machine: keel_link::elf::Machine) -> Result<(), Stri
                 options.entry = a[2..].into();
                 options.entry_override = Some(options.entry.clone());
             }
+            a if a.starts_with("-u") => options.undefined.push(a[2..].into()),
             a if a.starts_with("-z") => elf_keyword(&a[2..], &mut options)?,
             a if a.starts_with("-T") => append_elf_script(&mut options.script, &a[2..])?,
             a if a.starts_with("-L") => directories.push(PathBuf::from(&a[2..])),
@@ -1376,19 +1466,25 @@ fn run_elf(args: &[String], machine: keel_link::elf::Machine) -> Result<(), Stri
     {
         return Err("--static cannot link shared libraries".into());
     }
-    let requests = requests
+    let undefined = options.demanded();
+    let requests = undefined
         .iter()
-        .zip(&owned)
-        .map(|(request, source)| match request {
-            Request::Control(control) => *control,
-            _ => {
-                let (name, source) = source.as_ref().expect("file request was loaded");
-                SelectionRequest::File {
-                    name,
-                    bytes: source.bytes(),
-                }
-            }
-        })
+        .map(|name| SelectionRequest::Undefined(name))
+        .chain(
+            requests
+                .iter()
+                .zip(&owned)
+                .map(|(request, source)| match request {
+                    Request::Control(control) => *control,
+                    _ => {
+                        let (name, source) = source.as_ref().expect("file request was loaded");
+                        SelectionRequest::File {
+                            name,
+                            bytes: source.bytes(),
+                        }
+                    }
+                }),
+        )
         .collect::<Vec<_>>();
     let entry = if relocatable {
         String::new()
@@ -1404,11 +1500,46 @@ fn run_elf(args: &[String], machine: keel_link::elf::Machine) -> Result<(), Stri
     for warning in &executable.warnings {
         eprintln!("keel link: warning: {warning}");
     }
+    if fatal_warnings && !executable.warnings.is_empty() {
+        return Err("warnings are errors with --fatal-warnings".into());
+    }
     keel_util::fs::replace(&output, !relocatable, |file| {
         use std::io::Write;
         file.write_all(&executable.bytes)
     })
-    .map_err(|e| format!("{}: {e}", output.display()))
+    .map_err(|e| format!("{}: {e}", output.display()))?;
+    if let Some(path) = dependency_file {
+        let inputs = owned.iter().flatten().map(|(name, _)| name.as_str());
+        let rules = dependency_rules(&output.to_string_lossy(), inputs);
+        std::fs::write(&path, rules).map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    Ok(())
+}
+
+/// Make rules like those GNU ld and LLD write: the output depends on every
+/// input, and each input has an empty rule, so that it may disappear.
+fn dependency_rules<'a>(output: &str, inputs: impl Iterator<Item = &'a str>) -> String {
+    let escape = |name: &str| {
+        name.replace('$', "$$")
+            .replace('#', "\\#")
+            .replace(' ', "\\ ")
+    };
+    let mut names: Vec<_> = Vec::new();
+    for name in inputs.map(escape) {
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    let mut rules = format!("{}:", escape(output));
+    for name in &names {
+        rules.push_str(" \\\n  ");
+        rules.push_str(name);
+    }
+    rules.push('\n');
+    for name in &names {
+        rules.push_str(&format!("\n{name}:\n"));
+    }
+    rules
 }
 
 #[cfg(test)]
