@@ -663,7 +663,9 @@ mod tests {
             Err(fs::TryLockError::WouldBlock)
         ));
         drop(guard);
-        other.try_lock().unwrap();
+        // A process that another test is starting can hold a copy of the
+        // descriptor for a moment.
+        other.lock().unwrap();
         drop(other);
         fs::remove_dir_all(root).unwrap();
     }
