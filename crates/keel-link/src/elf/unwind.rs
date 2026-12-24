@@ -569,11 +569,9 @@ pub(super) fn filter(
     if dead.is_empty() {
         return Ok(None);
     }
-    Ok(Some(parsed.compact(
-        data,
-        &dead,
-        &relocs.keys().copied().collect(),
-    )?))
+    Ok(Some(
+        parsed.compact(data, &dead, |at| relocs.contains_key(&at))?,
+    ))
 }
 pub(super) struct FrameOwner {
     pub record: usize,
@@ -615,7 +613,7 @@ impl Frames {
         &self,
         data: &[u8],
         dead: &std::collections::BTreeSet<usize>,
-        relocated: &std::collections::BTreeSet<u64>,
+        relocated: impl Fn(u64) -> bool,
     ) -> Result<Filtered> {
         // CIE offsets come from validated FDEs, not a potentially sparse input
         // index. Store only referenced CIEs and avoid repeated tree insertion
@@ -679,8 +677,8 @@ impl Frames {
                 ranges.next();
             }
             if ranges.peek().is_some_and(|&&(start, _, _)| start <= offset)
-                && !relocated.contains(&offset)
                 && pointer.encoding & 0x70 != 0
+                && !relocated(offset)
                 && data[pointer.offset..pointer.offset + pointer.width()?]
                     .iter()
                     .any(|b| *b != 0)
@@ -886,7 +884,7 @@ mod tests {
                             .map(|(_, (offset, _))| offset)
                             .collect();
                         let expected = compact_reference(&parsed, &data, &dead, &relocated);
-                        let actual = parsed.compact(&data, &dead, &relocated);
+                        let actual = parsed.compact(&data, &dead, |at| relocated.contains(&at));
                         match (actual, expected) {
                             (Ok(actual), Ok(expected)) => {
                                 assert_eq!(actual.data, expected.data);
@@ -923,7 +921,9 @@ mod tests {
                 .collect();
             let relocated = parsed.fields.iter().map(|(offset, _)| offset).collect();
             let expected = compact_reference(&parsed, &data, &dead, &relocated).unwrap();
-            let actual = parsed.compact(&data, &dead, &relocated).unwrap();
+            let actual = parsed
+                .compact(&data, &dead, |at| relocated.contains(&at))
+                .unwrap();
             assert_eq!(actual.data, expected.data);
             assert_eq!(actual.ranges, expected.ranges);
             let mut samples = [Vec::new(), Vec::new()];
@@ -934,7 +934,7 @@ mod tests {
                         let output = if candidate == 0 {
                             compact_reference(&parsed, &data, &dead, &relocated)
                         } else {
-                            parsed.compact(&data, &dead, &relocated)
+                            parsed.compact(&data, &dead, |at| relocated.contains(&at))
                         }
                         .unwrap();
                         black_box(output);

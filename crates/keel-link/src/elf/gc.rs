@@ -119,50 +119,86 @@ impl LiveSections {
 
 /// Original (unit, relocation) indices, including every relocation at a field.
 /// Do not canonicalize here: owner/range validation must precede edge errors.
-struct UnwindRelocations(BTreeMap<(usize, u64), Vec<Key>>);
+/// `(section, offset)` of the field first, so that a binary search finds it.
+struct UnwindRelocations(Vec<((usize, u64), Key)>);
 impl UnwindRelocations {
     fn new(units: &[Unit], frames: &BTreeMap<usize, unwind::Frames>) -> Self {
-        let mut index = BTreeMap::<_, Vec<_>>::new();
+        let mut index = Vec::new();
         if frames.is_empty() {
             return Self(index);
         }
         for (ui, unit) in units.iter().enumerate() {
+            let mut last = (usize::MAX, false);
             for (ri, r) in unit.relocs.iter().enumerate() {
-                if frames.contains_key(&r.section) {
-                    index
-                        .entry((r.section, r.offset))
-                        .or_default()
-                        .push((ui, ri));
+                if last.0 != r.section {
+                    last = (r.section, frames.contains_key(&r.section));
+                }
+                if last.1 {
+                    index.push(((r.section, r.offset), (ui, ri)));
                 }
             }
         }
+        index.sort_unstable();
         Self(index)
     }
 
-    fn offsets(&self, section: usize) -> BTreeSet<u64> {
-        self.0
-            .range((section, 0)..=(section, u64::MAX))
-            .map(|(&(_, offset), _)| offset)
-            .collect()
+    /// The relocations of one section, by offset.
+    fn section(&self, section: usize) -> &[((usize, u64), Key)] {
+        let start = self.0.partition_point(|&((s, _), _)| s < section);
+        let end = self.0.partition_point(|&((s, _), _)| s <= section);
+        &self.0[start..end]
+    }
+
+    fn at(&self, section: usize, offset: u64) -> impl Iterator<Item = Key> {
+        let start = self.0.partition_point(|&(at, _)| at < (section, offset));
+        let same = self.0[start..].iter();
+        same.take_while(move |&&(at, _)| at == (section, offset))
+            .map(|&(_, key)| key)
     }
 
     fn first(&self, section: usize, offset: u64) -> Option<Key> {
-        self.0.get(&(section, offset))?.first().copied()
+        self.at(section, offset).next()
     }
 
     fn edges(&self, section: usize, pc: u64, fields: &[u64]) -> Vec<Key> {
         let mut relocs = Vec::new();
         for &offset in fields {
-            if offset != pc
-                && let Some(indices) = self.0.get(&(section, offset))
-            {
-                relocs.extend_from_slice(indices);
+            if offset != pc {
+                relocs.extend(self.at(section, offset));
             }
         }
         // Field order can differ from relocation order. Preserve the original
         // unit/relocation traversal, including which malformed symbol errs first.
         relocs.sort_unstable();
         relocs
+    }
+}
+
+/// The symbols that each section's relocations refer to, by section.
+struct Edges {
+    starts: Vec<u32>,
+    symbols: Vec<u32>,
+}
+impl Edges {
+    /// `pairs` holds `(section, symbol)`, usually in section order already.
+    fn new(sections: usize, mut pairs: Vec<(u32, u32)>) -> Self {
+        if !pairs.is_sorted_by_key(|&(section, _)| section) {
+            pairs.sort_by_key(|&(section, _)| section);
+        }
+        let mut starts = Vec::with_capacity(sections + 1);
+        for (at, &(section, _)) in pairs.iter().enumerate() {
+            starts.resize(starts.len().max(section as usize + 1), at as u32);
+        }
+        starts.resize(sections + 1, pairs.len() as u32);
+        Self {
+            starts,
+            symbols: pairs.into_iter().map(|(_, symbol)| symbol).collect(),
+        }
+    }
+
+    fn of(&self, section: usize) -> impl Iterator<Item = usize> {
+        let range = self.starts[section] as usize..self.starts[section + 1] as usize;
+        self.symbols[range].iter().map(|&symbol| symbol as usize)
     }
 }
 
@@ -294,7 +330,6 @@ pub(super) fn collect(
         Ok(selected[id].canonical)
     };
     let target = |id: usize| selected[id].target;
-    let mut edges = vec![Vec::<usize>::new(); sections.len()];
     let mut live = LiveSections::new(sections.len());
     let mut symbols = vec![false; selected.len()];
     let mut mark_symbol = |id, live: &mut LiveSections| {
@@ -310,7 +345,7 @@ pub(super) fn collect(
         }
     }
     // Dynamic exports, including common symbols, are roots.
-    for (name, (u, s)) in globals.iter() {
+    for (name, (u, s)) in exports.candidates(globals) {
         let id = lookups[u].get(s).expect("export symbol");
         if exports.contains(name, selected[id].symbol.other) {
             mark_symbol(id, &mut live);
@@ -328,18 +363,34 @@ pub(super) fn collect(
         }
     }
     // Share each group's membership list rather than copying it per member.
+    const RELOCATIONS_PER_WORKER: usize = 1 << 15;
+    let metadata = |section| {
+        frames.contains_key(&section) || sframe.as_ref().is_some_and(|(i, _)| *i == section)
+    };
+    let references = super::parallel_map(
+        units.iter().enumerate().collect(),
+        |(_, unit)| unit.relocs.len(),
+        RELOCATIONS_PER_WORKER,
+        |(ui, unit)| -> Result<Vec<(u32, u32)>> {
+            let mut pairs = Vec::with_capacity(unit.relocs.len());
+            for relocs in unit.relocs.chunk_by(|a, b| a.section == b.section) {
+                if metadata(relocs[0].section) {
+                    continue;
+                }
+                for r in relocs {
+                    pairs.push((r.section as u32, canonical(ui, r.symbol)? as u32));
+                }
+            }
+            Ok(pairs)
+        },
+    );
+    let references = references.into_iter().collect::<Result<Vec<_>>>()?;
+    let edges = Edges::new(sections.len(), references.concat());
     let mut section_groups = vec![Vec::new(); sections.len()];
     let mut groups = Vec::new();
     // SHF_LINK_ORDER sections describe the section they link to.
     let mut dependents = BTreeMap::<usize, Vec<usize>>::new();
-    for (ui, u) in units.iter().enumerate() {
-        for r in &u.relocs {
-            if !frames.contains_key(&r.section)
-                && sframe.as_ref().is_none_or(|(i, _)| *i != r.section)
-            {
-                edges[r.section].push(canonical(ui, r.symbol)?);
-            }
-        }
+    for u in units.iter() {
         for &(section, link) in &u.linked {
             if let (Some(&section), Some(&link)) = (u.sections.get(&section), u.sections.get(&link))
             {
@@ -364,6 +415,7 @@ pub(super) fn collect(
     // personality and FDE LSDA references become edges only from that owner.
     let relocations = UnwindRelocations::new(units, frames);
     let mut owners = BTreeMap::new();
+    let mut owned = Vec::new();
     for (&section, records) in frames.iter() {
         let mut list = Vec::new();
         for unwind::FrameOwner {
@@ -396,12 +448,16 @@ pub(super) fn collect(
             }
             let rebound = target(resolved) != Some(owner);
             for (ui, ri) in relocations.edges(section, pc, &fields) {
-                edges[owner].push(canonical(ui, units[ui].relocs[ri].symbol)?);
+                owned.push((
+                    owner as u32,
+                    canonical(ui, units[ui].relocs[ri].symbol)? as u32,
+                ));
             }
             list.push((record, owner, rebound));
         }
         owners.insert(section, list);
     }
+    let owned = Edges::new(sections.len(), owned);
     // Index actual mappings, not raw ELF indices: sparse input indices must
     // never determine allocation size. A unit may contribute several unwind
     // sections (or several mappings to one), so deduplicate per unit.
@@ -440,7 +496,7 @@ pub(super) fn collect(
         for member in dependents.remove(&section).into_iter().flatten() {
             live.insert(member);
         }
-        for &key in &edges[section] {
+        for key in edges.of(section).chain(owned.of(section)) {
             mark_symbol(key, &mut live);
             let symbol = selected[key].symbol;
             if symbol.section == SymbolSection::Undefined
@@ -468,8 +524,9 @@ pub(super) fn collect(
         // One pass over the globals serves every rewritten section. A scan per
         // section would cost the unwind section count times the global count.
         let exported = exported.get_or_insert_with(|| {
-            globals
-                .iter()
+            exports
+                .candidates(globals)
+                .into_iter()
                 .filter_map(|(name, key)| {
                     let section = target(lookups[key.0].get(key.1).expect("export symbol"))?;
                     let rewritten = owners.contains_key(&section)
@@ -490,9 +547,10 @@ pub(super) fn collect(
         // personality/FDE LSDA edges already belong to live code owners, so
         // consult those edges too before SFrame anchors can be reset/pruned.
         if sframe.as_ref().is_some_and(|(i, _)| *i == section)
-            && live
-                .iter()
-                .any(|owner| edges[owner].iter().any(|&key| target(key) == Some(section)))
+            && live.iter().any(|owner| {
+                let mut keys = edges.of(owner).chain(owned.of(owner));
+                keys.any(|key| target(key) == Some(section))
+            })
         {
             return Err("--gc-sections references into rewritten .sframe are unsupported".into());
         }
@@ -551,8 +609,12 @@ pub(super) fn collect(
             .filter(|(_, owner, _)| !live.contains(owner))
             .map(|(record, _, _)| *record)
             .collect();
-        let relocated = relocations.offsets(section);
-        let mut filtered = frames[&section].compact(&sections[section].data, &dead, &relocated)?;
+        let relocated = relocations.section(section);
+        let mut filtered = frames[&section].compact(&sections[section].data, &dead, |offset| {
+            relocated
+                .binary_search_by_key(&offset, |&((_, at), _)| at)
+                .is_ok()
+        })?;
         // Relocations belong to the unit that owns their source contribution.
         // Retain only in contributing units instead of rescanning every input
         // for each unwind section. No saved relocation index is used after a
@@ -1077,8 +1139,12 @@ mod tests {
         ];
         let frames = BTreeMap::from([(2, unwind::Frames::parse(&[]).unwrap())]);
         let index = UnwindRelocations::new(&units, &frames);
-        assert_eq!(index.offsets(2), BTreeSet::from([16, 32, 40, 48]));
-        assert!(index.offsets(3).is_empty());
+        let offsets = |section| -> BTreeSet<u64> {
+            let relocs = index.section(section).iter();
+            relocs.map(|&((_, offset), _)| offset).collect()
+        };
+        assert_eq!(offsets(2), BTreeSet::from([16, 32, 40, 48]));
+        assert!(offsets(3).is_empty());
         assert_eq!(index.first(2, 32), Some((0, 1)));
         assert_eq!(index.first(2, 48), Some((1, 3)));
         assert_eq!(index.first(2, 24), None);
