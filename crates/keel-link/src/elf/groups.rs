@@ -2,7 +2,7 @@
 //! Signatures name groups independently of symbol binding or resolution.
 use crate::Result;
 use object::read::elf::{ElfFile64, SectionHeader};
-use object::{Object, ObjectSection, ObjectSymbol, RelocationTarget, SymbolSection};
+use object::{Endianness, Object, ObjectSection, ObjectSymbol, RelocationTarget, SymbolSection};
 use std::collections::{BTreeMap, BTreeSet};
 
 type File<'a> = ElfFile64<'a, object::Endianness>;
@@ -46,7 +46,6 @@ pub(super) struct Metadata<'a> {
     groups: Vec<Group<'a>>,
     signature_symbols: BTreeSet<usize>,
     metadata: BTreeSet<usize>,
-    section_names: Vec<Option<Result<&'a str>>>,
     pub symbols: Vec<Symbol<'a>>,
 }
 struct Group<'a> {
@@ -192,14 +191,6 @@ impl<'a> Metadata<'a> {
                 }
             }
         }
-        let mut section_names = Vec::new();
-        for section in file.sections() {
-            let name = section
-                .name()
-                .map_err(|e| crate::Error::from(e.to_string()));
-            section_names.resize_with(section.index().0 + 1, || None);
-            section_names[section.index().0] = Some(name);
-        }
         let mut symbols = Vec::new();
         for symbol in file.symbols() {
             let global = symbol.is_global();
@@ -224,7 +215,6 @@ impl<'a> Metadata<'a> {
             groups,
             signature_symbols,
             metadata,
-            section_names,
             symbols,
         })
     }
@@ -261,19 +251,14 @@ impl<'a> Metadata<'a> {
             }
         }
         if !plan.discarded.is_empty() {
-            for (index, name) in self.section_names.iter().enumerate() {
-                let Some(name) = name else {
-                    continue;
-                };
-                if *name.as_ref().map_err(Clone::clone)? != ".eh_frame"
+            for section in self.file.sections() {
+                let index = section.index().0;
+                if !self.read_only(&section)
                     || plan.discarded.contains(&index)
+                    || section.name().map_err(|e| e.to_string())? != ".eh_frame"
                 {
                     continue;
                 }
-                let section = self
-                    .file
-                    .section_by_index(object::SectionIndex(index))
-                    .map_err(|e| e.to_string())?;
                 if let Some(filtered) =
                     super::unwind::filter(&section, &self.file, &plan.discarded)?
                 {
@@ -309,6 +294,14 @@ impl<'a> Metadata<'a> {
         }
     }
 
+    /// Whether a section's flags fit `.eh_frame` and `.sframe`, the only names
+    /// that matter here. Most sections fail this cheaper test.
+    fn read_only(&self, section: &object::read::elf::ElfSection64<'_, '_, Endianness>) -> bool {
+        let flags = section.elf_section_header().sh_flags(self.file.endian());
+        let kinds = object::elf::SHF_ALLOC | object::elf::SHF_WRITE | object::elf::SHF_EXECINSTR;
+        flags & u64::from(kinds) == u64::from(object::elf::SHF_ALLOC)
+    }
+
     /// Record which symbols the allocated sections refer to.
     fn mark(&self, plan: &mut Plan) -> Result<()> {
         let symbols = self.symbols.last().map_or(0, |s| s.index + 1);
@@ -322,12 +315,10 @@ impl<'a> Metadata<'a> {
             {
                 continue;
             }
-            let name = self.section_names[index]
-                .as_ref()
-                .expect("section name was decoded")
-                .as_ref()
-                .map_err(Clone::clone)?;
             let retained = !plan.discarded.contains(&index);
+            let sframe = retained
+                && self.read_only(&section)
+                && section.name().map_err(|e| e.to_string())? == ".sframe";
             for (offset, relocation) in section.relocations() {
                 if matches!(
                     relocation.flags(),
@@ -338,7 +329,7 @@ impl<'a> Metadata<'a> {
                 let RelocationTarget::Symbol(symbol) = relocation.target() else {
                     continue;
                 };
-                if retained && *name == ".sframe" {
+                if sframe {
                     let target = self.file.symbol_by_index(symbol);
                     let target = target.map_err(|e| e.to_string())?.section();
                     if matches!(target, SymbolSection::Section(i) if plan.discarded.contains(&i.0))

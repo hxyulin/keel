@@ -354,7 +354,7 @@ pub(super) fn collect(
     for (i, s) in sections.iter().enumerate() {
         if s.flags & 0x200000 != 0
             || matches!(
-                s.name.as_str(),
+                &*s.name,
                 ".init" | ".fini" | ".tm_clone_table" | ".note.ABI-tag"
             )
             || matches!(s.kind, 14..=16)
@@ -768,7 +768,7 @@ mod tests {
 
     #[test]
     fn sparse_raw_weak_identity_survives_dense_marking() {
-        let section = |name: &str| Section {
+        let section = |name: &'static str| Section {
             merge: None,
             name: name.into(),
             flags: 6,
@@ -970,7 +970,7 @@ mod tests {
             data.extend_from_slice(&0u64.to_le_bytes());
             data.extend_from_slice(&1u64.to_le_bytes());
         }
-        let section = |name: &str, flags, data: Vec<u8>| Section {
+        let section = |name: &'static str, flags, data: Vec<u8>| Section {
             merge: None,
             name: name.into(),
             flags,

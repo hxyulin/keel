@@ -634,7 +634,7 @@ impl<'a> Dynamic<'a> {
             version_definitions(nodes, options.soname.as_deref().unwrap_or(""), &mut strings)
         });
         let mut headers = Vec::new();
-        let mut add = |name: &str,
+        let mut add = |name: &'static str,
                        kind: u32,
                        flags: u64,
                        alignment: u64,

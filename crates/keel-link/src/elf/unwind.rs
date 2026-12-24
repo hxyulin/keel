@@ -701,7 +701,7 @@ mod tests {
     fn section(offset: u64, size: u64, flags: u64) -> Section<'static> {
         Section {
             merge: None,
-            name: String::new(),
+            name: "".into(),
             flags,
             kind: object::elf::SHT_PROGBITS,
             align: 1,

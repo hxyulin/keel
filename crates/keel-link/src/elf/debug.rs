@@ -15,7 +15,7 @@ use std::collections::HashMap;
 pub(super) struct Input<'a> {
     /// The section index in its input object.
     pub section: usize,
-    pub name: String,
+    pub name: &'a str,
     /// `SHF_MERGE | SHF_STRINGS`, the only flags an output keeps.
     pub flags: u64,
     pub entsize: u64,
@@ -107,7 +107,7 @@ impl<'a> Layout<'a> {
                     Some(index) => index,
                     None => {
                         outputs.push(Output {
-                            name: input.name.clone(),
+                            name: input.name.to_owned(),
                             flags: input.flags,
                             entsize: input.entsize,
                             align: 1,

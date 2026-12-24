@@ -1071,7 +1071,7 @@ mod tests {
             })
             .unwrap();
         let table = Table::parse(&single.bytes).unwrap();
-        let section = |name: &str| Section {
+        let section = |name: &'static str| Section {
             merge: None,
             name: name.into(),
             flags: 6,

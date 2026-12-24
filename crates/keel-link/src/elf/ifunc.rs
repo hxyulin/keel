@@ -46,7 +46,7 @@ impl Plan {
                 }
                 // Unwind addresses describe the original code. Rebinding
                 // them to a stub would give its bytes the resolver's range.
-                if matches!(sections[r.section].name.as_str(), ".eh_frame" | ".sframe") {
+                if matches!(&*sections[r.section].name, ".eh_frame" | ".sframe") {
                     return Err(format!(
                         "unsupported IFUNC reference in {}",
                         sections[r.section].name
@@ -89,7 +89,7 @@ impl Plan {
                 format!("static IFUNC requires startup references to {START} and {END}").into(),
             );
         }
-        let mut add = |name: &str, kind, flags, stride| -> Result<usize> {
+        let mut add = |name: &'static str, kind, flags, stride| -> Result<usize> {
             if sections.iter().any(|s| s.name == name) {
                 return Err(
                     format!("input section {name} conflicts with static IFUNC layout").into(),

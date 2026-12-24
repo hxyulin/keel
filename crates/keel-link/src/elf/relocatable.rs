@@ -92,8 +92,8 @@ pub fn link_jit(
         bytes: input.bytes,
     }));
     requests.push(Request::EndGroup);
-    let (inputs, libraries, _) = input::prepare_requests(&requests, entry, available)?;
-    link_prepared(&super::Prepared { inputs, libraries }, machine)
+    let (prepared, _) = input::prepare_requests(&requests, entry, available)?;
+    link_prepared(&prepared, machine)
 }
 
 /// Partially link an ordered selection prepared without an executable entry.

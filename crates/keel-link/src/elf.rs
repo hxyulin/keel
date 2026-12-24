@@ -312,7 +312,7 @@ pub struct Executable {
 /// An output section. Input sections borrow their bytes until a phase rewrites them.
 struct Section<'a> {
     merge: Option<(u64, bool)>,
-    name: String,
+    name: Cow<'a, str>,
     flags: u64,
     kind: u32,
     align: u64,
@@ -503,6 +503,7 @@ fn end(n: u64, size: u64) -> Result<u64> {
 pub(crate) struct Prepared<'a> {
     inputs: Vec<input::Named<'a>>,
     libraries: Vec<dynamic::Library<'a>>,
+    names: input::Names<'a>,
 }
 
 struct ResolvedOptions {
@@ -573,7 +574,8 @@ pub fn link(inputs: &[Input<'_>], options: Options) -> Result<Executable> {
     }
     let resolved = resolve_options(options)?;
     let undefined = resolved.options.demanded();
-    let prepared = input::prepare(inputs, &resolved.options.entry, &undefined)?;
+    let entry = resolved.options.entry.clone();
+    let prepared = input::prepare(inputs, &entry, &undefined)?;
     link_prepared(&prepared, resolved)
 }
 
@@ -602,20 +604,19 @@ pub fn link_selected(selection: &Selection<'_>, options: Options) -> Result<Exec
 /// a number, which `Symbol::id` holds, so a lookup from a symbol needs no hash.
 #[derive(Default)]
 struct Globals<'a> {
-    ids: crate::fx::Map<&'a str, u32>,
-    names: Vec<&'a str>,
+    names: input::Names<'a>,
     /// Absent for a name that is only referenced or was collected.
     definitions: Vec<Option<(u32, u32)>>,
 }
 
 impl<'a> Globals<'a> {
+    fn new(names: input::Names<'a>) -> Self {
+        let definitions = vec![None; names.list().len()];
+        Self { names, definitions }
+    }
     fn id(&mut self, name: &'a str) -> u32 {
-        let next = self.names.len() as u32;
-        let id = *self.ids.entry(name).or_insert(next);
-        if id == next {
-            self.names.push(name);
-            self.definitions.push(None);
-        }
+        let id = self.names.id(name);
+        self.definitions.resize(self.names.list().len(), None);
         id
     }
     fn at(&self, id: u32) -> Option<(usize, usize)> {
@@ -629,12 +630,12 @@ impl<'a> Globals<'a> {
         }
     }
     fn get(&self, name: &str) -> Option<(usize, usize)> {
-        self.at(*self.ids.get(name)?)
+        self.at(self.names.get(name)?)
     }
     /// The definition with the name as the inputs hold it.
     fn entry(&self, name: &str) -> Option<(&'a str, (usize, usize))> {
-        let id = *self.ids.get(name)?;
-        Some((self.names[id as usize], self.at(id)?))
+        let id = self.names.get(name)?;
+        Some((self.names.list()[id as usize], self.at(id)?))
     }
     fn contains_key(&self, name: &str) -> bool {
         self.get(name).is_some()
@@ -651,7 +652,7 @@ impl<'a> Globals<'a> {
     }
     /// The defined names in the order the inputs first mention them.
     fn iter(&self) -> impl Iterator<Item = (&'a str, (usize, usize))> {
-        let definitions = self.names.iter().zip(&self.definitions);
+        let definitions = self.names.list().iter().zip(&self.definitions);
         definitions.filter_map(|(&name, key)| {
             let (unit, symbol) = (*key)?;
             Some((name, (unit as usize, symbol as usize)))
@@ -751,7 +752,7 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
     if parsed.gnu_symbols && script.is_some() {
         return Err("GNU IFUNC and UNIQUE definitions are unsupported with linker scripts".into());
     }
-    let (mut globals, mut commons) = resolve_globals(&mut parsed.units)?;
+    let (mut globals, mut commons) = resolve_globals(&mut parsed.units, prepared.names.clone())?;
     defsym::apply(&options.defined, &mut parsed.units, &mut globals)?;
     let versions = policy.apply(&mut parsed.units, &globals)?;
     if let Some(script) = script {
@@ -1239,7 +1240,7 @@ impl<'a> Parsed<'a> {
             if group_plan.discarded.contains(&section.index().0) {
                 continue;
             }
-            let name = section.name().map_err(|e| e.to_string())?.to_owned();
+            let name = section.name().map_err(|e| e.to_string())?;
             let original_data = section.data().map_err(|e| e.to_string())?;
             let (data, input_size) =
                 input.section_contents(section.index().0, original_data, section.size());
@@ -1346,7 +1347,7 @@ impl<'a> Parsed<'a> {
                 return Err(".eh_frame requires PROGBITS or SHT_X86_64_UNWIND, SHF_ALLOC only, and no entry size".into());
             }
             if sh_flags & 2 == 0 {
-                if metadata_section(&name) && kind == object::elf::SHT_PROGBITS {
+                if metadata_section(name) && kind == object::elf::SHT_PROGBITS {
                     if let Ok(input) = debug_input(&section, name, data, sh_flags, kind, arm) {
                         unit.debug.push(input);
                     }
@@ -1496,7 +1497,7 @@ impl<'a> Parsed<'a> {
             sections.push(Section {
                 merge: (sh_flags & 0x10 != 0)
                     .then_some((raw.sh_entsize(file.endian()), sh_flags & 0x20 != 0)),
-                name,
+                name: Cow::Borrowed(name),
                 flags: sh_flags & 0x200407,
                 kind,
                 align: alignment,
@@ -1629,7 +1630,7 @@ impl<'a> Parsed<'a> {
                 size: s.size(),
                 info,
                 other,
-                id: UNBOUND,
+                id: input.ids.get(s.index().0).copied().unwrap_or(UNBOUND),
             };
             if let Some(index) = symbol.section.index() {
                 let section = file.section_by_index(index).map_err(|e| e.to_string())?;
@@ -1671,7 +1672,7 @@ fn metadata_section(name: &str) -> bool {
 /// cannot be kept.
 fn debug_input<'a>(
     section: &object::read::elf::ElfSection64<'a, '_, object::Endianness>,
-    name: String,
+    name: &'a str,
     data: &'a [u8],
     flags: u64,
     kind: u32,
@@ -1743,20 +1744,21 @@ fn debug_input<'a>(
 /// Choose the definition each global name binds to, as `(unit, symbol)`, and
 /// the largest size and alignment requested for each common symbol. The chosen
 /// definition gets the most constraining visibility of all symbols of its name.
-fn resolve_globals<'a>(units: &mut [Unit<'a>]) -> Result<(Globals<'a>, Commons<'a>)> {
-    let mut globals = Globals::default();
+fn resolve_globals<'a>(
+    units: &mut [Unit<'a>],
+    names: input::Names<'a>,
+) -> Result<(Globals<'a>, Commons<'a>)> {
+    let mut globals = Globals::new(names);
     let mut commons: Commons = BTreeMap::new();
     let mut visibility: Vec<u8> = Vec::new();
-    let mut ids = Vec::new();
     for (ui, u) in units.iter().enumerate() {
         for (si, s) in u.symbols.iter() {
             if !s.global() {
                 continue;
             }
-            let id = globals.id(s.name);
-            ids.push(id);
+            let id = s.id;
             if s.other & 3 != 0 {
-                visibility.resize(globals.names.len(), 0);
+                visibility.resize(globals.definitions.len(), 0);
                 let merged = &mut visibility[id as usize];
                 *merged = merge_visibility(*merged, s.other);
             }
@@ -1792,12 +1794,6 @@ fn resolve_globals<'a>(units: &mut [Unit<'a>]) -> Result<(Globals<'a>, Commons<'
                 }
             }
             globals.set(id, (ui, si));
-        }
-    }
-    let mut ids = ids.into_iter();
-    for unit in &mut *units {
-        for symbol in unit.symbols.values_mut().filter(|s| s.global()) {
-            symbol.id = ids.next().expect("numbered global");
         }
     }
     for (id, visibility) in visibility.into_iter().enumerate().filter(|(_, v)| *v != 0) {
@@ -3522,7 +3518,7 @@ impl<'a> Placed<'a> {
             }
         }
         // Linker-defined section bounds are hidden too, and absent from .dynsym.
-        let mut referenced = vec![false; globals.names.len()];
+        let mut referenced = vec![false; globals.definitions.len()];
         for s in units.iter().flat_map(|u| u.symbols.values()) {
             if s.id != UNBOUND && s.section == SymbolSection::Undefined {
                 referenced[s.id as usize] = true;
@@ -3530,9 +3526,9 @@ impl<'a> Placed<'a> {
         }
         for (name, &(index, value)) in *linker_symbols {
             if !globals
-                .ids
-                .get(name.as_str())
-                .is_some_and(|&id| referenced[id as usize])
+                .names
+                .get(name)
+                .is_some_and(|id| referenced[id as usize])
             {
                 continue;
             }
