@@ -971,6 +971,21 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
     Ok(Executable { bytes, warnings })
 }
 
+/// The most threads one phase uses. The phases read inputs and fill new memory,
+/// so more threads add page faults and allocator arenas but no speed.
+const MAX_WORKERS: usize = 8;
+
+fn parallel_map<T: Send, R: Send>(
+    items: Vec<T>,
+    cost: impl Fn(&T) -> usize,
+    grain: usize,
+    apply: impl Fn(T) -> R + Sync,
+) -> Vec<R> {
+    let total = items.iter().map(&cost).fold(0, usize::saturating_add);
+    let workers = crate::parallel::workers(total, grain).min(MAX_WORKERS);
+    crate::parallel::map_with_workers(items, cost, workers, apply)
+}
+
 /// Parse and validate every input object. Output section indices are assigned
 /// in input order.
 fn parse_units<'a, 'data: 'a>(inputs: &'a [input::Named<'data>], arm: bool) -> Result<Parsed<'a>> {
@@ -979,7 +994,7 @@ fn parse_units<'a, 'data: 'a>(inputs: &'a [input::Named<'data>], arm: bool) -> R
     // each object alone, in parallel for large links, then renumber and
     // check while absorbing them in input order.
     const BYTES_PER_WORKER: usize = 1 << 20;
-    let alone = crate::parallel::map(
+    let alone = parallel_map(
         inputs.iter().collect(),
         |input| input.bytes.len(),
         BYTES_PER_WORKER,
@@ -2912,7 +2927,7 @@ impl<'a> Placed<'a> {
                 bytes,
             });
         }
-        let results = crate::parallel::map(
+        let results = parallel_map(
             jobs,
             |job| {
                 job.sections
