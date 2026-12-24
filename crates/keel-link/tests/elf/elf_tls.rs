@@ -622,9 +622,14 @@ fn scripts_preserve_tbss_and_reject_invalid_template_layouts() {
 
 #[test]
 fn canonical_general_dynamic_relaxes_without_a_resolver() {
-    for imported in [false, true] {
+    // A PLT32 call, and a GOTPCRELX one as -fno-plt emits it.
+    let calls = [("0x66,0x66,0x48,0xe8", 4u32), ("0x66,0x48,0xff,0x15", 41)];
+    for (imported, (call, kind)) in [false, true]
+        .into_iter()
+        .flat_map(|i| calls.map(|c| (i, c)))
+    {
         let mut input = object(&format!(
-            ".text\n.globl _start\n_start:\n.byte 0x66,0x48,0x8d,0x3d\n.long tls-4\n.byte 0x66,0x66,0x48,0xe8\n.long __tls_get_addr-4\nret\n.type tls,@tls_object\n.globl tls\n{}",
+            ".text\n.globl _start\n_start:\n.byte 0x66,0x48,0x8d,0x3d\n.long tls-4\n.byte {call}\n.long __tls_get_addr-4\nret\n.type tls,@tls_object\n.globl tls\n{}",
             if imported {
                 ""
             } else {
@@ -639,7 +644,7 @@ fn canonical_general_dynamic_relaxes_without_a_resolver() {
             .unwrap()
             .0 as usize;
         input[at + 8..at + 12].copy_from_slice(&19u32.to_le_bytes());
-        input[at + 32..at + 36].copy_from_slice(&4u32.to_le_bytes());
+        input[at + 32..at + 36].copy_from_slice(&kind.to_le_bytes());
         let mut malformed = input.clone();
         let f = object::File::parse(input.as_slice()).unwrap();
         let text = f.section_by_name(".text").unwrap().file_range().unwrap().0 as usize;
@@ -684,32 +689,37 @@ fn canonical_general_dynamic_relaxes_without_a_resolver() {
 
 #[test]
 fn canonical_local_dynamic_relaxes_without_a_resolver() {
-    let mut input = object(
-        ".text\n.globl _start\n_start:\n.byte 0x48,0x8d,0x3d\n.long tls-4\n.byte 0xe8\n.long __tls_get_addr-4\n.byte 0x48,0x8d,0x80\n.long tls\nret\n.section .tdata,\"awT\",@progbits\n.globl tls\n.type tls,@tls_object\ntls: .quad 73\n",
-    );
-    let f = object::File::parse(input.as_slice()).unwrap();
-    let at = f
-        .section_by_name(".rela.text")
-        .unwrap()
-        .file_range()
-        .unwrap()
-        .0 as usize;
-    let text = f.section_by_name(".text").unwrap().file_range().unwrap().0 as usize;
-    for (i, kind) in [20u32, 4, 21].into_iter().enumerate() {
-        input[at + i * 24 + 8..at + i * 24 + 12].copy_from_slice(&kind.to_le_bytes());
+    // A PLT32 call, and a GOTPCRELX one as -fno-plt emits it.
+    let calls: [(&str, u32, &[u8]); 2] = [
+        ("0xe8", 4, &[0x66, 0x66, 0x90]),
+        ("0xff,0x15", 41, &[0x0f, 0x1f, 0x40, 0x00]),
+    ];
+    for (call, kind, padding) in calls {
+        let mut input = object(&format!(
+            ".text\n.globl _start\n_start:\n.byte 0x48,0x8d,0x3d\n.long tls-4\n.byte {call}\n.long __tls_get_addr-4\n.byte 0x48,0x8d,0x80\n.long tls\nret\n.section .tdata,\"awT\",@progbits\n.globl tls\n.type tls,@tls_object\ntls: .quad 73\n"
+        ));
+        let f = object::File::parse(input.as_slice()).unwrap();
+        let at = f
+            .section_by_name(".rela.text")
+            .unwrap()
+            .file_range()
+            .unwrap()
+            .0 as usize;
+        let text = f.section_by_name(".text").unwrap().file_range().unwrap().0 as usize;
+        for (i, kind) in [20, kind, 21].into_iter().enumerate() {
+            input[at + i * 24 + 8..at + i * 24 + 12].copy_from_slice(&kind.to_le_bytes());
+        }
+        let mut malformed = input.clone();
+        malformed[text] = 0x90;
+        assert!(link(&[malformed]).unwrap_err().contains("__tls_get_addr"));
+        let exe = link(&[input]).unwrap();
+        let f = object::File::parse(exe.bytes.as_slice()).unwrap();
+        let code = f.section_by_name(".text").unwrap().data().unwrap();
+        let code = code.strip_prefix(padding).unwrap();
+        assert_eq!(&code[..9], &[0x64, 0x48, 0x8b, 0x04, 0x25, 0, 0, 0, 0]);
+        assert_eq!(i32::from_le_bytes(code[12..16].try_into().unwrap()), -8);
+        assert!(f.symbols().all(|s| s.name().unwrap() != "__tls_get_addr"));
     }
-    let mut malformed = input.clone();
-    malformed[text] = 0x90;
-    assert!(link(&[malformed]).unwrap_err().contains("__tls_get_addr"));
-    let exe = link(&[input]).unwrap();
-    let f = object::File::parse(exe.bytes.as_slice()).unwrap();
-    let code = f.section_by_name(".text").unwrap().data().unwrap();
-    assert_eq!(
-        &code[..12],
-        &[0x66, 0x66, 0x90, 0x64, 0x48, 0x8b, 0x04, 0x25, 0, 0, 0, 0]
-    );
-    assert_eq!(i32::from_le_bytes(code[15..19].try_into().unwrap()), -8);
-    assert!(f.symbols().all(|s| s.name().unwrap() != "__tls_get_addr"));
 }
 
 #[test]

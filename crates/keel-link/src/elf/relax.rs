@@ -199,6 +199,7 @@ enum TlsModel {
 
 struct TlsPair {
     start: usize,
+    end: usize,
     call: usize,
     resolver: usize,
 }
@@ -211,19 +212,28 @@ fn tls_pair(
     model: TlsModel,
 ) -> Option<TlsPair> {
     let r = &unit.relocs[index];
-    let (setup, invoke): (&[u8], &[u8]) = match model {
-        TlsModel::GeneralDynamic => (&[0x66, 0x48, 0x8d, 0x3d], &[0x66, 0x66, 0x48, 0xe8]),
-        TlsModel::LocalDynamic => (&[0x48, 0x8d, 0x3d], &[0xe8]),
+    // The call goes to `__tls_get_addr` or, with -fno-plt, through its GOT slot.
+    type Bytes = &'static [u8];
+    let (setup, direct, indirect): (Bytes, Bytes, Bytes) = match model {
+        TlsModel::GeneralDynamic => (
+            &[0x66, 0x48, 0x8d, 0x3d],
+            &[0x66, 0x66, 0x48, 0xe8],
+            &[0x66, 0x48, 0xff, 0x15],
+        ),
+        TlsModel::LocalDynamic => (&[0x48, 0x8d, 0x3d], &[0xe8], &[0xff, 0x15]),
     };
     let section = &sections[r.section];
     if r.addend != -4 || section.flags & u64::from(elf::SHF_EXECINSTR) == 0 {
         return None;
     }
     let start = r.offset.checked_sub(setup.len() as u64)?;
+    let code = section.data.get(start as usize..)?;
+    let rest = code.strip_prefix(setup)?.get(4..)?;
+    let through_got = rest.starts_with(indirect);
+    let invoke = if through_got { indirect } else { direct };
     let call_offset = r.offset + 4 + invoke.len() as u64;
     let end = call_offset + 4;
-    let code = section.data.get(start as usize..end as usize)?;
-    if !code.starts_with(setup) || !code[setup.len() + 4..].starts_with(invoke) {
+    if !rest.starts_with(invoke) || end > section.data.len() as u64 {
         return None;
     }
     // Only the setup and the call may have relocations.
@@ -234,12 +244,19 @@ fn tls_pair(
     let resolver = &unit.relocs[call];
     let valid = resolver.offset == call_offset
         && resolver.addend == -4
-        && matches!(resolver.kind, elf::R_X86_64_PLT32 | elf::R_X86_64_PC32)
+        && match resolver.kind {
+            elf::R_X86_64_PLT32 | elf::R_X86_64_PC32 => !through_got,
+            elf::R_X86_64_GOTPCREL | elf::R_X86_64_GOTPCRELX | elf::R_X86_64_REX_GOTPCRELX => {
+                through_got
+            }
+            _ => false,
+        }
         && unit.symbols.get(&resolver.symbol).is_some_and(|s| {
             s.global() && s.name == "__tls_get_addr" && s.section == SymbolSection::Undefined
         });
     valid.then_some(TlsPair {
         start: start as usize,
+        end: end as usize,
         call,
         resolver: resolver.symbol,
     })
@@ -389,10 +406,14 @@ fn tls_local(sections: &mut [Section], units: &mut [Unit], uses: &[TlsUse]) {
         for (index, pair) in edits {
             // Padding followed by mov %fs:0,%rax leaves the thread pointer as
             // the base for the converted TPOFF relocations.
-            let start = pair.start;
-            let code = &mut sections[unit.relocs[index].section].data.to_mut()[start..start + 12];
-            code[..3].copy_from_slice(&[0x66, 0x66, 0x90]);
-            code[3..].copy_from_slice(&LOAD_THREAD_POINTER);
+            let section = &mut sections[unit.relocs[index].section];
+            let code = &mut section.data.to_mut()[pair.start..pair.end];
+            let (padding, load) = code.split_at_mut(code.len() - LOAD_THREAD_POINTER.len());
+            padding.copy_from_slice(match padding.len() {
+                3 => &[0x66, 0x66, 0x90],
+                _ => &[0x0f, 0x1f, 0x40, 0x00],
+            });
+            load.copy_from_slice(&LOAD_THREAD_POINTER);
             consumed.relocations.insert(index);
             consumed.call(&pair);
         }

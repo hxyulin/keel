@@ -891,6 +891,7 @@ executable definitions and initial-exec for imports. The rewrite preserves
 instruction sizes and removes the resolver call. Canonical x86-64 LD LEA/call
 sequences relax to a thread-pointer load, with DTPOFF32/64 users converted to
 TPOFF32/64. This conversion requires every LD sequence in the object to match.
+The call may be direct or, as `-fno-plt` emits it, go through the GOT.
 Other sequences and AArch64 accesses retain their resolver requirements.
 
 x86-64 accepts TPOFF32/64, DTPOFF32/64, GOTTPOFF, TLSGD, TLSLD,
