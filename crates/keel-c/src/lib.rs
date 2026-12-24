@@ -227,6 +227,9 @@ pub struct LanguageOptions {
     pub deferred_constant_queries: bool,
     /// Share large regions before expanding repeated mandatory inline calls.
     pub share_inline_regions: bool,
+    /// Emit functions in the order of their definitions, not of their first
+    /// use, so that changing one call does not move other functions.
+    pub definition_order: bool,
     /// Require an explicit type specifier on declarations.
     pub error_implicit_int: bool,
     /// Require parameter types in function declarators.

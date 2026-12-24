@@ -633,6 +633,38 @@ fn unused_internal_definitions_are_dropped() {
     assert_eq!(decls, ["puts"]);
 }
 
+/// With the option, functions keep the order of their definitions, whatever
+/// calls or declares them first.
+#[test]
+fn definition_order_does_not_depend_on_calls() {
+    let names = |body: &str, definition_order| {
+        let module = keel_c::compile_with_language(
+            &format!(
+                "static int c(void);\nint main(void);\n\
+                 static int a(void) {{ return 1; }}\n\
+                 static int b(void) {{ return c(); }}\n\
+                 int main(void) {{ {body} }}\n\
+                 static int c(void) {{ return 3; }}\n"
+            ),
+            "order.c",
+            keel_c::Options::default(),
+            keel_c::FunctionBinding::default(),
+            keel_c::LibraryBuiltins::hosted(),
+            keel_c::LanguageOptions {
+                definition_order,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let names = module.functions.into_iter().map(|f| f.name);
+        names.collect::<Vec<_>>()
+    };
+    for body in ["return a() + b() + c();", "return c() + b() + a();"] {
+        assert_eq!(names(body, true), ["a", "b", "main", "c"], "{body}");
+        assert_eq!(names(body, false)[0], "main", "{body}");
+    }
+}
+
 /// All fixed-type overflow families preserve the result store on both
 /// backends, even when optimization runs.
 #[test]

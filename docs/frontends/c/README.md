@@ -200,6 +200,9 @@ unit's frontend serially.
 Workers lower function bodies against the complete declaration tables.
 The translation unit's reachability walk still controls emission order,
 including the interning of strings, initializer bytes and debug information.
+`LanguageOptions::definition_order` then sorts the functions by definition,
+so an edit that adds or removes a call does not move other functions. `keel cc`
+sets it with `-flto-partition=balanced`.
 Calls and addresses that depend on an unprototyped declaration's first call
 are lowered during that walk. Worker count does not change the emitted
 module or diagnostic order.

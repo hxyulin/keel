@@ -93,6 +93,8 @@ pub struct Gen<'p> {
     preserve_memory_faults: bool,
     constant_query_marker: Option<&'p str>,
     share_inline_regions: bool,
+    /// Sort functions by definition. See [`crate::LanguageOptions`].
+    definition_order: bool,
     branch_hints: keel_opt::InlineBranchHints,
     error_return_type: bool,
     warn_return_type: bool,
@@ -133,6 +135,7 @@ impl<'p> Gen<'p> {
         self.optimized_debug = self.debug && language.optimized_debug;
         self.preserve_memory_faults = language.preserve_memory_faults;
         self.share_inline_regions = language.share_inline_regions && !self.debug;
+        self.definition_order = language.definition_order;
         self.error_return_type = language.error_return_type;
         self.warn_return_type = language.warn_return_type;
         self.warn_implicit_fallthrough = language.warn_implicit_fallthrough;
@@ -189,6 +192,7 @@ impl<'p> Gen<'p> {
             preserve_memory_faults: false,
             constant_query_marker: None,
             share_inline_regions: false,
+            definition_order: false,
             branch_hints: Default::default(),
             error_return_type: false,
             warn_return_type: false,
@@ -507,11 +511,12 @@ impl<'p> Gen<'p> {
         // Registration order follows definitions, not the first (possibly
         // forward) declaration or the worklist's dependency traversal. IR and
         // object writers use function layout order for lifecycle arrays.
-        if self
-            .module
-            .functions
-            .iter()
-            .any(|f| f.attrs.constructor || f.attrs.destructor)
+        if self.definition_order
+            || self
+                .module
+                .functions
+                .iter()
+                .any(|f| f.attrs.constructor || f.attrs.destructor)
         {
             let definition_order: HashMap<_, _> = self
                 .p
@@ -519,9 +524,13 @@ impl<'p> Gen<'p> {
                 .iter()
                 .filter_map(|g| g.func.map(|index| (g.symbol, index)))
                 .collect();
-            self.module
-                .functions
-                .sort_by_key(|f| definition_order[f.name.as_str()]);
+            // Generated helpers have no definition and go last.
+            self.module.functions.sort_by_key(|f| {
+                definition_order
+                    .get(f.name.as_str())
+                    .copied()
+                    .unwrap_or(usize::MAX)
+            });
         }
         // An address-only import can precede the first call, even in another
         // function. Complete those unspecified signatures after all bodies have

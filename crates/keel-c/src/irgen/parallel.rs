@@ -169,6 +169,7 @@ impl<'p> Gen<'p> {
             preserve_memory_faults: self.preserve_memory_faults,
             constant_query_marker: self.constant_query_marker,
             share_inline_regions: self.share_inline_regions,
+            definition_order: self.definition_order,
             error_return_type: self.error_return_type,
             warn_return_type: self.warn_return_type,
             warn_implicit_fallthrough: self.warn_implicit_fallthrough,
