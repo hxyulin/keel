@@ -1093,6 +1093,8 @@ fn parse_units<'a, 'data: 'a>(inputs: &'a [input::Named<'data>], arm: bool) -> R
         },
     );
     let mut parsed = Parsed::empty();
+    let count = |object: &Option<(Parsed, _, _)>| object.as_ref().map_or(0, |o| o.0.sections.len());
+    parsed.sections.reserve(alone.iter().map(count).sum());
     for object in alone {
         let Some((alone, unit, properties)) = object else {
             return parse_units_serially(inputs, arm);
@@ -1200,12 +1202,20 @@ impl<'a> Parsed<'a> {
         // object ignores REL/RELA tables not linked to its chosen symbol
         // table (and sh_info=0). Validate every association before consuming
         // notes or trusting its per-section relocation iterators.
+        let mut allocated = 0;
+        let mut relocated = 0;
         for section in file.sections() {
             let raw = section.elf_section_header();
+            let kept = |section: &object::read::elf::ElfSection64<'_, '_, object::Endianness>| {
+                let flags = section.elf_section_header().sh_flags(file.endian());
+                flags & u64::from(object::elf::SHF_ALLOC) != 0
+                    && !group_plan.discarded.contains(&section.index().0)
+            };
             if !matches!(
                 raw.sh_type(file.endian()),
                 object::elf::SHT_REL | object::elf::SHT_RELA
             ) {
+                allocated += usize::from(kept(&section));
                 continue;
             }
             let name = section.name().map_err(|e| e.to_string())?;
@@ -1227,12 +1237,17 @@ impl<'a> Parsed<'a> {
             {
                 return Err(format!("unsupported relocation table {name} sh_info {info}").into());
             }
+            if kept(&target) {
+                // Bounded by the file, whatever the header says.
+                relocated += section.data().map_or(0, <[u8]>::len) / 24;
+            }
         }
+        sections.reserve(allocated);
         let mut unit = Unit {
             name: input.name.clone(),
             sections: Slots::default(),
-            symbols: Slots::default(),
-            relocs: Vec::new(),
+            symbols: Slots::with_bound(input.ids.len()),
+            relocs: Vec::with_capacity(relocated),
             consumed_properties: BTreeSet::new(),
             groups: group_plan.membership.clone(),
             debug: Vec::new(),

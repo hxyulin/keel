@@ -18,6 +18,13 @@ impl<T> Default for Slots<T> {
 }
 
 impl<T> Slots<T> {
+    /// Room for the keys below `bound`.
+    pub fn with_bound(bound: usize) -> Self {
+        Self {
+            slots: Vec::with_capacity(bound),
+            len: 0,
+        }
+    }
     pub fn len(&self) -> usize {
         self.len
     }
