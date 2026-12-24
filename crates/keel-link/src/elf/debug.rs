@@ -7,8 +7,10 @@
 //! SHF_STRINGS` sections such as `.debug_str` are stored once. Debug
 //! relocations neither extract archive members nor keep sections alive; a
 //! field whose target was discarded holds a tombstone instead of an address.
+//! Compressed inputs are inflated first, and the output is uncompressed.
 use super::{Reloc, Unit, string};
 use crate::Result;
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 /// One input section, kept until the output is written.
@@ -20,7 +22,11 @@ pub(super) struct Input<'a> {
     pub flags: u64,
     pub entsize: u64,
     pub align: u64,
-    pub data: &'a [u8],
+    /// The contents, or a zlib stream until [`inflate`] when `compressed`.
+    pub data: Cow<'a, [u8]>,
+    pub compressed: bool,
+    /// The size of the uncompressed contents.
+    pub size: u64,
     /// Relocations, whose `section` field is unused.
     pub relocs: Vec<Reloc>,
 }
@@ -30,6 +36,65 @@ impl Input<'_> {
     pub fn debug_info(&self) -> bool {
         self.name.starts_with(".debug")
     }
+}
+
+/// The zlib stream, uncompressed size and alignment of a section with
+/// `SHF_COMPRESSED`.
+pub(super) fn compression(data: &[u8]) -> std::result::Result<(&[u8], u64, u64), String> {
+    let (header, stream) = data
+        .split_at_checked(24)
+        .ok_or("has no compression header")?;
+    let word = |at: usize| u64::from_le_bytes(header[at..at + 8].try_into().unwrap());
+    match word(0) as u32 {
+        object::elf::ELFCOMPRESS_ZLIB => {}
+        object::elf::ELFCOMPRESS_ZSTD => return Err("is compressed with zstd, not zlib".into()),
+        kind => return Err(format!("has unknown compression type {kind}")),
+    }
+    // Deflate shrinks data at most 1032 times, so a larger size is wrong and
+    // must not be allocated.
+    if word(8) > stream.len() as u64 * 1032 {
+        return Err("has an invalid uncompressed size".into());
+    }
+    Ok((stream, word(8), word(16)))
+}
+
+/// Replace compressed contents. Like any other debug section that cannot be
+/// kept, one that does not inflate drops its unit's debug sections with a
+/// warning.
+pub(super) fn inflate(units: &mut [Unit], warnings: &mut Vec<String>) {
+    const BYTES_PER_WORKER: usize = 1 << 20;
+    let units = units
+        .iter_mut()
+        .filter(|unit| unit.debug.iter().any(|d| d.compressed));
+    let failures = super::parallel_map(
+        units.collect(),
+        |unit| unit.debug.iter().map(|d| d.data.len()).sum(),
+        BYTES_PER_WORKER,
+        |unit| {
+            for input in unit.debug.iter_mut().filter(|input| input.compressed) {
+                let mut contents = vec![0; input.size as usize];
+                let stream = std::iter::once(&*input.data);
+                let size = miniz_oxide::inflate::decompress_slice_iter_to_slice(
+                    &mut contents,
+                    stream,
+                    true,
+                    false,
+                );
+                if size != Ok(contents.len()) {
+                    let name = input.name;
+                    unit.debug.retain(|input| !input.debug_info());
+                    return Some(format!(
+                        "{}: omitted debug sections: {name} has invalid compressed contents",
+                        unit.name
+                    ));
+                }
+                input.data = contents.into();
+                input.compressed = false;
+            }
+            None
+        },
+    );
+    warnings.extend(failures.into_iter().flatten());
 }
 
 /// Whether a debug section relocation of `kind` can be applied.
@@ -97,7 +162,7 @@ fn splittable(input: &Input) -> bool {
 }
 
 impl<'a> Layout<'a> {
-    pub fn new(units: &[Unit<'a>]) -> Self {
+    pub fn new(units: &'a [Unit<'_>]) -> Self {
         let mut outputs: Vec<Output> = Vec::new();
         let mut assigned = Vec::with_capacity(units.len());
         for unit in units {
@@ -136,7 +201,7 @@ impl<'a> Layout<'a> {
                 let output = &mut outputs[index];
                 let Some(Pool { bytes: pool, seen }) = &mut output.strings else {
                     let offset = output.size.next_multiple_of(input.align);
-                    output.size = offset + input.data.len() as u64;
+                    output.size = offset + input.size;
                     placed.push((index, Placement::Copied(offset)));
                     continue;
                 };
@@ -178,9 +243,9 @@ impl<'a> Layout<'a> {
     /// output section `name`.
     pub fn inputs<'b>(
         &'b self,
-        units: &'b [Unit<'a>],
+        units: &'b [Unit<'_>],
         name: &'b str,
-    ) -> impl Iterator<Item = (u64, &'b Input<'a>, &'b str)> {
+    ) -> impl Iterator<Item = (u64, &'b Input<'b>, &'b str)> {
         units
             .iter()
             .zip(&self.placement)
@@ -232,7 +297,7 @@ impl<'a> Layout<'a> {
             for (input, (output, placement)) in unit.debug.iter().zip(&self.placement[ui]) {
                 if let Placement::Copied(offset) = placement {
                     let at = starts[*output] + *offset as usize;
-                    bytes[at..at + input.data.len()].copy_from_slice(input.data);
+                    bytes[at..at + input.data.len()].copy_from_slice(&input.data);
                 }
             }
             let relocs = unit.debug.iter().enumerate();

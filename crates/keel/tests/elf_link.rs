@@ -1540,6 +1540,8 @@ fn a_link_named_ld_answers_what_build_tools_ask() {
             std::fs::read_to_string(dir.join("program.map")).unwrap(),
             printed
         );
+        let compressed = [&["--compress-debug-sections=zlib"][..], &mapped].concat();
+        invoke(&compressed);
         let short = [
             "-melf_x86_64",
             "-shared",

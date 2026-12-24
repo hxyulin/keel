@@ -74,9 +74,8 @@ pub(super) fn write(
             let mut found = false;
             for (offset, input, unit) in debug.inputs(placed.units, name) {
                 found = true;
-                let size = input.data.len() as u64;
                 let what = format_args!("{SECTION}{unit}:({name})");
-                line(&mut map, offset, size, input.align, what);
+                line(&mut map, offset, input.size, input.align, what);
             }
             if !found {
                 let what = format_args!("{SECTION}<internal>:({name})");

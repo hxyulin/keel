@@ -197,3 +197,75 @@ fn nonallocated_metadata_survives_stripping_but_tool_notes_do_not() {
         assert!(file.section_by_name(".comment").is_none());
     }
 }
+
+/// Compress the debug sections of an object as `-gz` does. `header` changes
+/// the compression header and stream of each.
+fn compress(mut bytes: Vec<u8>, header: impl Fn(&mut Vec<u8>)) -> Vec<u8> {
+    let table = read64(&bytes, 40) as usize;
+    let sections: Vec<_> = object::File::parse(bytes.as_slice())
+        .unwrap()
+        .sections()
+        .filter(|s| s.name().unwrap().starts_with(".debug_"))
+        .map(|s| (s.index().0, s.data().unwrap().to_vec(), s.align()))
+        .collect();
+    assert!(!sections.is_empty());
+    for (index, data, align) in sections {
+        let mut contents = u64::from(object::elf::ELFCOMPRESS_ZLIB)
+            .to_le_bytes()
+            .to_vec();
+        contents.extend((data.len() as u64).to_le_bytes());
+        contents.extend(align.to_le_bytes());
+        contents.extend(miniz_oxide::deflate::compress_to_vec_zlib(&data, 6));
+        header(&mut contents);
+        let at = table + index * 64;
+        let flags = read64(&bytes, at + 8) | u64::from(object::elf::SHF_COMPRESSED);
+        let offset = bytes.len().next_multiple_of(8);
+        bytes.resize(offset, 0);
+        bytes[at + 8..at + 16].copy_from_slice(&flags.to_le_bytes());
+        bytes[at + 24..at + 32].copy_from_slice(&(offset as u64).to_le_bytes());
+        bytes[at + 32..at + 40].copy_from_slice(&(contents.len() as u64).to_le_bytes());
+        bytes[at + 48..at + 56].copy_from_slice(&8u64.to_le_bytes());
+        bytes.extend(contents);
+    }
+    bytes
+}
+
+#[test]
+fn compressed_debug_sections_link_like_plain_ones() {
+    let start = object(".text\n.globl _start\n_start: call first\ncall second\nret\n");
+    let units = [unit("first", "a", ".zero 5000\n"), unit("second", "b", "")];
+    let plain = [&[start.clone()][..], &units].concat();
+    let plain = link(&plain, elf::Options::default());
+    let mixed = [
+        start.clone(),
+        compress(units[0].clone(), |_| {}),
+        units[1].clone(),
+    ];
+    let mixed = link(&mixed, elf::Options::default());
+    assert!(mixed.warnings.is_empty(), "{:?}", mixed.warnings);
+    assert_eq!(mixed.bytes, plain.bytes);
+
+    type Damage = fn(&mut Vec<u8>);
+    let damage: [(&str, Damage); 5] = [
+        ("compressed with zstd", |b| b[0] = 2),
+        ("unknown compression type 9", |b| b[0] = 9),
+        ("no compression header", |b| b.truncate(23)),
+        ("invalid uncompressed size", |b| b[8 + 5] = 1),
+        ("invalid compressed contents", |b| {
+            *b.last_mut().unwrap() ^= 1
+        }),
+    ];
+    for (reason, damage) in damage {
+        let objects = [
+            start.clone(),
+            compress(units[0].clone(), damage),
+            units[1].clone(),
+        ];
+        let exe = link(&objects, elf::Options::default());
+        assert_eq!(exe.warnings.len(), 1);
+        assert!(exe.warnings[0].contains(reason), "{:?}", exe.warnings);
+        let file = object::File::parse(exe.bytes.as_slice()).unwrap();
+        // Only the second unit is left.
+        assert_eq!(section(&file, ".debug_info").len(), 20);
+    }
+}

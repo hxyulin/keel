@@ -9,12 +9,14 @@ license.workspace = true
 keel-object = { path = "../keel-object" }
 keel-util = { path = "../keel-util" }
 object = { version = "0.36", default-features = false, features = ["read", "std"] }
+miniz_oxide = { version = "0.9.1", default-features = false }
 sha1 = "0.11.0"
 sha2 = "0.11.1"
 
 [dev-dependencies]
 keel-asm = { path = "../keel-asm" }
 keel-test-support = { path = "../keel-test-support" }
+miniz_oxide = "0.9.1"
 serde = "1"
 serde_yaml = "0.9"
 

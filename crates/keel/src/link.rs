@@ -802,6 +802,7 @@ fn elf_option(arg: &str) -> Option<(ElfOption, String, Option<&str>)> {
         "dynamic-linker" | "entry" | "library" | "library-path" | "rpath" | "script" | "soname"
         | "sysroot" => Value,
         "Map"
+        | "compress-debug-sections"
         | "defsym"
         | "dependency-file"
         | "dynamic-list"
@@ -1102,6 +1103,13 @@ fn run_elf(args: &[String], machine: keel_link::elf::Machine) -> Result<(), Stri
                 options.defined.push((name.into(), target.into()));
             }
             "--dependency-file" => dependency_file = Some(PathBuf::from(value()?)),
+            "--compress-debug-sections" => match value()?.as_str() {
+                "none" => {}
+                "zlib" | "zlib-gabi" | "zlib-gnu" | "zstd" => {
+                    eprintln!("keel link: warning: debug sections are written uncompressed");
+                }
+                other => return Err(format!("unknown debug section compression `{other}`")),
+            },
             "--Map" => map = Some(value()?),
             "-M" | "--print-map" => map = Some("-".to_owned()),
             "--disable-new-dtags" => options.legacy_rpath = true,

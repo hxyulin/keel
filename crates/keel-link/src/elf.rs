@@ -781,7 +781,7 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
         mut units,
         unwind_sections,
         sframe_section,
-        warnings,
+        mut warnings,
         mut note_plan,
         object_properties,
         gnu_symbols,
@@ -791,6 +791,7 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
             unit.debug.retain(|input| !input.debug_info());
         }
     }
+    debug::inflate(&mut units, &mut warnings);
     if options.merge_constants {
         merge::constants(&mut sections, &mut units, &globals);
     }
@@ -1715,17 +1716,23 @@ fn debug_input<'a>(
     arm: bool,
 ) -> std::result::Result<debug::Input<'a>, String> {
     use object::elf::{SHF_COMPRESSED, SHF_GROUP, SHF_MERGE, SHF_STRINGS, SHT_PROGBITS};
-    if name.starts_with(".zdebug") || flags & u64::from(SHF_COMPRESSED) != 0 {
-        return Err(format!("{name} is compressed"));
+    if name.starts_with(".zdebug") {
+        return Err(format!("{name} has the obsolete GNU compression format"));
     }
     let kept = u64::from(SHF_MERGE | SHF_STRINGS);
-    if kind != SHT_PROGBITS || flags & !(kept | u64::from(SHF_GROUP)) != 0 {
+    if kind != SHT_PROGBITS || flags & !(kept | u64::from(SHF_GROUP | SHF_COMPRESSED)) != 0 {
         return Err(format!("{name} has type {kind} and flags {flags:#x}"));
     }
     if data.len() as u64 != section.size() {
         return Err(format!("{name} has no file contents"));
     }
-    let align = section.align().max(1);
+    let compressed = flags & u64::from(SHF_COMPRESSED) != 0;
+    let (data, size, align) = if compressed {
+        debug::compression(data).map_err(|reason| format!("{name} {reason}"))?
+    } else {
+        (data, data.len() as u64, section.align())
+    };
+    let align = align.max(1);
     if !align.is_power_of_two() {
         return Err(format!("{name} has alignment {align}"));
     }
@@ -1745,10 +1752,7 @@ fn debug_input<'a>(
             return Err(format!("{name} has unsupported relocation {r_type}"));
         }
         let width = if matches!(r_type, 1 | 17 | 257) { 8 } else { 4 };
-        if offset
-            .checked_add(width)
-            .is_none_or(|end| end > data.len() as u64)
-        {
+        if offset.checked_add(width).is_none_or(|end| end > size) {
             return Err(format!("{name} has a relocation outside its contents"));
         }
         relocs.push(Reloc {
@@ -1772,7 +1776,9 @@ fn debug_input<'a>(
                 .sh_entsize(object::Endianness::Little)
         },
         align,
-        data,
+        data: data.into(),
+        compressed,
+        size,
         relocs,
     })
 }

@@ -70,6 +70,7 @@ keel link --target x86_64-unknown-linux-gnu --sysroot ubuntu hello.o -lm -o hell
 | `--defsym=NAME=VALUE` | Define `NAME` as an address, or as another defined symbol with an optional `+N` or `-N`. |
 | `--dependency-file=FILE` | Write a make rule that lists the inputs. |
 | `-Map=FILE`, `-Map FILE`; `-M`, `--print-map` | Write a map of the output's sections and symbols by address to `FILE`, or to standard output. The format is LLD's, with symbol names not demangled. Not available with `-r` or a linker script. |
+| `--compress-debug-sections=METHOD` | Accepted for `gcc -gz`; a method other than `none` warns, because the output is not compressed. |
 | `--disable-new-dtags`, `--enable-new-dtags` | Record `--rpath` as `DT_RPATH`, or as `DT_RUNPATH` (the default). |
 | `--rpath PATH`, `-rpath PATH` | Emit `DT_RUNPATH`; repeat to join paths with colons. |
 | `--fatal-warnings` | Fail without output when the link has warnings. |
@@ -233,8 +234,12 @@ not extract archive members or keep sections alive under `--gc-sections`. A
 field naming code or data that COMDAT selection or GC discarded holds 0, or 1
 in `.debug_ranges` and `.debug_loc`, where 0 would end a list.
 
-An object whose debug sections are compressed, use another relocation type or
-have unexpected flags keeps none of them, and the link warns. `-S` omits all
+Debug sections compressed with zlib (`SHF_COMPRESSED`, as `-gz` and some GNU as
+builds write by default) are decompressed; the output is never compressed.
+
+An object whose debug sections are compressed with zstd or in the older
+`.zdebug` form, use another relocation type or have unexpected flags keeps none
+of them, and the link warns. `-S` omits all
 debug sections from executables; `-r` output keeps them with their
 relocations. Linker-script links keep no debug sections.
 
