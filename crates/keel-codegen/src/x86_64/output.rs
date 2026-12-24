@@ -281,6 +281,20 @@ impl Output {
                 debug_assert!(matches!(module, Self::Structured(p) if p.items.is_empty()));
                 *module = own;
             }
+            (Self::Structured(own), Self::Stream(stream)) => {
+                // The assembler consumes the items, so keep the sources for
+                // validation in function order.
+                stream
+                    .sources
+                    .extend(own.items.iter().filter_map(|item| match item {
+                        Item::X86Source(source) => Some(source.clone()),
+                        _ => None,
+                    }));
+                profiling::scope!("integrated-assembly");
+                stream
+                    .assembler
+                    .push_with_binary_inputs(own, &mut *stream.resolver);
+            }
             (own, module) => module.append(own),
         }
     }

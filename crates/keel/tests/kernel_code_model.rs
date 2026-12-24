@@ -292,7 +292,7 @@ fn size_codegen_obeys_frame_abi_and_symbol_ranges() {
             words[31] = x + 3;
             words[95] = x + 7;
             __asm__ volatile ("pushq %%r10\n\tmovl %1, %0\n\tpopq %%r10"
-                              : "=r"(from_asm) : "m"(words[0]) : "memory");
+                              : "=r"(from_asm) : "m"(words[0]) : "memory", "rbx");
             return from_asm + words[31] + words[95];
         }
         extern int route_0(int), route_1(int), route_2(int), route_3(int);

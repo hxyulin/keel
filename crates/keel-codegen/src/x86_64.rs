@@ -1671,15 +1671,14 @@ impl<'a> FunctionCompiler<'a> {
         );
         let system = plan::SystemSlots::plan(func, present, features, spills.end);
         let scratch_mask = (1 << S0) | (1 << S1) | (1 << S2);
-        let asm_context = (size_optimized
-            && present.inline_asm
-            && module.files.is_empty()
-            && bare_label(&func.name)
-            && alloc.mentioned_gprs() & scratch_mask == 0)
+        let asm_context = ((size_optimized || covers.selection.trees && !func.attrs.optnone)
+            && present.inline_asm)
             .then_some(inline_asm::DirectContext {
                 allocation: &alloc,
                 facts: &facts,
                 selection: &covers.selection,
+                scratch_unused: alloc.mentioned_gprs() & scratch_mask == 0,
+                size_forms: size_optimized && module.files.is_empty() && bare_label(&func.name),
             });
         let inline_asm_plans = plan::plan_inline_asm(
             symbols,
@@ -1999,7 +1998,9 @@ impl<'a> FunctionCompiler<'a> {
         let compact_moves = (self.size_preset || self.selection.trees)
             && !func.attrs.optnone
             && !self.debug
-            && !self.has_inline_asm
+            // Each pass keeps the template in place and all registers live
+            // into it. Size also moves the frame base that templates may name.
+            && !(self.size_preset && self.has_inline_asm)
             && self.symbols.module.assembly.is_empty();
         let bias_frame = compact_moves
             && self.size_preset

@@ -233,7 +233,19 @@ memory effects. See GCC's
 
 ## Lowering and boundaries
 
-The backend saves the GPR homes that the template may overwrite: declared
+Optimized functions bind general-purpose operands to the registers the
+allocator chose. No value is live across a template in RAX, RCX or RDX, so
+these hold spilled operands, operands fixed to them, and results whose own
+register is still being read. A tied argument is copied into its output's
+register first. The rest of this section describes staging, which handles
+the remaining templates: SIMD operands, operands fixed to or clobbers of any
+other register, templates that need more than the three registers, and `-O0`.
+
+Late copy, reload and load cleanup also runs in functions with templates at
+the speed presets. It treats a template as reading every register and moves
+nothing across it.
+
+When it stages operands, the backend saves the GPR homes that the template may overwrite: declared
 register clobbers, assigned operand registers and the RAX staging scratch.
 Memory and flags clobbers add no GPRs. Saved homes occupy compact frame slots,
 and only affected callee-saved registers join the prologue and unwind

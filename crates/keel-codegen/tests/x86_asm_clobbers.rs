@@ -323,6 +323,118 @@ int main(void) {
         .check();
 }
 
+#[test]
+fn speed_asm_operands_use_their_allocated_registers() {
+    use keel_codegen::{Request, Target};
+
+    let source = r#"
+func @select(i32, i32, ptr, ptr) -> ptr {
+entry(v0:i32, v1:i32, v2:ptr, v3:ptr):
+ v4 = asm "cmpl %1, %2; cmovaq %3, %0", "=r,r,r,r,0,~{cc}"(v0, v1, v3, v2) -> ptr
+ return v4
+}
+func @tied_input_stays_live(i64, i64) -> i64 {
+entry(v0:i64, v1:i64):
+ v2 = asm "subq %q2, %q0", "=r,0,r,~{cc}"(v0, v1) -> i64
+ v3 = imul v0, v1
+ v4 = iadd v2, v3
+ return v4
+}
+func @tied_and_plain_share_a_value(i64) -> i64 {
+entry(v0:i64):
+ v1 = asm "addq $1, %q0; addq %q2, %q0", "=&r,0,r,~{cc}"(v0, v0) -> i64
+ return v1
+}
+func @exchange(i64, i64) -> i64 {
+entry(v0:i64, v1:i64):
+ v2, v3 = asm "xchgq %q0, %q1", "=r,=r,1,0"(v0, v1) -> (i64, i64)
+ v4 = isub v2, v3
+ return v4
+}
+func @early(i64, i64) -> i64 {
+entry(v0:i64, v1:i64):
+ v2 = asm "movq $5, %q0; addq %q1, %q0; xorq %q2, %q0", "=&r,r,r,~{cc}"(v0, v1) -> i64
+ return v2
+}
+func @fixed_pair(i64, i64) -> i64 {
+entry(v0:i64, v1:i64):
+ v2, v3 = asm "mulq %q3", "={rax},={rdx},0,r,~{cc}"(v0, v1) -> (i64, i64)
+ v4 = isub v3, v2
+ return v4
+}
+func @flag_and_clobbers(i64, i64) -> i64 {
+entry(v0:i64, v1:i64):
+ v2, v3 = asm "xorl %%eax, %%eax; xorl %%ecx, %%ecx; subq %q3, %q0", "=r,=@ccb,0,r,~{rax},~{rcx},~{cc}"(v0, v1) -> (i64, i8)
+ v4 = uext.i64 v3
+ v5 = iadd v2, v4
+ v6 = iadd v5, v1
+ return v6
+}
+"#;
+    let module = keel_ir::parse(source).unwrap();
+    keel_ir::verify_module(&module).unwrap();
+    let empty = Pools {
+        caller_saved: &[],
+        callee_saved: &[],
+        float_caller_saved: &[],
+        float_callee_saved: &[],
+    };
+    let target = Target::X86_64LinuxGnu;
+    for (name, pools) in [
+        ("speed-asm-registers", &keel_codegen::x86_64::REGISTERS),
+        ("speed-asm-spills", &empty),
+    ] {
+        let request = Request::new(
+            target,
+            CodegenPipeline {
+                selector: &SelectionTier::Full,
+                allocator: &AllocationTier::Full,
+            },
+        )
+        .pools(pools);
+        let text = request.text(&module).unwrap();
+        if name == "speed-asm-registers" {
+            assert!(!text.contains("qword ptr ["), "{text}");
+        }
+        let object =
+            keel_asm::assemble_program_for(target, &request.program(&module).unwrap()).unwrap();
+        assert_eq!(
+            object,
+            keel_asm::assemble_source_for(target, &text).unwrap()
+        );
+        native_program!(name)
+            .file("operands.o", object)
+            .file(
+                "driver.c",
+                "\
+typedef unsigned long u;
+extern char *select(unsigned, unsigned, char *, char *);
+extern u tied_input_stays_live(u, u), tied_and_plain_share_a_value(u), exchange(u, u);
+extern u early(u, u), fixed_pair(u, u), flag_and_clobbers(u, u);
+int main(void) {
+    const u values[] = {0, 1, 7, 1UL << 63, ~0UL, 0x9e3779b97f4a7c15};
+    char bytes[2];
+    if (select(1, 2, bytes, bytes + 1) != bytes + 1 || select(2, 1, bytes, bytes + 1) != bytes)
+        return 1;
+    for (int i = 0; i < 6; ++i)
+        for (int j = 0; j < 6; ++j) {
+            u x = values[i], y = values[j];
+            unsigned __int128 product = (unsigned __int128)x * y;
+            if (tied_input_stays_live(x, y) != x - y + x * y) return 2;
+            if (tied_and_plain_share_a_value(x) != 2 * x + 1) return 3;
+            if (exchange(x, y) != x - y) return 4;
+            if (early(x, y) != ((x + 5) ^ y)) return 5;
+            if (fixed_pair(x, y) != (u)(product >> 64) - (u)product) return 6;
+            if (flag_and_clobbers(x, y) != x + (x < y)) return 7;
+        }
+    return 0;
+}",
+            )
+            .link(["driver.c", "operands.o"])
+            .check();
+    }
+}
+
 struct RematConstants;
 impl RegisterAllocator for RematConstants {
     fn name(&self) -> &'static str {

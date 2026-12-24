@@ -13,20 +13,21 @@ pub(super) enum Plan {
     Staged(Staged),
     DirectGoto(DirectGoto),
     DirectLoad { text: String, register: u8 },
+    Direct(Direct),
 }
 
 impl Plan {
     pub fn bytes(&self) -> usize {
         match self {
             Self::Staged(plan) => plan.bytes,
-            Self::DirectGoto(_) | Self::DirectLoad { .. } => 0,
+            Self::DirectGoto(_) | Self::DirectLoad { .. } | Self::Direct(_) => 0,
         }
     }
 
     pub fn saved_regs(&self) -> &[u8] {
         match self {
             Self::Staged(plan) => &plan.saved_regs,
-            Self::DirectGoto(_) | Self::DirectLoad { .. } => &[],
+            Self::DirectGoto(_) | Self::DirectLoad { .. } | Self::Direct(_) => &[],
         }
     }
 }
@@ -56,6 +57,18 @@ pub(super) struct DirectGoto {
     reloads: Vec<(u8, usize)>,
 }
 
+/// A template that reads and writes its operands where the allocator put them.
+pub(super) struct Direct {
+    text: String,
+    /// Registers to load with an argument before the template. No destination
+    /// is the register of another operand.
+    initializers: Vec<(u8, usize)>,
+    /// The register and condition of each flag output.
+    flags: Vec<(u8, u8)>,
+    /// The register that holds each output after the template.
+    outputs: Vec<u8>,
+}
+
 pub(super) struct PlanOptions<'a> {
     pub unique: u64,
     pub avx512f: bool,
@@ -75,6 +88,10 @@ pub(super) struct DirectContext<'a> {
     pub allocation: &'a Allocation,
     pub facts: &'a crate::kinds::FunctionFacts<'a>,
     pub selection: &'a crate::select::Selection,
+    /// No value of the function uses a scratch register.
+    pub scratch_unused: bool,
+    /// The function also permits the size-only forms.
+    pub size_forms: bool,
 }
 
 fn available(r: u8, frame: Option<u8>) -> bool {
@@ -293,13 +310,15 @@ pub(super) fn plan(
             }
         },
     )?;
-    if let Some((context, switch)) = direct.zip(next)
+    if let Some((context, switch)) = direct
+        .filter(|context| context.size_forms && context.scratch_unused)
+        .zip(next)
         && let Some(plan) = context.plan_goto(func, inst, &ops, unique, switch)
     {
         return Ok(Plan::DirectGoto(plan));
     }
     if policy.size_preset
-        && let Some(context) = direct
+        && let Some(context) = direct.filter(|context| context.size_forms && context.scratch_unused)
         && symbolic_load(func, asm, args).is_some()
     {
         let index = context.allocation.edits.instruction_index(inst);
@@ -319,6 +338,11 @@ pub(super) fn plan(
         });
         let text = substitute(func, asm, &asm.template, args, &regs, unique)?;
         return Ok(Plan::DirectLoad { text, register });
+    }
+    if !(policy.size_preset && direct_memory_flag(asm).is_some())
+        && let Some(plan) = direct.and_then(|context| context.plan_direct(func, inst, &ops, unique))
+    {
+        return Ok(Plan::Direct(plan));
     }
     let text = substitute(func, asm, &asm.template, args, &regs, unique)?;
     let direct_memory_flag = if !policy.compact_inputs {
@@ -452,6 +476,180 @@ const GOTO_TRAMPOLINE: &str = concat!(
 );
 
 impl DirectContext<'_> {
+    /// Assigns general-purpose operands to their allocated registers. No value
+    /// is live across the template in a scratch register, so those serve
+    /// spilled operands, fixed operands and clobbers. `None` when the operands
+    /// need any other register.
+    fn plan_direct(
+        &self,
+        func: &Function,
+        inst: Inst,
+        operands: &[Constraint],
+        unique: u64,
+    ) -> Option<Direct> {
+        let InstData::InlineAsm { asm, args } = func.inst_data(inst) else {
+            unreachable!("planning an inline asm")
+        };
+        const SCRATCH: u16 = (1 << S0) | (1 << S1) | (1 << S2);
+        let reserved = self.scratch_unused
+            || self.selection.default_gpr_effect & SCRATCH == SCRATCH
+                && self.selection.declared_gpr_effect(inst).is_none();
+        if !reserved || !self.selection.is_free(inst) || self.selection.has_operand_override(inst) {
+            return None;
+        }
+        let n = asm.outputs.len();
+        let edit = self.allocation.edits.instruction_index(inst);
+        let mut free = SCRATCH;
+        let mut take = |register: u8| {
+            let available = free & (1 << register) != 0;
+            free &= !(1 << register);
+            available
+        };
+        let mut regs = vec![None; operands.len()];
+        for clobber in &asm.clobbers {
+            if let AsmClobber::Reg(r) = clobber
+                && (r.float || !take(r.num))
+            {
+                return None;
+            }
+        }
+        for (i, operand) in operands.iter().enumerate() {
+            if let Constraint::Fixed(r) = operand {
+                // An input may share the register of an output.
+                if r.float || !take(r.num) && !regs[..i].contains(&Some(r.num)) {
+                    return None;
+                }
+                regs[i] = Some(r.num);
+            }
+        }
+        // A result can start in a scratch register. Keep it for that result.
+        let mut homes = Vec::with_capacity(n);
+        for (&result, &fixed) in func.inst_results(inst).iter().zip(&regs) {
+            let home = match self.allocation.operand_loc(
+                edit,
+                regalloc::ValuePart::low(result),
+                regalloc::OperandKind::Def,
+            ) {
+                Some(Loc::Reg(r)) => Some(r),
+                Some(Loc::FReg(_)) => return None,
+                _ => None,
+            };
+            if let Some(r) = home
+                && SCRATCH & (1 << r) != 0
+                && fixed != Some(r)
+                && !take(r)
+            {
+                return None;
+            }
+            homes.push(home);
+        }
+        let argument = |i: usize| {
+            self.allocation.operand_loc(
+                edit,
+                regalloc::ValuePart::low(func.resolve(args[i])),
+                regalloc::OperandKind::Use,
+            )
+        };
+        // Registers whose incoming value the template reads. Tied arguments
+        // are copied out of theirs first, so another copy must not write them.
+        let mut read = 0u16;
+        let mut copied = vec![0u16; n];
+        for (i, operand) in operands.iter().enumerate().skip(n) {
+            let Loc::Reg(r) = argument(i - n)? else {
+                continue;
+            };
+            if SCRATCH & (1 << r) != 0 {
+                return None;
+            }
+            match operand {
+                Constraint::Reg
+                | Constraint::Mem
+                | Constraint::MemWrite
+                | Constraint::MemReadWrite => {
+                    regs[i] = Some(r);
+                    read |= 1 << r;
+                }
+                Constraint::Tied(out) => copied[usize::from(*out)] |= 1 << r,
+                Constraint::Fixed(_) => read |= 1 << r,
+                _ => {}
+            }
+        }
+        let mut scratch = || {
+            let register = free.trailing_zeros() as u8;
+            (free != 0).then(|| {
+                free &= free - 1;
+                register
+            })
+        };
+        for (i, operand) in operands.iter().enumerate().skip(n) {
+            match operand {
+                Constraint::Reg
+                | Constraint::Mem
+                | Constraint::MemWrite
+                | Constraint::MemReadWrite => {
+                    if regs[i].is_none() {
+                        regs[i] = Some(scratch()?);
+                    }
+                }
+                Constraint::Fixed(_)
+                | Constraint::Tied(_)
+                | Constraint::Imm
+                | Constraint::NumericImm => {}
+                _ => return None,
+            }
+        }
+        let mut flags = Vec::new();
+        for (i, operand) in operands[..n].iter().enumerate() {
+            let tied = operands[n..].contains(&Constraint::Tied(i as u16));
+            let early = asm.early_clobbers.contains(&(i as u16));
+            let others = copied
+                .iter()
+                .enumerate()
+                .filter(|&(out, _)| out != i)
+                .fold(read, |mask, (_, copied)| mask | copied);
+            let home = homes[i].filter(|r| !(tied || early) || others & (1 << r) == 0);
+            match operand {
+                Constraint::Reg => regs[i] = Some(home.map_or_else(&mut scratch, Some)?),
+                Constraint::Flag(cc) => {
+                    let register = home.map_or_else(&mut scratch, Some)?;
+                    regs[i] = Some(register);
+                    flags.push((register, *cc));
+                }
+                Constraint::Fixed(_) => {}
+                _ => return None,
+            }
+        }
+        for (i, operand) in operands.iter().enumerate().skip(n) {
+            if let Constraint::Tied(out) = operand {
+                regs[i] = regs[usize::from(*out)];
+            }
+        }
+        let outputs = regs[..n].iter().copied().collect::<Option<_>>()?;
+        let regs: Vec<_> = regs
+            .iter()
+            .map(|register| {
+                register.map(|num| PhysReg {
+                    arch: AsmArch::X86,
+                    float: false,
+                    num,
+                })
+            })
+            .collect();
+        // The caller checked that inputs sharing a register agree.
+        let initializers =
+            lowering::asm_initializers(func, args, &regs[n..], |_, _, _| Ok(())).ok()?;
+        let text = substitute(func, asm, &asm.template, args, &regs, unique).ok()?;
+        Some(Direct {
+            text,
+            initializers: initializers
+                .into_iter()
+                .map(|(register, input)| (register.num, input))
+                .collect(),
+            flags,
+            outputs,
+        })
+    }
+
     fn plan_goto(
         &self,
         func: &Function,
@@ -778,6 +976,32 @@ impl FunctionCompiler<'_> {
                 self.out
                     .inline_assembly(&plan.text, self.features, &self.func.name);
                 self.direct_asm_switch = Some(plan.switch);
+                return;
+            }
+            Plan::Direct(plan) => {
+                for (register, argument) in plan.initializers {
+                    let source = self.loc(args[argument]);
+                    if source != Loc::Reg(register) {
+                        self.emit_move(Loc::Reg(register), source);
+                    }
+                }
+                self.out
+                    .inline_assembly(&plan.text, self.features, &self.func.name);
+                // Neither form changes the flags that a later output reads.
+                for (register, cc) in plan.flags {
+                    self.emit(Opcode::Setcc(cc), [asm_arg(r8(register))]);
+                    self.emit(
+                        Opcode::Movzx,
+                        [asm_arg(r32(register)), asm_arg(r8(register))],
+                    );
+                }
+                for (i, register) in plan.outputs.into_iter().enumerate() {
+                    if let Some(home) = self.defined(self.func.inst_results(inst)[i])
+                        && home != Loc::Reg(register)
+                    {
+                        self.emit_move(home, Loc::Reg(register));
+                    }
+                }
                 return;
             }
             Plan::DirectLoad { text, register } => {
