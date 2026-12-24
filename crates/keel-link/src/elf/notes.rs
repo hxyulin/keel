@@ -51,15 +51,18 @@ pub(super) fn validate(
         }
     };
     let expected_alignment = if note == Kind::Property { 8 } else { 4 };
+    // The linker consumes property notes and writes its own, so an input note
+    // need not be loadable. rustc's `symbols.o` omits SHF_ALLOC.
+    let unallocated = note == Kind::Property && flags == 0;
     if kind != object::elf::SHT_NOTE
-        || flags != 2
+        || flags != 2 && !unallocated
         || alignment != expected_alignment
         || entsize != 0
         || link != 0
         || info != 0
     {
         return Err(format!(
-            "{name} requires SHT_NOTE, SHF_ALLOC only, alignment {expected_alignment}, and zero entsize/link/info"
+            "{name} requires SHT_NOTE, no flags except SHF_ALLOC, alignment {expected_alignment}, and zero entsize/link/info"
         ).into());
     }
     Ok(Some(note))

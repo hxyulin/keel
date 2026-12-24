@@ -586,9 +586,10 @@ grouped so CRT list/end bounds stay equal. Nonempty clone tables are errors.
 
 ## Bounded GNU note metadata
 
-Objects may contain allocated `.note.gnu.property` and one Linux
+Objects may contain `.note.gnu.property` and one Linux
 `.note.ABI-tag` (`SHT_NOTE`, `SHF_ALLOC` only, zero entry size/link/info,
-alignment eight and four respectively). Allocated `.note.Linux` uses 4-byte
+alignment eight and four respectively). A property note may also lack
+`SHF_ALLOC`, as in rustc's `symbols.o`; the output note is always allocated. Allocated `.note.Linux` uses 4-byte
 alignment and bounded Linux-owner records; descriptor bytes and unknown record
 types are preserved. Unknown allocated notes, malformed
 bounds, note relocations and additional ABI tags are errors. ABI-tag bytes are

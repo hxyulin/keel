@@ -623,7 +623,6 @@ fn section_metadata_abi_bounds_and_additional_abi_contracts_are_checked() {
         let (header, _) = locations(&valid, name);
         for (at, value, wide) in [
             (4, 1, false),
-            (8, 0, true),
             (8, 3, true),
             (8, 6, true),
             (8, 0x802, true),
@@ -640,6 +639,15 @@ fn section_metadata_abi_bounds_and_additional_abi_contracts_are_checked() {
                 put32(&mut bad, header + at, value as u32);
             }
             assert!(link(&[bad]).unwrap_err().contains("requires SHT_NOTE"));
+        }
+        // Only the property note, which the linker rewrites, may be unallocated.
+        let mut unallocated = valid.clone();
+        put64(&mut unallocated, header + 8, 0);
+        let linked = link(&[unallocated]);
+        if name == ".note.gnu.property" {
+            assert_eq!(output(&linked.unwrap()), BTreeMap::from([(NEEDED, 8)]));
+        } else {
+            assert!(linked.unwrap_err().contains("requires SHT_NOTE"));
         }
     }
     for bad in [vec![], ABI[..31].to_vec(), [ABI, ABI].concat()] {
