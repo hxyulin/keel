@@ -684,12 +684,38 @@ fn elf_option(arg: &str) -> Option<(ElfOption, String, Option<&str>)> {
         None => (rest, None),
     };
     let kind = match name {
-        "Bdynamic" | "Bstatic" | "as-needed" | "no-as-needed" | "pop-state" | "push-state"
-        | "build-id" | "end-group" | "export-dynamic" | "gc-sections" | "merge-constants"
-        | "no-export-dynamic" | "no-gc-sections" | "no-dynamic-linker" | "no-merge-constants"
-        | "no-pie" | "no-relax-got" | "no-whole-archive" | "nostartfiles" | "nostdlib" | "pie"
-        | "relax-got" | "relocatable" | "shared" | "start-group" | "static" | "strip-debug"
-        | "strip-all" | "discard-all" | "discard-locals" | "whole-archive"
+        "Bdynamic"
+        | "Bstatic"
+        | "as-needed"
+        | "no-as-needed"
+        | "pop-state"
+        | "push-state"
+        | "build-id"
+        | "end-group"
+        | "export-dynamic"
+        | "fix-cortex-a53-843419"
+        | "gc-sections"
+        | "merge-constants"
+        | "no-export-dynamic"
+        | "no-gc-sections"
+        | "no-dynamic-linker"
+        | "no-merge-constants"
+        | "no-pie"
+        | "no-relax-got"
+        | "no-whole-archive"
+        | "nostartfiles"
+        | "nostdlib"
+        | "pie"
+        | "relax-got"
+        | "relocatable"
+        | "shared"
+        | "start-group"
+        | "static"
+        | "strip-debug"
+        | "strip-all"
+        | "discard-all"
+        | "discard-locals"
+        | "whole-archive"
             if value.is_none() =>
         {
             Flag
@@ -934,6 +960,8 @@ fn run_elf(args: &[String], machine: keel_link::elf::Machine) -> Result<(), Stri
                     style => return Err(format!("unsupported --hash-style `{style}`")),
                 }
             }
+            // It names an AArch64 processor, so other targets ignore it.
+            "--fix-cortex-a53-843419" => options.fix_cortex_a53_843419 = true,
             "--relax-got" => options.relax_got = true,
             "--no-relax-got" => options.relax_got = false,
             "--dynamic-linker" => options.interpreter = value()?,

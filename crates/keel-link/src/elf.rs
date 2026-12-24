@@ -4,6 +4,7 @@ pub(crate) mod aarch64;
 mod bounds;
 mod debug;
 mod dynamic;
+mod erratum;
 mod gc;
 mod groups;
 mod ifunc;
@@ -97,6 +98,9 @@ pub struct Options {
     pub strip_debug: bool,
     /// Omit `.symtab` and debug sections. Disabled by default.
     pub strip_all: bool,
+    /// Work around Cortex-A53 erratum 843419 in AArch64 code. Disabled by
+    /// default.
+    pub fix_cortex_a53_843419: bool,
     /// Which local symbols `.symtab` omits.
     pub discard: Discard,
     /// Export every visible definition in `.dynsym`, not only those a linked
@@ -165,6 +169,7 @@ impl Default for Options {
             no_interpreter: false,
             strip_debug: false,
             strip_all: false,
+            fix_cortex_a53_843419: false,
             discard: Discard::default(),
             export_dynamic: false,
             hash_style: HashStyle::default(),
@@ -690,6 +695,8 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
             || arm && got.tls.has_resolver(),
         &options.build_id,
     )?;
+    let mut erratum =
+        (arm && options.fix_cortex_a53_843419).then(|| erratum::Plan::new(&mut sections));
     let protect = dynamic.is_some();
     let base = image_base(&options);
     // Program headers: PHDR, INTERP and DYNAMIC for dynamic output, up to four
@@ -701,11 +708,17 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
         + note_plan.header_count()
         + if protect { 5 } else { 1 };
     let header_space = (64 + 56 * phnum) as u64;
+    let mut laid_out = layout(&mut sections, page, header_space, protect, base)?;
+    if let Some(erratum) = &mut erratum {
+        while erratum.scan(&mut sections, &units)? {
+            laid_out = layout(&mut sections, page, header_space, protect, base)?;
+        }
+    }
     let Layout {
         segments,
         placement,
         relro,
-    } = layout(&mut sections, page, header_space, protect, base)?;
+    } = laid_out;
     let mut linker_symbols: BTreeMap<_, _> = bounds
         .into_iter()
         .map(|(name, bound)| (name, bound.place(&sections, &placement, got.section, base)))
@@ -765,6 +778,9 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
     };
     if let Some((_, error)) = written.error {
         return Err(error);
+    }
+    if let Some(erratum) = &erratum {
+        erratum.emit(&sections, &mut bytes)?;
     }
     if let Some(d) = dynamic.as_mut() {
         d.relocations.extend(

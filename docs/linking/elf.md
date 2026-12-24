@@ -79,6 +79,7 @@ keel link --target x86_64-unknown-linux-gnu --sysroot ubuntu hello.o -lm -o hell
 | `--build-id`, `--build-id=sha1`, `none`, `0xHEX` | Write `.note.gnu.build-id` with the SHA-1 of the output or the given bytes (default `none`). |
 | `--as-needed`, `--no-as-needed` | List subsequent shared libraries in `DT_NEEDED` only when a strong reference binds to them, or always (the default). |
 | `--push-state`, `--pop-state` | Save and restore the `--as-needed`, `--whole-archive` and `-Bstatic` settings. |
+| `--fix-cortex-a53-843419` | Work around this erratum; see [AArch64 Linux](#aarch64-linux). |
 | `-m elf_x86_64`, `-m aarch64linux` | Select the target, and treat the command line as a compiler driver's; see [Compiler drivers](#compiler-drivers). |
 | `@FILE` | Read more arguments from `FILE`. |
 | `--` | End of options. |
@@ -792,6 +793,11 @@ accepts `-e` to select another entry symbol. The linker supports ABS64/32,
 PREL64/32, branch and literal-load relocations, ADR, ADRP, ADD low-12,
 load/store low-12 and GOT page/load references. It diagnoses overflow,
 misalignment and unsupported relocations. Branch veneers are unavailable.
+
+`--fix-cortex-a53-843419`, which many GCC builds and rustc always pass, works
+around a processor erratum: an `adrp` in the last two words of a 4 KiB page can
+spoil a nearby load or store. The linker moves each such load or store to
+`.text_843419`, at the end of the code, and branches there and back.
 
 Dynamic links use eager GOT/PLT binding and default to
 `/lib/ld-linux-aarch64.so.1`. Dynamic initialization arrays and TLS use the

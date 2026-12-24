@@ -193,3 +193,58 @@ fn direct_data_references_use_a_copy_relocation() {
     let ldr = u32::from_le_bytes(code[4..8].try_into().unwrap());
     assert_eq!(u64::from(ldr >> 10 & 0xfff) * 8, copy.address() & 0xfff);
 }
+
+#[test]
+fn erratum_843419_moves_the_affected_load_out_of_line() {
+    let link = |skip: u64, between: &str, fix: bool| {
+        let object = keel_asm::assemble_elf_object(&format!(
+            ".text\n.globl _start\n_start:\nret\n.skip {}\nadrp x0, value\nldr x1, [x1]\n{between}\nldr x2, [x0, :lo12:value]\nret\n.data\n.globl value\nvalue: .xword 42\n",
+            skip - 4
+        ))
+        .unwrap();
+        let input = Input {
+            name: "erratum.o",
+            bytes: &object,
+        };
+        let options = elf::Options {
+            fix_cortex_a53_843419: fix,
+            ..options()
+        };
+        elf::link(&[input], options).unwrap().bytes
+    };
+    let section = |bytes: &[u8], name: &str| {
+        let file = object::File::parse(bytes).unwrap();
+        file.section_by_name(name)
+            .map(|s| (s.address(), s.data().unwrap().to_vec()))
+    };
+    let word = |bytes: &[u8], at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+    // The target of the `b` at `at` in a section.
+    let target = |(address, code): &(u64, Vec<u8>), at: usize| {
+        let word = word(code, at);
+        assert_eq!(word >> 26, 0b000101);
+        (address + at as u64).wrapping_add_signed(i64::from((word << 6) as i32 >> 4))
+    };
+    for (skip, between, load) in [
+        (0xff8, "nop", 0xff8 + 12),
+        (0xffc, "nop", 0xffc + 12),
+        (0xffc, "", 0xffc + 8),
+    ] {
+        let plain = link(skip, between, false);
+        let fixed = link(skip, between, true);
+        let (_, original) = section(&plain, ".text").unwrap();
+        let text = section(&fixed, ".text").unwrap();
+        let patch = section(&fixed, ".text_843419").unwrap();
+        assert_eq!(patch.1.len(), 8);
+        assert_eq!(word(&patch.1, 0), word(&original, load));
+        assert_eq!(target(&text, load), patch.0);
+        assert_eq!(target(&patch, 4), text.0 + load as u64 + 4);
+    }
+    for (skip, between) in [(0xff4, "nop"), (0xffc, "ret"), (0xffc, "nop\nnop")] {
+        let fixed = link(skip, between, true);
+        assert_eq!(
+            section(&fixed, ".text"),
+            section(&link(skip, between, false), ".text")
+        );
+        assert!(section(&fixed, ".text_843419").unwrap().1.is_empty());
+    }
+}
