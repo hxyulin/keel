@@ -272,8 +272,11 @@ block0(v0: {from}):
             );
             let (original, optimized) = optimize(&source);
             // `uge 0` is decided by width alone; a zero extension is
-            // nonnegative and cannot be all ones.
-            let decided = cc == "uge" || (conversion == "uext" && matches!(cc, "slt" | "ne"));
+            // nonnegative and cannot be all ones. The sign of a sign
+            // extension is a bit of the narrow value.
+            let decided = cc == "uge"
+                || (conversion == "uext" && matches!(cc, "slt" | "ne"))
+                || (conversion == "sext" && cc == "slt");
             assert_eq!(
                 optimized.to_string().contains(conversion),
                 !decided,

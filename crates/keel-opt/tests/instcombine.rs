@@ -8,6 +8,8 @@ mod byte_access;
 mod canonical_constants;
 #[path = "instcombine/conditions.rs"]
 mod conditions;
+#[path = "instcombine/fields.rs"]
+mod fields;
 #[path = "instcombine/overflow_fold.rs"]
 mod overflow_fold;
 

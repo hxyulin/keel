@@ -307,7 +307,7 @@ fn spilled_indexed_operands_preserve_live_branch_arguments() {
         (
             "test",
             "v7 = load.i64 v6\n v8 = iconst.i64 8\n v9 = and v7, v8",
-            "test\tqword ptr [r10 + r11 * 8]",
+            "test\tbyte ptr [r10 + r11 * 8]",
         ),
         (
             "cmp",

@@ -5634,8 +5634,21 @@ impl<'a> FunctionCompiler<'a> {
                 self.emit(Opcode::Test, [asm_arg(reg(a, ty)), asm_arg(mask as i32)]);
             }
             crate::select::MaskTestSource::Memory { addr, ty } => {
+                // Test only the byte that holds the bits. It needs no wide
+                // immediate, whose 16-bit form decodes slowly on Intel.
+                let width = 8 * ty.bytes().unwrap();
+                let bits = mask as u64 & (u64::MAX >> (64 - width));
+                let byte = bits.trailing_zeros().min(width - 1) / 8;
                 let at = self.mem(addr, self.scratch0(), ty);
-                self.emit(Opcode::Test, [asm_arg(&at), asm_arg(mask as i32)]);
+                let offset = at.displacement.expression.constant + i128::from(byte);
+                if ty != Type::I8 && bits >> (8 * byte) <= 0xff && i32::try_from(offset).is_ok() {
+                    let mut at = sized(at, ptr(Type::I8));
+                    at.displacement.expression.constant = offset;
+                    let bits = (bits >> (8 * byte)) as i32;
+                    self.emit(Opcode::Test, [asm_arg(&at), asm_arg(bits)]);
+                } else {
+                    self.emit(Opcode::Test, [asm_arg(&at), asm_arg(mask as i32)]);
+                }
             }
         }
         true

@@ -95,6 +95,69 @@ int main(void) {
 }
 
 #[test]
+fn a_memory_mask_inside_one_byte_tests_only_that_byte() {
+    let mut source = String::new();
+    let mut oracle = String::from("#include <stdint.h>\n#include <string.h>\n");
+    let mut checks = String::new();
+    let mut expected = Vec::new();
+    for bits in [16u32, 32, 64] {
+        // The last mask spans two bytes, and 64-bit masks are signed 32-bit.
+        for byte in 0..bits.min(32) / 8 {
+            for (kind, mask) in [("one", 0x20u64 << (8 * byte)), ("two", 0x180 << (8 * byte))] {
+                if mask >= 1 << (bits.min(32) - 1) {
+                    continue;
+                }
+                let name = format!("test{bits}_{byte}_{kind}");
+                source += &format!(
+                    "func @{name}(ptr) -> i32 cc(c) {{
+block0(v0: ptr):
+ v1 = iconst.i64 24
+ v2 = ptradd v0, v1
+ v3 = load.i{bits} v2
+ v4 = iconst.i{bits} {mask}
+ v5 = and v3, v4
+ brif v5, block1, block2
+block1:
+ v6 = iconst.i32 1
+ return v6
+block2:
+ v7 = iconst.i32 0
+ return v7
+}}\n"
+                );
+                expected.push((name.clone(), kind == "one", 24 + byte));
+                oracle += &format!("int {name}(const void *);\n");
+                checks += &format!(
+                    "for (int i = 0; i < 64; ++i) {{ uint64_t x = UINT64_C(1) << i; memcpy(b + 24, &x, 8); \
+if ({name}(b) != ((x & UINT64_C({mask})) != 0)) return 1; }}\n"
+                );
+            }
+        }
+    }
+    let (text, object) = compile(
+        &source,
+        &SelectionTier::Full,
+        AllocationTier::Full,
+        &keel_codegen::x86_64::REGISTERS,
+        Features::default(),
+    );
+    for (name, one, offset) in expected {
+        let body = text.split_once(&format!("\n\"{name}\":")).unwrap().1;
+        let test = body.lines().find(|l| l.starts_with("\ttest\t")).unwrap();
+        let byte = test.contains("byte ptr") && test.contains(&format!(" + {offset}], 32"));
+        assert_eq!(byte, one, "{name}: {test}");
+    }
+    keel_test_support::native_program!("mask-test-bytes")
+        .file("tests.o", object)
+        .file(
+            "oracle.c",
+            format!("{oracle}int main(void) {{ unsigned char b[40] = {{0}};\n{checks}return 0; }}"),
+        )
+        .link(["oracle.c", "tests.o"])
+        .check();
+}
+
+#[test]
 fn byte_matches_keep_the_load_width_and_branch_arguments() {
     let source = "func @matches(ptr, i64, i64, i64) -> i64 cc(c) {
 block0(v0: ptr, v1: i64, v2: i64, v3: i64):
@@ -508,7 +571,7 @@ int main(void) {
 }
 
 #[test]
-fn size_branch_tests_memory_at_the_original_access_width() {
+fn size_branch_tests_only_the_masked_byte_of_an_indexed_load() {
     let source = "\
 func @mask_load(ptr, i64) -> i64 cc(c) {
 block0(v0: ptr, v1: i64):
@@ -543,7 +606,7 @@ block2:
         .find(|line| line.starts_with("\ttest\t"))
         .unwrap();
     assert!(
-        test.contains("qword ptr") && test.contains(" * 8"),
+        test.contains("byte ptr") && test.contains(" * 8 + 1], 2"),
         "{text}"
     );
     let object =

@@ -76,11 +76,14 @@ rules! {
     CompareNarrowZero = "compare-narrow-zero",
     CompareOfCompare = "compare-of-compare",
     CompareExtensions = "compare-extensions",
+    CompareField = "compare-field",
     Canonicalize = "canonicalize",
     BranchCondition = "branch-condition",
     QuotientReuse = "quotient-reuse",
     ComplementIndex = "complement-index",
     NarrowAnd = "narrow-and",
+    NarrowField = "narrow-field",
+    ExtendFirst = "extend-first",
     HighMultiply = "high-multiply",
 }
 
@@ -999,11 +1002,214 @@ fn widening_source(func: &Function, value: Value) -> Option<Value> {
         .then_some(arg)
 }
 
+/// A bit field read out of `source`: `(source << up) >> down` for constant
+/// shifts, or `(source >> down) & ones`.
+struct FieldRead {
+    source: Value,
+    /// The source bits that reach the result.
+    mask: u128,
+    /// How far the result is below the field, for an unsigned field that does
+    /// more than shift.
+    down: Option<u32>,
+}
+
+fn field_read(func: &Function, value: Value) -> Option<FieldRead> {
+    let (op, [a, b]) = binary(func, value)?;
+    let ty = func.value_type(value);
+    if !matches!(ty, Type::I8 | Type::I16 | Type::I32 | Type::I64) {
+        return None;
+    }
+    let width = 8 * ty.bytes().unwrap();
+    let field = match op {
+        BinaryOp::Ushr | BinaryOp::Sshr => {
+            let down = count(func, b, width)?;
+            let (source, up) = match binary(func, a) {
+                Some((BinaryOp::Shl, [source, up])) => (source, count(func, up, width)?),
+                _ => (a, 0),
+            };
+            let moved = op == BinaryOp::Ushr && 0 < up && up <= down;
+            FieldRead {
+                source,
+                mask: (mask(ty) << down & mask(ty)) >> up,
+                down: moved.then(|| down - up),
+            }
+        }
+        BinaryOp::And => {
+            let ones = int_bits(func, b)?;
+            let (BinaryOp::Ushr, [source, down]) = binary(func, a)? else {
+                return None;
+            };
+            let down = count(func, down, width)?;
+            FieldRead {
+                source,
+                mask: ones << down & mask(ty),
+                down: Some(down),
+            }
+        }
+        _ => return None,
+    };
+    // A wider mask would need its own constant, which the shifts do not.
+    let imm = field.mask as i64;
+    (ty != Type::I64 || imm == i64::from(imm as i32)).then_some(field)
+}
+
+/// `source & mask` before `inst`.
+fn masked(func: &mut Function, inst: Inst, source: Value, mask: u128) -> Option<Value> {
+    let ty = func.value_type(source);
+    let mask = literal(func, inst, ty, mask)?;
+    let and = func.insert_inst(
+        InsertPoint::Before(inst),
+        InstData::Binary {
+            op: BinaryOp::And,
+            args: [source, mask],
+        },
+    );
+    func.set_inst_loc(and, func.inst_loc(inst));
+    Some(func.first_result(and))
+}
+
+/// A narrow `(x << up) >> down` as `(x >> (down - up)) & ones`.
+fn narrow_field(func: &mut Function, inst: Inst) -> Option<Fold> {
+    let FieldRead {
+        source,
+        mask: bits,
+        down: Some(down),
+    } = field_read(func, func.first_result(inst))?
+    else {
+        return None;
+    };
+    let ty = func.value_type(source);
+    let ones = literal(func, inst, ty, bits >> down)?;
+    if down == 0 {
+        return Some(Fold::Data(InstData::Binary {
+            op: BinaryOp::And,
+            args: [source, ones],
+        }));
+    }
+    let amount = literal(func, inst, ty, u128::from(down))?;
+    let shift = func.insert_inst(
+        InsertPoint::Before(inst),
+        InstData::Binary {
+            op: BinaryOp::Ushr,
+            args: [source, amount],
+        },
+    );
+    func.set_inst_loc(shift, func.inst_loc(inst));
+    Some(Fold::Data(InstData::Binary {
+        op: BinaryOp::And,
+        args: [func.first_result(shift), ones],
+    }))
+}
+
+/// `uext (x op literal)` as `(uext x) op literal` for a narrow mask or right
+/// shift. Loads extend for free, and neither operation then needs its result
+/// extended again.
+fn extend_first(func: &mut Function, inst: Inst, ty: Type, arg: Value) -> Option<Fold> {
+    let (op @ (BinaryOp::And | BinaryOp::Ushr), [x, literal_arg]) = binary(func, arg)? else {
+        return None;
+    };
+    let from = func.value_type(arg);
+    if !matches!(from, Type::I8 | Type::I16) || !matches!(ty, Type::I32 | Type::I64) {
+        return None;
+    }
+    let bits = match op {
+        BinaryOp::And => int_bits(func, literal_arg)?,
+        _ => u128::from(count(func, literal_arg, 8 * from.bytes().unwrap())?),
+    };
+    let bits = literal(func, inst, ty, bits)?;
+    let wide = func.insert_inst(
+        InsertPoint::Before(inst),
+        InstData::Convert {
+            op: ConvertOp::Uext,
+            ty,
+            arg: x,
+        },
+    );
+    func.set_inst_loc(wide, func.inst_loc(inst));
+    Some(Fold::Data(InstData::Binary {
+        op,
+        args: [func.first_result(wide), bits],
+    }))
+}
+
+/// A comparison that reads a bit field, or only the sign of a narrow value,
+/// as a comparison of the bits in place. The caller has checked that nothing
+/// else uses `a`.
+fn compare_field(
+    func: &mut Function,
+    inst: Inst,
+    cond: IntCC,
+    a: Value,
+    k: u128,
+) -> Option<InstData> {
+    let (source, keep, cond, k) = match cond {
+        IntCC::Eq | IntCC::Ne => {
+            let field = field_read(func, a)?;
+            // A lone shift already compares with `k` as well as a mask does.
+            let placed = if k == 0 { 0 } else { k << field.down? };
+            // The known-bit rules decide a constant that cannot match.
+            if placed & !field.mask != 0 {
+                return None;
+            }
+            (field.source, field.mask, cond, placed)
+        }
+        IntCC::Slt | IntCC::Sge if k == 0 => {
+            let mut value = a;
+            loop {
+                if let Some((BinaryOp::Sshr, [x, n])) = binary(func, value)
+                    && int_bits(func, n).is_some()
+                {
+                    value = x;
+                } else if let Some(x) = converted_arg(func, value, ConvertOp::Sext) {
+                    value = x;
+                } else {
+                    break;
+                }
+            }
+            let ty = func.value_type(value);
+            let width = 8 * ty.bytes().filter(|&n| n <= 8)?;
+            let (source, up) = match binary(func, value) {
+                Some((BinaryOp::Shl, [x, n])) => (x, count(func, n, width)?),
+                _ => (value, 0),
+            };
+            let bit = width - 1 - up;
+            // The sign of a whole value is already one test.
+            if bit >= 31 || value == a {
+                return None;
+            }
+            let cond = if cond == IntCC::Slt {
+                IntCC::Ne
+            } else {
+                IntCC::Eq
+            };
+            (source, 1 << bit, cond, 0)
+        }
+        _ => return None,
+    };
+    let bits = masked(func, inst, source, keep)?;
+    let ty = func.value_type(source);
+    let k = literal(func, inst, ty, k)?;
+    Some(InstData::Icmp {
+        cond,
+        args: [bits, k],
+    })
+}
+
 /// Another value that is nonzero exactly when `value` is, or is zero exactly
 /// then if the flag is set.
-fn truth_source(func: &mut Function, inst: Inst, value: Value) -> Option<(Value, bool)> {
+fn truth_source(
+    func: &mut Function,
+    uses: Uses,
+    inst: Inst,
+    value: Value,
+) -> Option<(Value, bool)> {
     if let Some(found) = conditions::direct(func, inst, value) {
         return Some(found);
+    }
+    if uses.single(func, func.resolve(value))
+        && let Some(field) = field_read(func, value)
+    {
+        return Some((masked(func, inst, field.source, field.mask)?, false));
     }
     // A choice between zero and another constant only passes its condition on.
     if let ValueDef::Result(select, 0) = func.value_def(func.resolve(value))
@@ -1037,11 +1243,11 @@ fn truth_source(func: &mut Function, inst: Inst, value: Value) -> Option<(Value,
     Some((func.first_result(test), false))
 }
 
-fn simplify_branch(func: &mut Function, inst: Inst) -> Option<InstData> {
+fn simplify_branch(func: &mut Function, uses: Uses, inst: Inst) -> Option<InstData> {
     let &InstData::Brif { cond, .. } = func.inst_data(inst) else {
         return None;
     };
-    if let Some((source, opposite)) = truth_source(func, inst, cond) {
+    if let Some((source, opposite)) = truth_source(func, uses, inst, cond) {
         let mut data = func.inst_data(inst).clone();
         if let InstData::Brif { cond, dests } = &mut data {
             *cond = source;
@@ -1068,7 +1274,7 @@ fn select(
     inst: Inst,
     [cond, a, b]: [Value; 3],
     ty: Type,
-    full: bool,
+    uses: Uses,
 ) -> Option<Fold> {
     if a == b {
         return Some(Fold::Value(a));
@@ -1076,7 +1282,7 @@ fn select(
     if let Some(c) = int_bits(func, cond) {
         return Some(Fold::Value(if c == 0 { b } else { a }));
     }
-    if !full {
+    if !matches!(uses, Uses::Users(_)) {
         return None;
     }
     // The outer arm determines the inner choice when the tests are the
@@ -1101,7 +1307,7 @@ fn select(
             return Some(Fold::Data(InstData::Select { args: outer }));
         }
     }
-    if let Some((source, opposite)) = truth_source(func, inst, cond) {
+    if let Some((source, opposite)) = truth_source(func, uses, inst, cond) {
         let args = if opposite {
             [source, b, a]
         } else {
@@ -1465,7 +1671,7 @@ fn simplify(func: &mut Function, inst: Inst, uses: Uses, canonical: bool) -> Opt
     // measured costs (see `Uses`); Fast keeps only the local rules.
     let full = matches!(uses, Uses::Users(_));
     if let InstData::Select { args } = data
-        && let Some(fold) = select(func, inst, args, ty, full)
+        && let Some(fold) = select(func, inst, args, ty, uses)
     {
         return Some((Rule::Select, fold));
     }
@@ -1498,6 +1704,13 @@ fn simplify(func: &mut Function, inst: Inst, uses: Uses, canonical: bool) -> Opt
         && let Some(data) = conditions::compare(func, inst)
     {
         return Some((Rule::CompareOfCompare, Fold::Data(data)));
+    }
+    if let InstData::Icmp { cond, args: [a, b] } = data
+        && uses.single(func, a)
+        && let Some(k) = int_bits(func, b)
+        && let Some(data) = compare_field(func, inst, cond, a, k)
+    {
+        return Some((Rule::CompareField, Fold::Data(data)));
     }
     if let InstData::Icmp { cond, args: [a, b] } = data
         && full
@@ -1641,6 +1854,15 @@ fn simplify(func: &mut Function, inst: Inst, uses: Uses, canonical: bool) -> Opt
             {
                 return Some((Rule::CompareOfCompare, Fold::Data(data)));
             }
+            // Narrow shifts need the value extended first, so a narrow field
+            // is one shift and a mask.
+            if op == BinaryOp::Ushr
+                && matches!(ty, Type::I8 | Type::I16)
+                && uses.single(func, a)
+                && let Some(fold) = narrow_field(func, inst)
+            {
+                return Some((Rule::NarrowField, fold));
+            }
             if full && let Some(fold) = bits_and_shifts(func, inst, op, a, b, ty) {
                 return Some((Rule::KnownBits, fold));
             }
@@ -1744,6 +1966,12 @@ fn simplify(func: &mut Function, inst: Inst, uses: Uses, canonical: bool) -> Opt
                 && ty == func.value_type(arg)
             {
                 return Some((Rule::SameWidthConvert, Fold::Value(arg)));
+            }
+            if op == ConvertOp::Uext
+                && uses.single(func, arg)
+                && let Some(fold) = extend_first(func, inst, ty, arg)
+            {
+                return Some((Rule::ExtendFirst, fold));
             }
             // Truncation ignores an operation that cannot change its low bits.
             if op == ConvertOp::Trunc
@@ -2046,6 +2274,7 @@ fn run_from(func: &mut Function, canonical: bool) -> bool {
     let mut queued: Option<Scratch<bool>> = None;
     let mut changed = reused_quotients || combined_bytes;
     let mut waiting: Scratch<Inst> = Scratch::new();
+    let mut kept: Vec<Value> = Vec::new();
     while let Some(inst) = work.pop() {
         if let Some(queued) = &mut queued {
             queued[inst.index()] = false;
@@ -2060,7 +2289,7 @@ fn run_from(func: &mut Function, canonical: bool) -> bool {
         }
         let insts = func.num_insts();
         if func.inst_results(inst).is_empty() {
-            if let Some(data) = simplify_branch(func, inst) {
+            if let Some(data) = simplify_branch(func, Uses::Users(&lazy), inst) {
                 let users = lazy.get_mut(func);
                 users.resize(func.num_values());
                 let queued = queued.get_or_insert_with(|| queue_membership(func, &work));
@@ -2118,9 +2347,19 @@ fn run_from(func: &mut Function, canonical: bool) -> bool {
                 if *func.inst_data(inst) == data {
                     continue;
                 }
-                *func.inst_data_mut(inst) = data;
+                // An operand that stays is already registered.
+                kept.clear();
                 func.inst_data(inst)
-                    .for_each_operand(|v| users.push(func.resolve(v), inst));
+                    .for_each_operand(|v| kept.push(func.resolve(v)));
+                *func.inst_data_mut(inst) = data;
+                func.inst_data(inst).for_each_operand(|v| {
+                    let v = func.resolve(v);
+                    if let Some(at) = kept.iter().position(|&k| k == v) {
+                        kept.swap_remove(at);
+                    } else {
+                        users.push(v, inst);
+                    }
+                });
                 // Revisit the rewritten instruction (e.g. shift by zero).
                 queued[inst.index()] = true;
                 work.push(inst);
