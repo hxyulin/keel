@@ -80,8 +80,10 @@ invocations stay in a partial report when their verification fails, and
 skipped invocations keep pipeline order with zero timings. All exits release
 analysis and scratch caches.
 
-For modules with at least 1,024 functions, the optimizer can batch consecutive
-independent function passes while keeping module passes in pipeline order.
+For modules with at least 1,024 functions, or at least 8,192 instructions in 32
+or more functions, the optimizer can batch consecutive independent function
+passes while keeping module passes in pipeline order. Below 1,024 functions it
+starts at most one worker per 4,096 instructions.
 Each batch splits the functions into eight groups per worker. A worker takes
 the largest group left, by instruction count, when it finishes one, so a run
 of large functions does not leave the other workers idle. The result is the

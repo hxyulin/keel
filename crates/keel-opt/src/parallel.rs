@@ -6,8 +6,12 @@ use crate::{
 };
 use keel_ir::Function;
 
-/// Large modules amortize starting workers.
+/// Modules with this many functions amortize starting workers.
 pub(super) const MIN_FUNCTIONS: usize = 1024;
+/// So do modules with fewer functions but this many instructions.
+pub(super) const MIN_INSTRUCTIONS: usize = 8_192;
+/// How much of such a module each worker the pipeline starts needs.
+pub(super) const INSTRUCTIONS_PER_WORKER: usize = 4_096;
 pub(super) const MAX_WORKERS: usize = 32;
 
 pub(super) enum Workers {

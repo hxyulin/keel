@@ -1781,18 +1781,21 @@ fn execute_sequence(
         && options.bisect_limit.is_none()
         && !options.traces()
         && !cfg!(feature = "profile-with-tracy");
-    let min_functions = if can_batch
-        && trace.batch_schedule.is_some()
-        && module
-            .functions
-            .iter()
-            .map(Function::num_insts)
-            .sum::<usize>()
-            >= 8_192
-    {
+    let instructions = if can_batch {
+        module.functions.iter().map(Function::num_insts).sum()
+    } else {
+        0
+    };
+    let min_functions = if instructions >= parallel::MIN_INSTRUCTIONS {
         32
     } else {
         parallel::MIN_FUNCTIONS
+    };
+    // Many functions repay every worker, whatever their size.
+    let fixed_workers = if module.functions.len() >= parallel::MIN_FUNCTIONS {
+        parallel_workers
+    } else {
+        parallel_workers.min(instructions / parallel::INSTRUCTIONS_PER_WORKER)
     };
     let repeated = repeated_round(passes);
     let first_round = repeated.start - repeated.len();
@@ -1838,7 +1841,7 @@ fn execute_sequence(
                 Some(slots) => {
                     parallel::Workers::Borrowed(1 + slots.count().min(parallel_workers - 1))
                 }
-                None => parallel::Workers::Fixed(parallel_workers),
+                None => parallel::Workers::Fixed(fixed_workers.max(1)),
             };
             parallel::run_batch(
                 &mut module.functions,

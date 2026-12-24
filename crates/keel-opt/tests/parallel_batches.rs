@@ -140,6 +140,45 @@ impl Pass for RecordThreads {
     }
 }
 
+/// `functions` functions of about `instructions` instructions each.
+fn module_of(functions: usize, instructions: usize) -> Module {
+    use std::fmt::Write;
+    let mut source = String::new();
+    for index in 0..functions {
+        writeln!(source, "func @g{index}(i64) -> i64 {{\nblock0(v0: i64):").unwrap();
+        for value in 1..instructions {
+            writeln!(source, " v{value} = iadd v{}, v0", value - 1).unwrap();
+        }
+        writeln!(source, " return v{}\n}}", instructions - 1).unwrap();
+    }
+    keel_ir::parse(&source).unwrap()
+}
+
+#[test]
+fn few_large_functions_share_workers_by_instruction_count() {
+    // Each worker needs 4,096 instructions, and a batch 32 functions.
+    for (functions, instructions, workers) in
+        [(64, 256, 4), (64, 192, 3), (64, 64, 1), (16, 1024, 1)]
+    {
+        let mut module = module_of(functions, instructions);
+        let pass = RecordThreads::default();
+        Pipeline::new(&[&pass])
+            .options(OptimizeOptions {
+                verification: keel_opt::VerificationPolicy::Disabled,
+                ..Default::default()
+            })
+            .workers(FOUR)
+            .run(&mut module)
+            .unwrap();
+        let serial = cfg!(any(debug_assertions, feature = "profile-with-tracy"));
+        assert_eq!(
+            pass.threads.into_inner().unwrap().len(),
+            if serial { 1 } else { workers },
+            "{functions} functions of {instructions} instructions"
+        );
+    }
+}
+
 #[test]
 fn respects_worker_budget_and_keeps_diagnostics_serial() {
     let mut module = large_module();
