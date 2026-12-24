@@ -2800,10 +2800,55 @@ struct Written {
     error: Option<((usize, usize), crate::Error)>,
 }
 
+/// Consecutive relocations of one unit that apply to one section.
+#[derive(Clone)]
+struct RelocationRun {
+    unit: usize,
+    relocations: std::ops::Range<usize>,
+}
+
+/// The relocation runs of every section, in input order.
+struct RelocationRuns {
+    /// Where the runs of each section start, and the end of the last ones.
+    starts: Vec<usize>,
+    runs: Vec<RelocationRun>,
+}
+
+impl RelocationRuns {
+    fn new(units: &[Unit<'_>], sections: usize) -> Self {
+        let mut found = Vec::new();
+        let mut starts = vec![0; sections + 1];
+        for (unit, u) in units.iter().enumerate() {
+            let mut start = 0;
+            for run in u.relocs.chunk_by(|a, b| a.section == b.section) {
+                let relocations = start..start + run.len();
+                start = relocations.end;
+                starts[run[0].section + 1] += 1;
+                found.push((run[0].section, RelocationRun { unit, relocations }));
+            }
+        }
+        for i in 0..sections {
+            starts[i + 1] += starts[i];
+        }
+        // The sort is stable and keeps input order within a section.
+        found.sort_by_key(|&(section, _)| section);
+        let runs = found.into_iter().map(|(_, run)| run).collect();
+        Self { starts, runs }
+    }
+
+    fn of(&self, section: usize) -> &[RelocationRun] {
+        &self.runs[self.starts[section]..self.starts[section + 1]]
+    }
+}
+
 /// Sections written by one worker, and the image bytes from file offset `base`
 /// that cover them.
 struct SectionJob<'b> {
     sections: Vec<usize>,
+    /// Whether no two sections share image bytes.
+    disjoint: bool,
+    /// The work to do, in copied bytes.
+    cost: usize,
     base: usize,
     bytes: &'b mut [u8],
 }
@@ -3005,20 +3050,14 @@ impl<'a> Placed<'a> {
         dynamic: Option<&dynamic::Dynamic>,
         arm: bool,
     ) -> Written {
-        // Copies and relocation are memory-bound: more, smaller jobs add page
-        // fault contention without shortening the link.
-        const COST_PER_WORKER: usize = 8 << 20;
+        /// Work that keeps one more thread busy, in copied bytes.
+        const COST_PER_WORKER: usize = 4 << 20;
+        /// The time to apply one relocation, in copied bytes.
+        const RELOCATION_COST: usize = 128;
+        /// Jobs per thread, so that an expensive one does not end the pass.
+        const JOBS_PER_WORKER: usize = 4;
         let sections = self.sections;
-        let mut runs: Vec<Vec<(usize, std::ops::Range<usize>)>> = vec![Vec::new(); sections.len()];
-        for (ui, u) in self.units.iter().enumerate() {
-            let mut start = 0;
-            for ri in 1..=u.relocs.len() {
-                if ri == u.relocs.len() || u.relocs[ri].section != u.relocs[start].section {
-                    runs[u.relocs[start].section].push((ui, start..ri));
-                    start = ri;
-                }
-            }
-        }
+        let runs = RelocationRuns::new(self.units, sections.len());
         let mut order: Vec<usize> = (0..sections.len())
             .filter(|&i| !sections[i].bss && !sections[i].data.is_empty())
             .collect();
@@ -3027,20 +3066,42 @@ impl<'a> Placed<'a> {
             let first = &sections[pair[0]];
             first.file_offset + first.data.len() as u64 <= sections[pair[1]].file_offset
         }) && (0..sections.len())
-            .all(|i| runs[i].is_empty() || (!sections[i].bss && !sections[i].data.is_empty()));
+            .all(|i| runs.of(i).is_empty() || (!sections[i].bss && !sections[i].data.is_empty()));
+        let cost = |i: usize| {
+            let relocations: usize = runs.of(i).iter().map(|run| run.relocations.len()).sum();
+            sections[i].data.len() + RELOCATION_COST * relocations
+        };
         let mut jobs = Vec::new();
         if disjoint {
+            let total: usize = order.iter().map(|&i| cost(i)).sum();
+            let share = (total / (MAX_WORKERS * JOBS_PER_WORKER)).max(1);
             let mut rest = &mut *bytes;
             let mut consumed = 0;
-            for &i in &order {
-                let s = &sections[i];
-                let (_, tail) = rest.split_at_mut(s.file_offset as usize - consumed);
-                let (field, tail) = tail.split_at_mut(s.data.len());
-                consumed = (s.file_offset + s.data.len() as u64) as usize;
+            let mut order = &order[..];
+            while !order.is_empty() {
+                let mut planned = 0;
+                let count = order
+                    .iter()
+                    .take_while(|&&i| {
+                        let more = planned < share;
+                        planned += cost(i);
+                        more
+                    })
+                    .count();
+                let (batch, later) = order.split_at(count);
+                order = later;
+                let last = &sections[batch[count - 1]];
+                let start = sections[batch[0]].file_offset as usize;
+                let end = last.file_offset as usize + last.data.len();
+                let (_, tail) = rest.split_at_mut(start - consumed);
+                let (field, tail) = tail.split_at_mut(end - start);
+                consumed = end;
                 rest = tail;
                 jobs.push(SectionJob {
-                    sections: vec![i],
-                    base: s.file_offset as usize,
+                    sections: batch.to_vec(),
+                    disjoint,
+                    cost: planned,
+                    base: start,
                     bytes: field,
                 });
             }
@@ -3048,21 +3109,15 @@ impl<'a> Placed<'a> {
             // Overlapping file ranges: one serial job in section index order.
             jobs.push(SectionJob {
                 sections: (0..sections.len()).collect(),
+                disjoint,
+                cost: 0,
                 base: 0,
                 bytes,
             });
         }
         let results = parallel_map(
             jobs,
-            |job| {
-                job.sections
-                    .iter()
-                    .map(|&i| {
-                        sections[i].data.len()
-                            + 32 * runs[i].iter().map(|(_, r)| r.len()).sum::<usize>()
-                    })
-                    .sum()
-            },
+            |job| job.cost,
             COST_PER_WORKER,
             |job| self.write_job(job, &runs, got, dynamic, arm),
         );
@@ -3082,41 +3137,57 @@ impl<'a> Placed<'a> {
     fn write_job(
         &self,
         job: SectionJob<'_>,
-        runs: &[Vec<(usize, std::ops::Range<usize>)>],
+        runs: &RelocationRuns,
         got: &Got,
         dynamic: Option<&dynamic::Dynamic>,
         arm: bool,
     ) -> Written {
         let SectionJob {
             sections: indices,
+            disjoint,
             base,
             bytes,
+            ..
         } = job;
-        for &i in &indices {
+        let copy = |i: usize, bytes: &mut [u8]| {
             let s = &self.sections[i];
             if !s.bss && !s.data.is_empty() {
                 let at = s.file_offset as usize - base;
                 bytes[at..at + s.data.len()].copy_from_slice(&s.data);
             }
-        }
-        let mut relocations: Vec<_> = indices
-            .iter()
-            .flat_map(|&i| runs[i].iter())
-            .flat_map(|(ui, range)| range.clone().map(move |ri| (*ui, ri)))
-            .collect();
-        if indices.len() > 1 {
-            relocations.sort_unstable();
-        }
+        };
         let mut written = Written::default();
-        for (ui, ri) in relocations {
-            match self.relocate(ui, ri, bytes, base, got, dynamic, arm) {
-                Ok(Some(import)) => written.imports.push(((ui, ri), import)),
-                Ok(None) => {}
-                Err(error) => {
-                    written.error = Some(((ui, ri), error));
-                    break;
+        // Stops at the first failure of `runs`, and keeps the one that comes
+        // first in the inputs.
+        let mut apply = |runs: &[RelocationRun], bytes: &mut [u8]| {
+            for run in runs {
+                for ri in run.relocations.clone() {
+                    match self.relocate(run.unit, ri, bytes, base, got, dynamic, arm) {
+                        Ok(Some(import)) => written.imports.push(((run.unit, ri), import)),
+                        Ok(None) => {}
+                        Err(error) => {
+                            let key = (run.unit, ri);
+                            if written.error.as_ref().is_none_or(|(first, _)| key < *first) {
+                                written.error = Some((key, error));
+                            }
+                            return;
+                        }
+                    }
                 }
             }
+        };
+        if disjoint {
+            for &i in &indices {
+                copy(i, bytes);
+                apply(runs.of(i), bytes);
+            }
+        } else {
+            for &i in &indices {
+                copy(i, bytes);
+            }
+            let mut all: Vec<_> = indices.iter().flat_map(|&i| runs.of(i)).cloned().collect();
+            all.sort_unstable_by_key(|run| (run.unit, run.relocations.start));
+            apply(&all, bytes);
         }
         written
     }
