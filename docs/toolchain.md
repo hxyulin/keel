@@ -303,6 +303,41 @@ the inliner less room than compiling the inputs separately.
 Inputs with debug info are rejected. Renaming a local is also rejected when
 assembly text in its own input contains the name.
 
+#### Optimizing the program in units
+
+`-flto-partition=balanced` optimizes the merged program in up to 8 units side
+by side, for a shorter build. `-flto-partition=none` is the default and
+optimizes it whole. Both names come from GCC. `keel cc` needs `-flto` with it;
+`keel compile` and `keel opt` accept it for one or several IR inputs.
+
+```sh
+keel cc -O -flto -flto-partition=balanced --internalize main -c a.c b.c -o prog.o
+```
+
+The command still writes one file with the same global symbols. Keel deletes
+the private functions that every caller inlined or copied, so the size does not
+depend on `--gc-sections`, `-dead_strip` or how the object is linked. The code
+differs from the whole build:
+
+- Units inline each other's functions up to 96 IR instructions. A private
+  function of at most 16 instructions can appear in several units. Such a copy
+  is named `name.N`.
+- Passes that change the signature of a private function skip those with
+  callers in another unit.
+- The C frontend emits functions in the order of their definitions.
+- `--internalize` and symbol interposition mean the same as without units. A
+  public function that another image may replace is not inlined.
+
+The output does not depend on the number of threads, the directory of the
+inputs or earlier builds. It can depend on the inputs' file names.
+
+Keel optimizes the program whole when it cannot split it: without optimization
+passes, with debug info in the input, or when assembly builds symbol names out
+of macro arguments. `--opt-report`, `--opt-bisect-limit`,
+`--opt-bisect-verbose` and `--print-changed` describe a single pipeline and are
+rejected. The [design](compiler/design.md#units-of-a-merged-program) explains
+how units are chosen.
+
 ## Targets
 
 **macOS arm64** is the primary target: Mach-O objects, the native linker and

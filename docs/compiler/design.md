@@ -392,6 +392,44 @@ they do not wrap at 65,536 entries.
   layout gives every stack slot of such a function its own bytes, even
   when lifetime markers would let two share.
 
+### Units of a merged program
+
+`-flto-partition=balanced` splits a merged module (`crates/keel/src/units.rs`),
+optimizes the units on their own threads and merges them again. Code generation
+sees one ordinary module.
+
+1. `unused-functions` and `private-aggregate-cleanup` run on the whole program,
+   if the pipeline has them. A dead function would export what it uses, and
+   units cannot agree on a new signature. `mark_program_cycles` records which
+   functions are on call cycles, because a unit sees only some of the calls and
+   the inliner treats recursive functions differently.
+2. Each definition gets one owner. A file goes to the unit that its name hashes
+   to. A file larger than an eighth of the program is dealt out to several units
+   by function name. A private function or object with a single user joins it.
+3. Each unit gets copies of the functions it calls, up to three calls deep. A
+   copy is inline-only (`UnitRole::InlineOnly`): only the inliner reads it, and
+   `discard-inline-only` replaces it with a declaration after the last inliner.
+   A private function of at most 16 instructions gets ordinary local copies
+   instead, if nothing takes its address, it has no section or inline assembly,
+   and no assembly names it. Balanced limits how much one inlining round may add
+   to a program, and the units divide that amount.
+4. A local function that other units use becomes a nonlocal one
+   (`UnitRole::Exported`). Passes that need every caller test
+   `Function::local`, and cost rules test `Function::is_program_private`.
+5. After the units are merged, definitions return to their original order and
+   linkage, and unreachable functions are deleted.
+
+Data always has one owner, so static variables, string literals and thread-locals
+keep one address.
+
+The contents of a unit are kept stable under edits, so that a later build could
+reuse units. Owners depend on names and not on the position of an input.
+String literals and initializer objects are named after their contents.
+Declarations are filtered and sorted. An edit changes the units that hold or
+copy the function, except when a file crosses a multiple of an eighth of the
+program. Nothing stores units yet. Code generation runs on the merged module
+again, so reusing machine code would need its own boundaries.
+
 ## Inline assembly
 
 This section describes the IR contract. The C frontend maps GNU C inline

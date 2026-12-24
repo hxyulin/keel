@@ -1,9 +1,9 @@
 //! The keel driver:
 //!
 //! ```text
-//! keel compile [--code-model pic|small|kernel] [--mode speed|no-opt|balanced|full] [-O0|-O1|-O2|-O3|-Os] [-ffast-math|-fno-fast-math] [-g] [-p <pass,pass,..>] [--opt-tier <tier>] [--regalloc <tier>] [--tune <cpu>] [--cpu-level <v1|v2|v3>] [--target-features <features>] [--isel-tier <tier>] [--isel <passes>] [--target <triple>] [--internalize <symbol,..>] <input.keel>... [-o <output.s>]   IR to assembly
-//! keel cc [--mode speed|no-opt|balanced|full] [-O0|-O1|-O2|-O3|-Os] [-ffast-math|-fno-fast-math] [-g|-gline-tables-only|-g0] [--code-model pic|small|kernel] [--link-intent executable|shared] [-fsemantic-interposition|-fno-semantic-interposition] [-fbuiltin|-fno-builtin] [-fno-builtin-function] [-fhosted|-ffreestanding] [-E [-dM]|--emit-ir] [-I dir] [-D name[=value]] [-U name] [--sysroot dir] [-isystem dir] [-mmacosx-version-min=version] [-p <pass,pass,..>] [--opt-tier <tier>] [--regalloc <tier>] [--tune <cpu>] [--cpu-level <v1|v2|v3>] [--target-features <features>] [--isel-tier <tier>] [--isel <passes>] [--target <triple>] [-flto [--internalize <symbol,..>]] <input.c|input.i>... [-o <output>]  C to assembly
-//! keel opt [--mode speed|no-opt|balanced|full] [-O0|-O1|-O2|-O3|-Os] [-ffast-math|-fno-fast-math] [--opt-tier <tier>] [--target <triple>] [-p <pass,pass,..>] [--internalize <symbol,..>] <input.keel>... [-o <output.keel>]
+//! keel compile [--code-model pic|small|kernel] [--mode speed|no-opt|balanced|full] [-O0|-O1|-O2|-O3|-Os] [-ffast-math|-fno-fast-math] [-g] [-p <pass,pass,..>] [--opt-tier <tier>] [--regalloc <tier>] [--tune <cpu>] [--cpu-level <v1|v2|v3>] [--target-features <features>] [--isel-tier <tier>] [--isel <passes>] [--target <triple>] [-flto-partition=balanced|none] [--internalize <symbol,..>] <input.keel>... [-o <output.s>]   IR to assembly
+//! keel cc [--mode speed|no-opt|balanced|full] [-O0|-O1|-O2|-O3|-Os] [-ffast-math|-fno-fast-math] [-g|-gline-tables-only|-g0] [--code-model pic|small|kernel] [--link-intent executable|shared] [-fsemantic-interposition|-fno-semantic-interposition] [-fbuiltin|-fno-builtin] [-fno-builtin-function] [-fhosted|-ffreestanding] [-E [-dM]|--emit-ir] [-I dir] [-D name[=value]] [-U name] [--sysroot dir] [-isystem dir] [-mmacosx-version-min=version] [-p <pass,pass,..>] [--opt-tier <tier>] [--regalloc <tier>] [--tune <cpu>] [--cpu-level <v1|v2|v3>] [--target-features <features>] [--isel-tier <tier>] [--isel <passes>] [--target <triple>] [-flto [-flto-partition=balanced|none] [--internalize <symbol,..>]] <input.c|input.i>... [-o <output>]  C to assembly
+//! keel opt [--mode speed|no-opt|balanced|full] [-O0|-O1|-O2|-O3|-Os] [-ffast-math|-fno-fast-math] [--opt-tier <tier>] [--target <triple>] [-p <pass,pass,..>] [-flto-partition=balanced|none] [--internalize <symbol,..>] <input.keel>... [-o <output.keel>]
 //! keel asm [--x86-syntax <intel|att>] [--target <triple>] [--cpu <baseline|apple-m5>] [--cpu-level <v1|v2|v3>] [--target-features <features>] <input.s> -o <output.o>                 assembly to native object
 //! keel asm [--x86-syntax <intel|att>] [--target <triple>] [--cpu <baseline|apple-m5>] [--cpu-level <v1|v2|v3>] [--target-features <features>] <input.s>... --out-dir <directory>      batch assembly
 //! keel asm-metrics [--target <triple>] [--cpu-level <v1|v2|v3>] [--target-features <features>] <input.s> [-o <metrics.json>]     exact instruction locations and sizes
@@ -56,14 +56,15 @@ mod optimization;
 mod pgo;
 mod run;
 mod target;
+mod units;
 mod unwind_options;
 mod wasm;
 mod x86_options;
 
 const USAGE: &str = "usage:
-  keel compile [--code-model pic|small|kernel] [--mode speed|no-opt|balanced|full] [-O0|-O1|-O2|-O3|-Os] [-ffast-math|-fno-fast-math] [-g] [-p <pass,pass,..>] [--opt-tier <tier>] [--regalloc <tier>] [--tune <cpu>] [--cpu-level <v1|v2|v3>] [--target-features <features>] [--isel-tier <tier>] [--isel <passes>] [--target <triple>] [--internalize <symbol,..>] <input.keel>... [-o <output.s>]
-  keel cc [--mode speed|no-opt|balanced|full] [-O0|-O1|-O2|-O3|-Os] [-ffast-math|-fno-fast-math] [-g|-gline-tables-only|-g0] [--code-model pic|small|kernel] [--link-intent executable|shared] [-fsemantic-interposition|-fno-semantic-interposition] [-fbuiltin|-fno-builtin] [-fno-builtin-function] [-fhosted|-ffreestanding] [-E [-dM]|--emit-ir] [-I dir] [-D name[=value]] [-U name] [--sysroot dir] [-isystem dir] [-mmacosx-version-min=version] [-p <pass,pass,..>] [--opt-tier <tier>] [--regalloc <tier>] [--tune <cpu>] [--cpu-level <v1|v2|v3>] [--target-features <features>] [--isel-tier <tier>] [--isel <passes>] [--target <triple>] [-flto [--internalize <symbol,..>]] <input.c|input.i>... [-o <output>]
-  keel opt [--mode speed|no-opt|balanced|full] [-O0|-O1|-O2|-O3|-Os] [-ffast-math|-fno-fast-math] [--opt-tier <tier>] [--target <triple>] [-p <pass,pass,..>] [--internalize <symbol,..>] <input.keel>... [-o <output.keel>]
+  keel compile [--code-model pic|small|kernel] [--mode speed|no-opt|balanced|full] [-O0|-O1|-O2|-O3|-Os] [-ffast-math|-fno-fast-math] [-g] [-p <pass,pass,..>] [--opt-tier <tier>] [--regalloc <tier>] [--tune <cpu>] [--cpu-level <v1|v2|v3>] [--target-features <features>] [--isel-tier <tier>] [--isel <passes>] [--target <triple>] [-flto-partition=balanced|none] [--internalize <symbol,..>] <input.keel>... [-o <output.s>]
+  keel cc [--mode speed|no-opt|balanced|full] [-O0|-O1|-O2|-O3|-Os] [-ffast-math|-fno-fast-math] [-g|-gline-tables-only|-g0] [--code-model pic|small|kernel] [--link-intent executable|shared] [-fsemantic-interposition|-fno-semantic-interposition] [-fbuiltin|-fno-builtin] [-fno-builtin-function] [-fhosted|-ffreestanding] [-E [-dM]|--emit-ir] [-I dir] [-D name[=value]] [-U name] [--sysroot dir] [-isystem dir] [-mmacosx-version-min=version] [-p <pass,pass,..>] [--opt-tier <tier>] [--regalloc <tier>] [--tune <cpu>] [--cpu-level <v1|v2|v3>] [--target-features <features>] [--isel-tier <tier>] [--isel <passes>] [--target <triple>] [-flto [-flto-partition=balanced|none] [--internalize <symbol,..>]] <input.c|input.i>... [-o <output>]
+  keel opt [--mode speed|no-opt|balanced|full] [-O0|-O1|-O2|-O3|-Os] [-ffast-math|-fno-fast-math] [--opt-tier <tier>] [--target <triple>] [-p <pass,pass,..>] [-flto-partition=balanced|none] [--internalize <symbol,..>] <input.keel>... [-o <output.keel>]
   keel compile|cc|opt [--verify-each | --no-verify-each] [--opt-report <new-report.json>] <input> [-o <output>]
   keel compile|cc|opt [--opt-disable <pass,pass,..>] [--opt-bisect-limit <n>] [--opt-bisect-verbose] [--print-changed [--opt-function <name>]] <input>
   keel compile|cc [--codegen-report <new-report.json>] <input> [-o <output>]
@@ -103,6 +104,8 @@ const USAGE: &str = "usage:
   --internalize then makes every other global definition local, so the optimizer sees the whole program.
   cc -flto --reuse-header-lexing reuses immutable header lexing across raw C inputs.
   cc -flto compiles several C files the same way: each to unoptimized IR, then merged into one output.
+  -flto-partition=balanced optimizes the merged program in 8 units side by side, for a shorter build;
+  -flto-partition=none (default) optimizes it whole. Both write one output.
   --opt-tier none|fast|basic|balanced|full|size controls IR optimization; -p overrides its pipeline in either order.
   opt without a level runs the -O tier.
   --opt-threads n sets the optimizer worker budget. Large modules default to
@@ -181,6 +184,8 @@ struct Options {
     more_inputs: Vec<String>,
     /// `--internalize`: after merging, only these symbols stay global.
     internalize: Option<Vec<String>>,
+    /// `-flto-partition=balanced`: optimize the merged program in units.
+    partition: bool,
     /// `cc -flto`: compile every input C file as one module.
     lto: bool,
     output: Option<String>,
@@ -200,6 +205,8 @@ struct Options {
     opt_threads: Option<std::num::NonZeroUsize>,
     /// The least inlining allowance; a merge sets it to its inputs' sum.
     inline_allowance: usize,
+    /// What a round may add to one unit of a split program.
+    inline_round_growth: Option<usize>,
     allocation: keel_codegen::regalloc::AllocationTier,
     call_sites: bool,
     selection: keel_codegen::SelectionOptions,
@@ -487,7 +494,8 @@ impl Options {
             .context(context)
             .options(self.optimizer_options())
             .workers(workers)
-            .inline_allowance(self.inline_allowance);
+            .inline_allowance(self.inline_allowance)
+            .inline_round_growth(self.inline_round_growth);
         let Some(path) = &self.opt_report else {
             if self.atomic_object && (self.optimizer.bisect_verbose || self.optimizer.print_changed)
             {
@@ -1160,6 +1168,13 @@ fn parse_options_with(
             "-ffunction-sections" if codegen => opts.function_sections = true,
             "-fno-function-sections" if c_compilation => opts.function_sections = false,
             "-flto" if c_compilation => opts.lto = true,
+            "-flto-partition=balanced" if optimization => opts.partition = true,
+            "-flto-partition=none" if optimization => opts.partition = false,
+            _ if optimization && flag.starts_with("-flto-partition") => {
+                return Err(format!(
+                    "`{flag}`: expected `-flto-partition=balanced` or `-flto-partition=none`"
+                ));
+            }
             "-fdata-sections" if codegen => opts.data_sections = true,
             "-fno-data-sections" if c_compilation => opts.data_sections = false,
             "-g" if codegen => {
@@ -1716,6 +1731,9 @@ fn run(args: Vec<String>) -> Result<(), String> {
             if opts.internalize.is_some() && !opts.lto {
                 return Err("`--internalize` needs `-flto`".into());
             }
+            if opts.partition && !opts.lto {
+                return Err("`-flto-partition=balanced` needs `-flto`".into());
+            }
             if opts.compile_only && !opts.lto && !opts.more_inputs.is_empty() {
                 return batch_objects::run(opts);
             }
@@ -1752,20 +1770,20 @@ fn run(args: Vec<String>) -> Result<(), String> {
                 batch_objects::limit_optimizer(&mut opts, jobs);
                 opts.codegen_slots = Some(jobs);
             }
-            let mut module = if opts.lto {
+            let module = if opts.lto {
                 let mut inputs = Vec::with_capacity(1 + opts.more_inputs.len());
                 inputs.push(input.clone());
                 inputs.extend(opts.more_inputs.iter().cloned());
                 let modules = batch_objects::compile_lto_modules(&opts, &inputs)?;
-                merge_inputs(&mut opts, modules)?
+                optimize_program(&mut opts, modules)?
             } else {
                 let mut cache = opts.reuse_header_lexing.then(keel_c::PreprocessCache::new);
-                let module = c_module(&opts, &input, cache.as_mut())?;
+                let mut module = c_module(&opts, &input, cache.as_mut())?;
                 drop(cache);
+                opts.optimize(&mut module)
+                    .map_err(|e| format!("{input}: {e}"))?;
                 module
             };
-            opts.optimize(&mut module)
-                .map_err(|e| format!("{input}: {e}"))?;
             if opts.emit_ir {
                 return write_output(&opts, &module.to_string());
             }
@@ -2379,6 +2397,7 @@ fn c_module_with_workers<'batch>(
                     matches!(option, keel_ir::OptimizationOption::Options(name)
                             if name == "-fno-inline-functions")
                 }),
+            definition_order: opts.partition && opts.optimizes(),
             deferred_constant_queries: opts.optimization_level == Some(optimization::Level::Size)
                 && c_opts.target == keel_ir::Target::X86_64LinuxGnu
                 && !opts.ir_lines,
@@ -2479,35 +2498,59 @@ fn c_module_with_workers<'batch>(
 /// Merges `modules` into one, internalizes it as `--internalize` asks, and
 /// verifies the result. The merged module keeps the sum of the inputs'
 /// inlining allowances.
-fn merge_inputs(opts: &mut Options, modules: Vec<Module>) -> Result<Module, String> {
+fn merge_inputs(
+    opts: &mut Options,
+    modules: Vec<Module>,
+) -> Result<(Module, keel_ir::Origins), String> {
     let allowance = modules
         .iter()
         .map(keel_opt::InlineBudget::allowance)
         .fold(0usize, usize::saturating_add);
     opts.inline_allowance = allowance;
-    let mut module = keel_ir::merge_modules(modules).map_err(|e| format!("merging inputs: {e}"))?;
+    let (mut module, origins) =
+        keel_ir::merge_modules_with_origins(modules).map_err(|e| format!("merging inputs: {e}"))?;
     if let Some(keep) = &opts.internalize {
         keel_ir::internalize(&mut module, |name| keep.iter().any(|k| k == name));
     }
-    if let Err(errors) = keel_ir::verify_module(&module) {
+    verify("merged module", &module)?;
+    Ok((module, origins))
+}
+
+fn verify(what: &str, module: &Module) -> Result<(), String> {
+    keel_ir::verify_module(module).map_err(|errors| {
         let lines: Vec<String> = errors.iter().map(|e| format!("  {e}")).collect();
-        return Err(format!(
-            "merged module: verifier errors:\n{}",
-            lines.join("\n")
-        ));
-    }
+        format!("{what}: verifier errors:\n{}", lines.join("\n"))
+    })
+}
+
+/// Merges the inputs into one program and optimizes it, whole or in units.
+fn optimize_program(opts: &mut Options, modules: Vec<Module>) -> Result<Module, String> {
+    let (mut module, origins) = merge_inputs(opts, modules)?;
+    let input = opts.input.clone().ok_or(USAGE)?;
+    let result = if opts.partition {
+        let inputs: Vec<String> = std::iter::once(&input)
+            .chain(&opts.more_inputs)
+            .cloned()
+            .collect();
+        units::optimize(opts, &mut module, &origins, &inputs)
+    } else {
+        opts.optimize(&mut module)
+    };
+    result.map_err(|e| format!("{input}: {e}"))?;
     Ok(module)
 }
 
 fn optimize_ir(opts: &mut Options) -> Result<(String, Module), String> {
     let input = opts.input.clone().ok_or(USAGE)?;
     let mut module = load_path(&input, opts.ir_lines)?;
-    if !opts.more_inputs.is_empty() || opts.internalize.is_some() {
+    // Merging rejects debug info, and a unit could not hold it either.
+    let partition = opts.partition && module.files.is_empty();
+    if !opts.more_inputs.is_empty() || opts.internalize.is_some() || partition {
         let mut modules = vec![module];
         for path in &opts.more_inputs {
             modules.push(load_path(path, opts.ir_lines)?);
         }
-        module = merge_inputs(opts, modules)?;
+        return Ok((input, optimize_program(opts, modules)?));
     }
     opts.optimize(&mut module)
         .map_err(|e| format!("{input}: {e}"))?;

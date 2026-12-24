@@ -564,7 +564,7 @@ mod tests {
                 ..Options::default()
             };
             let modules = compile_lto_modules(&opts, &inputs).unwrap();
-            let merged = super::super::merge_inputs(&mut opts, modules).unwrap();
+            let (merged, _) = super::super::merge_inputs(&mut opts, modules).unwrap();
             merged.to_string()
         };
         let serial = compile_ir(1);
