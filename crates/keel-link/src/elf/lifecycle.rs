@@ -27,10 +27,12 @@ fn group(name: &str) -> Option<usize> {
         .map(|i| i + 2)
 }
 
-fn priority(name: &str, g: usize) -> Result<(u16, bool)> {
+/// The place of an array section among those of its kind. As in LLD, an
+/// unsuffixed one has priority 65536, so a larger suffix comes after it.
+fn priority(name: &str, g: usize) -> Result<u32> {
     let base = ARRAYS[g - 2].0;
     if name == base {
-        return Ok((u16::MAX, true));
+        return Ok(65536);
     }
     if g == 2 {
         return Err("prioritized preinitialization arrays are unsupported".into());
@@ -39,12 +41,9 @@ fn priority(name: &str, g: usize) -> Result<(u16, bool)> {
     if suffix.is_empty() || !suffix.bytes().all(|b| b.is_ascii_digit()) {
         return Err(format!("invalid initialization priority on {name}").into());
     }
-    Ok((
-        suffix
-            .parse()
-            .map_err(|_| format!("initialization priority exceeds 65535 on {name}"))?,
-        false,
-    ))
+    suffix
+        .parse()
+        .map_err(|_| format!("invalid initialization priority on {name}").into())
 }
 
 pub(super) fn validate(

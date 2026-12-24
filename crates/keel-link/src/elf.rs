@@ -594,6 +594,11 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
         object_properties,
         gnu_symbols,
     } = parsed;
+    if options.strip_debug || options.strip_all {
+        for unit in &mut units {
+            unit.debug.retain(|input| !input.debug_info());
+        }
+    }
     if options.merge_constants {
         merge::constants(&mut sections, &mut units, &globals);
     }
@@ -811,9 +816,8 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
     if let Some(header) = unwind_header {
         unwind::emit(&mut bytes, &sections, &unwind_sections, header, base)?;
     }
-    let debug = (!options.strip_debug && !options.strip_all).then(|| debug::Layout::new(&units));
-    let (shoff, section_headers) =
-        placed.tables(&mut bytes, dynamic.as_ref(), debug.as_ref(), &options)?;
+    let debug = debug::Layout::new(&units);
+    let (shoff, section_headers) = placed.tables(&mut bytes, dynamic.as_ref(), &debug, &options)?;
     let phdrs = program_headers(
         &sections,
         &segments,
@@ -1134,7 +1138,11 @@ impl<'a> Parsed<'a> {
                 return Err(".eh_frame requires PROGBITS or SHT_X86_64_UNWIND, SHF_ALLOC only, and no entry size".into());
             }
             if sh_flags & 2 == 0 {
-                if name.starts_with(".debug") || name.starts_with(".zdebug") {
+                if metadata_section(&name) && kind == object::elf::SHT_PROGBITS {
+                    if let Ok(input) = debug_input(&section, name, data, sh_flags, kind, arm) {
+                        unit.debug.push(input);
+                    }
+                } else if name.starts_with(".debug") || name.starts_with(".zdebug") {
                     match debug_input(&section, name, data, sh_flags, kind, arm) {
                         Ok(debug) => unit.debug.push(debug),
                         Err(reason) => debug_error = debug_error.or(Some(reason)),
@@ -1289,7 +1297,7 @@ impl<'a> Parsed<'a> {
         }
         if let Some(reason) = debug_error {
             // A unit's debug sections refer to each other, so keep all or none.
-            unit.debug.clear();
+            unit.debug.retain(|input| !input.debug_info());
             warnings.push(format!("{}: omitted debug sections: {reason}", input.name));
         }
         unit.symbols.insert(
@@ -1424,7 +1432,20 @@ impl<'a> Parsed<'a> {
     }
 }
 
-/// Read a nonallocated `.debug_*` section and its relocations, or say why it
+/// Whether the output keeps a nonallocated section that is not debug
+/// information, such as the crate metadata in rustc's `.rustc`. The excluded
+/// names describe the object file or its producer, not the program.
+fn metadata_section(name: &str) -> bool {
+    !name.starts_with(".debug")
+        && !name.starts_with(".zdebug")
+        && !name.is_empty()
+        && !matches!(name, ".comment" | ".sframe")
+        && ![".note", ".gnu", ".llvm", ".stab", ".rela", ".deplibs"]
+            .iter()
+            .any(|p| name.starts_with(p))
+}
+
+/// Read a nonallocated `.debug_*` or metadata section and its relocations, or say why it
 /// cannot be kept.
 fn debug_input<'a>(
     section: &object::read::elf::ElfSection64<'a, '_, object::Endianness>,
@@ -1576,7 +1597,7 @@ fn link_script(
         ..
     } = parsed;
     for unit in &units {
-        if !unit.debug.is_empty() && !options.strip_debug {
+        if !options.strip_debug && unit.debug.iter().any(debug::Input::debug_info) {
             warnings.push(format!(
                 "{}: omitted debug sections: linker scripts do not keep them",
                 unit.name
@@ -2971,7 +2992,7 @@ impl<'a> Placed<'a> {
         &self,
         bytes: &mut Vec<u8>,
         dynamic: Option<&dynamic::Dynamic>,
-        debug: Option<&debug::Layout>,
+        debug: &debug::Layout,
         options: &Options,
     ) -> Result<(u64, usize)> {
         let Self {
@@ -3035,11 +3056,9 @@ impl<'a> Placed<'a> {
                 entsize,
             ));
         }
-        if let Some(layout) = debug {
-            layout.emit(units, bytes, &mut headers, &mut names, |ui, si, addend| {
-                self.debug_address(layout, ui, si, addend)
-            })?;
-        }
+        debug.emit(units, bytes, &mut headers, &mut names, |ui, si, addend| {
+            self.debug_address(debug, ui, si, addend)
+        })?;
         if let Some(d) = dynamic {
             let (symtab, indexes) = d.extended_sections(&self.dynamic_exports()?);
             extended_symbol_sections(

@@ -176,13 +176,36 @@ fn malformed_arrays_fail_instead_of_silently_skipping_initializers() {
         ".section .preinit_array.101,\"aw\",@preinit_array\n.p2align 3\n.quad 0\n",
         ".section .wrong,\"aw\",@init_array\n.p2align 3\n.quad 0\n",
         ".section .init_array.bad,\"aw\",@init_array\n.p2align 3\n.quad 0\n",
-        ".section .init_array.65536,\"aw\",@init_array\n.p2align 3\n.quad 0\n",
+        ".section .init_array.4294967296,\"aw\",@init_array\n.p2align 3\n.quad 0\n",
         ".section .init_array,\"aw\",@init_array\n.p2align 3\n.byte 1\n",
     ] {
         let input = obj(source);
         let err = link(&[obj(".text\n.globl _start\n_start: ret\n"), input]).expect_err(source);
         assert!(err.contains("array") || err.contains("priority"), "{err}");
     }
+}
+
+#[test]
+fn array_priorities_above_65535_follow_unsuffixed_entries() {
+    let entry = |suffix: &str, value: u32| {
+        format!(".section .init_array{suffix},\"aw\",@init_array\n.p2align 3\n.quad {value}\n")
+    };
+    let source = [
+        entry(".65537", 4),
+        entry("", 3),
+        entry(".101", 1),
+        entry(".65535", 2),
+    ]
+    .concat();
+    let exe = link(&[obj(&format!(".text\n.globl _start\n_start: ret\n{source}"))]).unwrap();
+    let file = object::File::parse(exe.bytes.as_slice()).unwrap();
+    // Each contribution has its own name, in address order.
+    let values: Vec<u64> = file
+        .sections()
+        .filter(|s| s.name().unwrap().starts_with(".init_array"))
+        .map(|s| u64at(s.data().unwrap(), 0))
+        .collect();
+    assert_eq!(values, [1, 2, 3, 4]);
 }
 
 #[test]

@@ -169,8 +169,10 @@ For bounded GNU script final linking through the library API, see
   Shared libraries and static PIE use base 0.
 - Section headers and local/global symbol tables for `readelf`, `nm` and
   debugger function bounds. Input `.debug_*` sections are kept; see
-  [Debug information](#debug-information). Other nonallocated metadata is
-  omitted silently.
+  [Debug information](#debug-information). Other nonallocated PROGBITS
+  sections, such as rustc's `.rustc` crate metadata, are copied too, even with
+  `--strip-debug`. `.comment` and tool metadata (`.note*`, `.gnu*`, `.llvm*`,
+  `.stab*`) are omitted silently.
 - `.eh_frame` inputs (PROGBITS or `SHT_X86_64_UNWIND`) merge into one section,
   with a generated `.eh_frame_hdr` and `PT_GNU_EH_FRAME` search index. See
   [Runtime unwind scope](#runtime-unwind-scope).
@@ -476,7 +478,7 @@ cargo test -p keel-link --test elf -- elf_gc:: elf_sframe::
 
 ## COMDAT selection before native garbage collection
 
-ELF `SHT_GROUP` with exactly `GRP_COMDAT` selects the first included group for
+An ELF `SHT_GROUP` with flag `GRP_COMDAT` selects the first included group for
 each signature name, regardless of the signature symbol's binding. Selection is
 independent of symbol resolution: a strong symbol can override a weak
 definition in a selected group without discarding the group's other members.
@@ -487,8 +489,9 @@ and create no archive demand.
 
 Selection is atomic across code, data, BSS, lifecycle arrays and their RELA
 sections. Group structure is validated, including in losing groups; unknown
-flags, non-COMDAT groups, special metadata members and orphan membership are
-errors. References from kept sections to discarded global/weak definitions use
+flags, special metadata members and orphan membership are
+errors. A group without the flag is kept from every object, and its members
+only live and die together. References from kept sections to discarded global/weak definitions use
 normal resolution; references to discarded locals or section symbols are
 errors. Unreferenced losing definitions do not become duplicates or imports.
 
@@ -558,8 +561,8 @@ init/fini arrays.
 
 Dynamically linked output advertises `.preinit_array`, `.init_array` and
 `.fini_array` through their address/size dynamic tags. Arrays are contiguous,
-with `.init_array.N`/`.fini_array.N` ordered by numeric priority (0–65535),
-input order for ties, and unsuffixed contributions last. Arrays need the
+with `.init_array.N`/`.fini_array.N` ordered by numeric priority and
+input order for ties. An unsuffixed contribution has priority 65536. Arrays need the
 matching ELF section type, WRITE/ALLOC flags, 8-byte entries and 8-byte
 alignment when nonempty. They may also carry `SHF_GNU_RETAIN`; the flag is
 preserved in the output. Input entry sizes of zero or eight are accepted.

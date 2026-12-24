@@ -99,7 +99,9 @@ impl<'a> Metadata<'a> {
                 return Err(malformed().into());
             }
             let flags = u32::from_le_bytes(data[..4].try_into().unwrap());
-            if flags != object::elf::GRP_COMDAT {
+            // Without the flag, the members only live and die together.
+            let comdat = flags == object::elf::GRP_COMDAT;
+            if !comdat && flags != 0 {
                 return Err(
                     format!("unsupported ELF group flags {flags:#x}: expected GRP_COMDAT").into(),
                 );
@@ -169,7 +171,9 @@ impl<'a> Metadata<'a> {
                 }
                 members.push(member);
             }
-            groups.push(Group { name, members });
+            if comdat {
+                groups.push(Group { name, members });
+            }
         }
         for section in file.sections() {
             let raw = section.elf_section_header();

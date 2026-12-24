@@ -568,3 +568,18 @@ fn retained_section_symbol_addends_preserve_offsets_and_losing_ones_diagnose() {
     let error = link(&[object(START), first, losing]).err().unwrap();
     assert!(error.contains("discarded COMDAT local"), "{error}");
 }
+#[test]
+fn groups_without_the_comdat_flag_are_kept_from_every_object() {
+    let plain = |n: u64, name: &str| {
+        let mut bytes = object(&format!(
+            ".section .data.{name},\"awG\",@progbits,key,comdat\n.globl {name}\n{name}: .quad {n}\n"
+        ));
+        let file = object::File::parse(bytes.as_slice()).unwrap();
+        let group = file.section_by_name(".group").unwrap();
+        let flags = group.file_range().unwrap().0 as usize;
+        put32(&mut bytes, flags, 0);
+        bytes
+    };
+    let exe = link(&[object(START), plain(1, "one"), plain(2, "two")]).unwrap();
+    assert_eq!((word(&exe, "one"), word(&exe, "two")), (1, 2));
+}

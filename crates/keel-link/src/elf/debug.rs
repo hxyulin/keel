@@ -1,4 +1,4 @@
-//! DWARF sections in executable output.
+//! DWARF and other nonallocated sections in the output.
 //!
 //! Each `.debug_*` output section is the concatenation, in input order, of the
 //! input sections of that name, the way GNU ld and LLD combine them. Offsets
@@ -11,7 +11,7 @@ use super::{Reloc, Unit, string};
 use crate::Result;
 use std::collections::HashMap;
 
-/// One input debug section, kept until the output is written.
+/// One input section, kept until the output is written.
 pub(super) struct Input<'a> {
     /// The section index in its input object.
     pub section: usize,
@@ -23,6 +23,13 @@ pub(super) struct Input<'a> {
     pub data: &'a [u8],
     /// Relocations, whose `section` field is unused.
     pub relocs: Vec<Reloc>,
+}
+
+impl Input<'_> {
+    /// Whether `--strip-debug` removes the section.
+    pub fn debug_info(&self) -> bool {
+        self.name.starts_with(".debug")
+    }
 }
 
 /// Whether a debug section relocation of `kind` can be applied.

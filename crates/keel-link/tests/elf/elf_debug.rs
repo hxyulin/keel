@@ -177,3 +177,23 @@ fn stripping_and_discarding_remove_the_requested_symbols() {
     };
     assert_eq!(names(strip_all), (vec![], false, false));
 }
+
+#[test]
+fn nonallocated_metadata_survives_stripping_but_tool_notes_do_not() {
+    let input = object(
+        ".text\n.globl _start\n_start: ret\n.section .rustc,\"\",@progbits\n.ascii \"metadata\"\n\
+         .section .comment,\"\",@progbits\n.asciz \"producer\"\n",
+    );
+    for strip_all in [false, true] {
+        let options = elf::Options {
+            strip_debug: true,
+            strip_all,
+            gc_sections: true,
+            ..Default::default()
+        };
+        let exe = link(std::slice::from_ref(&input), options);
+        let file = object::File::parse(exe.bytes.as_slice()).unwrap();
+        assert_eq!(section(&file, ".rustc"), b"metadata");
+        assert!(file.section_by_name(".comment").is_none());
+    }
+}
