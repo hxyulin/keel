@@ -31,11 +31,10 @@
 	# v28 = iconst.i64 2
 	# v7 = shl v33, v28
 	# v32 = stack_addr ss0
-	lea	r8, [rbp + -64]
 	# v8 = ptradd v32, v7
 	# v9 = load.i32 v8
 	# v10 = sext.i64 v9
-	movsxd	r8, dword ptr [r8 + rsi * 4]
+	movsxd	r8, dword ptr [rbp + rsi * 4 + -64]
 	# v11 = iadd v34, v10
 	add	rdi, r8
 	# v12 = iconst.i64 1

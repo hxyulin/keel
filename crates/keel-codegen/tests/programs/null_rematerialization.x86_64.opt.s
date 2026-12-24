@@ -99,7 +99,6 @@
 	# v10 = isub v7, v9
 	sub	r8, 1
 	# brif v10, block1(v6, v5, v10), block2
-	test	r8, r8
 	je	".Lnull_cycle_block2"
 	mov	r11, rsi
 	mov	rsi, rdi

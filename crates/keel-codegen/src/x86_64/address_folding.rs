@@ -269,7 +269,10 @@ fn memory_address(func: &Function, selection: &Selection, inst: Inst) -> Option<
     {
         return Some(func.resolve(addr));
     }
-    if !selection.is_free(inst) {
+    if let Some(update) = selection.memory_update_branches.get(&inst) {
+        return Some(func.resolve(update.addr));
+    }
+    if !selection.is_free(inst) && !selection.memory_update_stores.contains_key(&inst) {
         return None;
     }
     let (address, ty) = match *func.inst_data(inst) {

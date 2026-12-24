@@ -942,6 +942,205 @@ fn unroll_counted_scan(items: &mut Vec<Item>, align: usize, load: usize, back: u
 
 fn live_after(items: &[Item], return_gprs: u32, call_inputs: &[Option<u64>]) -> Vec<u64> {
     let mut call_inputs = call_inputs.iter().copied();
+    analyze_liveness(items, ALL_GPRS, |inst, info| {
+        let read_operands = |start| {
+            inst.operands[start..]
+                .iter()
+                .fold(0, |mask, op| mask | read_bits(op))
+        };
+        match inst.opcode {
+            Opcode::Call => {
+                // Keep every possible input for calls emitted outside
+                // typed lowering. An indirect target is an extra read.
+                let args = call_inputs
+                    .next()
+                    .flatten()
+                    .unwrap_or(both_halves(ARGUMENT_GPRS));
+                info.reads = args | read_operands(0);
+                info.writes = both_halves(CALLER_SAVED_GPRS);
+            }
+            Opcode::Ret => {
+                info.reads =
+                    (ALL_GPRS & !both_halves(CALLER_SAVED_GPRS)) | both_halves(return_gprs);
+            }
+            Opcode::Jmp | Opcode::Jcc(_) | Opcode::Ud2 => {}
+            _ => {
+                if let Some((write, start)) = effects(inst) {
+                    info.reads = read_operands(start);
+                    info.writes = write
+                        .filter(|reg| reg.width >= 32)
+                        .map_or(0, |reg| both_halves(register_mask(reg)));
+                    if let Some([dst, src]) = copy_registers(inst) {
+                        // A copy's upper input bits only matter when some
+                        // continuation observes its upper output bits.
+                        let source = register_mask(src);
+                        info.reads &= !upper_half(source);
+                        info.copy_upper = [register_mask(dst), source];
+                    }
+                }
+            }
+        }
+    })
+}
+
+const CF: u64 = 1 << 0;
+const PF: u64 = 1 << 1;
+const AF: u64 = 1 << 2;
+const ZF: u64 = 1 << 3;
+const SF: u64 = 1 << 4;
+const OF: u64 = 1 << 5;
+const STATUS: u64 = CF | PF | AF | ZF | SF | OF;
+
+/// Reuse the flags on a physical register when every continuation agrees.
+pub(super) fn reuse_result_flags(program: &mut Program) {
+    let mut producer = None;
+    let mut candidates = Vec::new();
+    for (index, item) in program.items.iter().enumerate() {
+        if comment(item) {
+            continue;
+        }
+        let Item::X86Instruction(inst) = item else {
+            producer = None;
+            continue;
+        };
+        if inst.lock {
+            producer = None;
+            continue;
+        }
+        if let Some((register, flags)) = producer
+            && zero_test(inst) == Some(register)
+        {
+            candidates.push((index, flags));
+        }
+        if preserves_status(inst.opcode) {
+            producer = producer.filter(|(register, _)| {
+                effects(inst).is_some_and(|(written, _)| {
+                    written.is_none_or(|dst| register_mask(dst) != register_mask(*register))
+                }) || inst.opcode == Opcode::Nop
+            });
+        } else {
+            producer = result_flags(inst);
+        }
+    }
+    if candidates.is_empty() {
+        return;
+    }
+    let live = analyze_liveness(&program.items, STATUS, status_effects);
+    remove_marked(
+        program,
+        candidates
+            .into_iter()
+            .filter_map(|(index, valid)| (live[index] & !valid == 0).then_some(index)),
+    );
+}
+
+fn zero_test(inst: &Instruction) -> Option<Register> {
+    match (inst.opcode, inst.operands.as_slice()) {
+        (Opcode::Test, [Operand::Register(lhs), Operand::Register(rhs)]) if lhs == rhs => {
+            Some(*lhs)
+        }
+        (Opcode::Cmp, [Operand::Register(lhs), Operand::Immediate(rhs)])
+            if rhs.modifier == Modifier::None
+                && rhs.expression.constant == 0
+                && rhs.expression.add.is_none()
+                && rhs.expression.subtract.is_none() =>
+        {
+            Some(*lhs)
+        }
+        _ => None,
+    }
+}
+
+fn result_flags(inst: &Instruction) -> Option<(Register, u64)> {
+    let Some(Operand::Register(dst)) = inst.operands.first() else {
+        return None;
+    };
+    if dst.class != RegisterClass::Gpr {
+        return None;
+    }
+    let flags = match inst.opcode {
+        Opcode::And | Opcode::Or | Opcode::Xor => STATUS & !AF,
+        Opcode::Add | Opcode::Sub | Opcode::Neg | Opcode::Inc | Opcode::Dec => ZF | SF,
+        _ => return None,
+    };
+    Some((*dst, flags))
+}
+
+fn preserves_status(opcode: Opcode) -> bool {
+    matches!(
+        opcode,
+        Opcode::Mov
+            | Opcode::Movabs
+            | Opcode::Movsx
+            | Opcode::Movsxd
+            | Opcode::Movzx
+            | Opcode::Lea
+            | Opcode::Movss
+            | Opcode::Movsd
+            | Opcode::Movaps
+            | Opcode::Movups
+            | Opcode::Movapd
+            | Opcode::Movupd
+            | Opcode::Movd
+            | Opcode::Movq
+            | Opcode::Bswap
+            | Opcode::Not
+            | Opcode::Nop
+            | Opcode::Setcc(_)
+            | Opcode::Cmovcc(_)
+    )
+}
+
+fn status_effects(inst: &Instruction, info: &mut Flow) {
+    match inst.opcode {
+        Opcode::Jcc(cc) | Opcode::Setcc(cc) | Opcode::Cmovcc(cc) => {
+            // A branch leaving the known CFG can expose flags at its target.
+            let reads = match cc / 2 {
+                0 => OF,
+                1 => CF,
+                2 => ZF,
+                3 => CF | ZF,
+                4 => SF,
+                5 => PF,
+                6 => SF | OF,
+                7 => ZF | SF | OF,
+                _ => STATUS,
+            };
+            if !matches!(inst.opcode, Opcode::Jcc(_)) || info.target.is_some() {
+                info.reads = reads;
+            }
+        }
+        Opcode::And
+        | Opcode::Or
+        | Opcode::Xor
+        | Opcode::Add
+        | Opcode::Sub
+        | Opcode::Neg
+        | Opcode::Cmp
+        | Opcode::Test
+        | Opcode::Ucomiss
+        | Opcode::Ucomisd
+        | Opcode::Comiss
+        | Opcode::Comisd => {
+            info.reads = 0;
+            info.writes = STATUS;
+        }
+        Opcode::Inc | Opcode::Dec => {
+            info.reads = 0;
+            info.writes = STATUS & !CF;
+        }
+        // Normal returns and traps have no continuing flag value.
+        Opcode::Ret | Opcode::Ud2 | Opcode::Push | Opcode::Pop => info.reads = 0,
+        opcode if preserves_status(opcode) => info.reads = 0,
+        _ => {}
+    }
+}
+
+fn analyze_liveness(
+    items: &[Item],
+    unknown: u64,
+    mut instruction_effects: impl FnMut(&Instruction, &mut Flow),
+) -> Vec<u64> {
     let labels: FxHashMap<&str, usize> = items
         .iter()
         .enumerate()
@@ -959,7 +1158,7 @@ fn live_after(items: &[Item], return_gprs: u32, call_inputs: &[Option<u64>]) -> 
         .enumerate()
         .map(|(index, item)| {
             let mut info = Flow {
-                reads: ALL_GPRS,
+                reads: unknown,
                 writes: 0,
                 fallthrough: true,
                 label: matches!(item, Item::Label(_)),
@@ -976,11 +1175,6 @@ fn live_after(items: &[Item], return_gprs: u32, call_inputs: &[Option<u64>]) -> 
             if inst.lock {
                 return info;
             }
-            let read_operands = |start| {
-                inst.operands[start..]
-                    .iter()
-                    .fold(0, |mask, op| mask | read_bits(op))
-            };
             match inst.opcode {
                 Opcode::Jmp | Opcode::Jcc(_) => {
                     info.fallthrough = inst.opcode != Opcode::Jmp;
@@ -996,44 +1190,19 @@ fn live_after(items: &[Item], return_gprs: u32, call_inputs: &[Option<u64>]) -> 
                         incoming[index] = std::mem::replace(&mut incoming[target], index);
                     }
                 }
-                Opcode::Call => {
-                    // Keep every possible input for calls emitted outside
-                    // typed lowering. An indirect target is an extra read.
-                    let args = call_inputs
-                        .next()
-                        .flatten()
-                        .unwrap_or(both_halves(ARGUMENT_GPRS));
-                    info.reads = args | read_operands(0);
-                    info.writes = both_halves(CALLER_SAVED_GPRS);
-                }
                 Opcode::Ret => {
                     info.fallthrough = false;
-                    info.reads =
-                        (ALL_GPRS & !both_halves(CALLER_SAVED_GPRS)) | both_halves(return_gprs);
                 }
                 Opcode::Ud2 => info.fallthrough = false,
-                _ => {
-                    if let Some((write, start)) = effects(inst) {
-                        info.reads = read_operands(start);
-                        info.writes = write
-                            .filter(|reg| reg.width >= 32)
-                            .map_or(0, |reg| both_halves(register_mask(reg)));
-                        if let Some([dst, src]) = copy_registers(inst) {
-                            // A copy's upper input bits only matter when some
-                            // continuation observes its upper output bits.
-                            let source = register_mask(src);
-                            info.reads &= !upper_half(source);
-                            info.copy_upper = [register_mask(dst), source];
-                        }
-                    }
-                }
+                _ => {}
             }
+            instruction_effects(inst, &mut info);
             info
         })
         .collect();
     let mut before = vec![0; items.len() + 1];
     let mut after = vec![0; items.len()];
-    before[items.len()] = ALL_GPRS;
+    before[items.len()] = unknown;
     let mut pending = Vec::new();
     let mut queued = vec![false; items.len()];
     let enqueue = |label: usize, first, pending: &mut Vec<usize>, queued: &mut [bool]| {
@@ -1394,6 +1563,71 @@ fn dead_before(item: &Item, dead: u32) -> u32 {
 mod tests {
     use super::*;
     use keel_asm_ir::x86::parse_program;
+
+    #[test]
+    fn reuses_result_flags_for_every_compatible_consumer() {
+        for producer in ["and rax, rdx", "or rax, rdx", "xor rax, rdx"] {
+            let consumers =
+                "mov r11, rax\nseto cl\ncmovb rbx, rdx\njg .Ldone\nsetp cl\n.Ldone:\nret";
+            check_result_flags(producer, "test rax, rax", consumers, true);
+            check_result_flags(producer, "cmp rax, 0", consumers, true);
+        }
+        for producer in [
+            "add eax, edx",
+            "sub eax, edx",
+            "neg eax",
+            "inc eax",
+            "dec eax",
+        ] {
+            let consumers = "sete cl\ncmovne ebx, edx\njs .Ldone\nsetns cl\n.Ldone:\nret";
+            check_result_flags(producer, "test eax, eax", consumers, true);
+        }
+    }
+
+    #[test]
+    fn keeps_zero_tests_when_producer_or_consumer_disagrees() {
+        let branch = "jne .Ldone\n.Ldone:\nret";
+        for producer in [
+            "shl eax, cl",
+            "sar eax, cl",
+            "rol eax, cl",
+            "ror eax, cl",
+            "imul eax, edx",
+            "lea eax, [rax + rdx]",
+            "mov eax, edx",
+            "and rax, rdx",
+            "and eax, edx\ncmp ecx, 0",
+            "and eax, edx\nmov ah, cl",
+            "and eax, edx\nmov eax, ecx",
+            "and eax, edx\n.Lentry:",
+        ] {
+            check_result_flags(producer, "test eax, eax", branch, false);
+        }
+        for consumers in [
+            "setne cl\ncmovb ebx, edx\nret",
+            "setne cl\nsetg cl\nret",
+            "setne cl\nsetp cl\nret",
+            "jne .Ldone\nret\n.Ldone:\nsetl cl\nret",
+            "jne .Ldone\nseta cl\n.Ldone:\nret",
+            "jne .Ldone\n.Ldone:\ninc ecx\nsetc cl\nret",
+            "jne .Ldone\n.Ldone:\nshl ecx, cl\nsetg cl\nret",
+        ] {
+            check_result_flags("add eax, edx", "cmp eax, 0", consumers, false);
+        }
+        check_result_flags("and eax, edx", "cmp eax, 0", "adc ebx, 0\nret", false);
+    }
+
+    fn check_result_flags(producer: &str, test: &str, consumers: &str, remove: bool) {
+        let input = format!("{producer}\n{test}\n{consumers}");
+        let expected = if remove {
+            format!("{producer}\n{consumers}")
+        } else {
+            input.clone()
+        };
+        let mut program = parse_program(&input).unwrap();
+        reuse_result_flags(&mut program);
+        assert_eq!(program, parse_program(&expected).unwrap(), "{input}");
+    }
 
     fn check(input: &str, expected: &str) {
         let mut program = parse_program(input).unwrap();

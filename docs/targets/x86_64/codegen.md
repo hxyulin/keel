@@ -423,7 +423,9 @@ borrow flag after subtracting one.
   A single-use i64 shift supplies scales 1, 2, 4 or 8 after masking its
   count modulo 64. With full allocation, two indexed accesses in the same
   block can also share a shift. Both use the unshifted index directly when
-  no other operand needs the shifted value. Address reloads use reserved RCX
+  no other operand needs the shifted value. An indexed access to a stack slot
+  uses the frame register as its base. A memory update folds before its
+  address, so it can take an indexed one. Address reloads use reserved RCX
   and RDX. Atomic, 128-bit and vector accesses are excluded.
 - **Debug stack fields.** Optimized functions with debug variables can use a
   frame-relative address for a scalar field whose entire access fits in the
@@ -732,6 +734,11 @@ addition to the Size IR pipeline:
 - Combine single-use integer masks compared with zero into `test`. Use the
   narrowest width that preserves the zero check and keep wide masks that
   cannot use a sign-extended immediate on the ordinary path.
+- Branch on the flags of an addition, subtraction or logical operation
+  instead of testing its result again, when every reader of the flags needs
+  only those the operation sets like the test. The Fast allocator only does
+  this for logical operations.
+- Use `neg` for a multiplication by minus one.
 - Use `test reg, reg` for comparisons of a register with zero when the
   function has no inline assembly or explicit FLAGS observers.
 - Use `movzx` for masks that retain exactly a low byte or word when

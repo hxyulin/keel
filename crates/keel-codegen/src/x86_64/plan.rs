@@ -640,6 +640,26 @@ impl Covers {
                 },
                 uses,
             );
+        let flags_free = (size_preset || bounded_speed)
+            && !present.inline_asm
+            && (!present.intrinsic
+                || !func.layout_insts().any(|(_, i)| {
+                    matches!(func.inst_data(i), InstData::X86RflagsRegion { .. })
+                        || matches!(func.inst_data(i), InstData::Intrinsic { id, .. }
+                        if matches!(id, Intrinsic::X86RflagsRead | Intrinsic::X86RflagsSwap)
+                            || id.x86_string_port_io().is_some_and(|(_, _, _, owned)| owned))
+                }));
+        let fold_updates = flags_free
+            && !func.attrs.preserve_memory_faults
+            && func.debug_loc.is_none()
+            && func.debug_vars.is_empty();
+        // An update has one address operand in place of its load's and store's.
+        if (size_preset || fold_updates)
+            && !func.attrs.optnone
+            && selection.enabled(Cover::X86MemoryIncrement)
+        {
+            selection.fold_memory_updates(facts, fold_updates, bounded_speed);
+        }
         let mut stack_fields = HashMap::default();
         if selection.trees
             && pipeline.allocator.name() != "fast"
@@ -665,6 +685,56 @@ impl Covers {
                     .collect(),
                 _ => Vec::new(),
             });
+        }
+        if pipeline.allocator.name() != "fast" && !func.attrs.optnone {
+            // An indexed access to a stack slot is based on the frame.
+            let bases: HashMap<Value, Value> = selection
+                .indexed_addresses
+                .iter()
+                .filter(|(_, address)| stack_slot(func, address.base).is_some())
+                .map(|(&addr, address)| (addr, address.base))
+                .collect();
+            if !bases.is_empty() {
+                // A load folded into an operation leaves it the address.
+                let folded: HashMap<Value, Value> = selection
+                    .binary_memory
+                    .iter()
+                    .chain(&selection.compare_memory)
+                    .filter_map(|(&inst, &addr)| {
+                        let base = *bases.get(&func.resolve(addr))?;
+                        let mut loaded = None;
+                        func.inst_data(inst).for_each_operand(|v| {
+                            let v = func.resolve(v);
+                            if let ValueDef::Result(load, 0) = func.value_def(v)
+                                && selection.covered(load)
+                                && matches!(func.inst_data(load), InstData::Load { addr: from, .. }
+                                    if func.resolve(*from) == func.resolve(addr))
+                            {
+                                loaded = Some(v);
+                            }
+                        });
+                        Some((loaded?, base))
+                    })
+                    .collect();
+                selection.fold_operands(func, |data| match data {
+                    InstData::Load { addr, .. } | InstData::Store { addr, .. } => bases
+                        .get(&func.resolve(*addr))
+                        .copied()
+                        .into_iter()
+                        .collect(),
+                    InstData::Binary { op, args } if *op != BinaryOp::Ptradd => args
+                        .iter()
+                        .find_map(|&v| folded.get(&func.resolve(v)).copied())
+                        .into_iter()
+                        .collect(),
+                    InstData::Icmp { args, .. } => args
+                        .iter()
+                        .find_map(|&v| folded.get(&func.resolve(v)).copied())
+                        .into_iter()
+                        .collect(),
+                    _ => Vec::new(),
+                });
+            }
         }
         selection.omitted_defs = crate::kinds::unused_cas_flags(facts);
         if present.atomic {
@@ -699,27 +769,8 @@ impl Covers {
         ]
         .map(on);
         let signed_load = on(Cover::X86SignedLoad);
-        let flags_free = (size_preset || bounded_speed)
-            && !present.inline_asm
-            && (!present.intrinsic
-                || !func.layout_insts().any(|(_, i)| {
-                    matches!(func.inst_data(i), InstData::X86RflagsRegion { .. })
-                        || matches!(func.inst_data(i), InstData::Intrinsic { id, .. }
-                        if matches!(id, Intrinsic::X86RflagsRead | Intrinsic::X86RflagsSwap)
-                            || id.x86_string_port_io().is_some_and(|(_, _, _, owned)| owned))
-                }));
         let compact_flags = size_preset && flags_free;
         let compact_zero_compare = compact_flags && (present.compare || present.brif);
-        let fold_updates = flags_free
-            && !func.attrs.preserve_memory_faults
-            && func.debug_loc.is_none()
-            && func.debug_vars.is_empty();
-        if (size_preset || fold_updates)
-            && !func.attrs.optnone
-            && selection.enabled(Cover::X86MemoryIncrement)
-        {
-            selection.fold_memory_updates(facts, fold_updates, bounded_speed);
-        }
         if compact_zero_compare && selection.enabled(Cover::X86CompareMemory) {
             fold_memory_compare_immediates(func, uses, &mut selection);
         }

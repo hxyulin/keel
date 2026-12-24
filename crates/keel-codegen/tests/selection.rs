@@ -9,6 +9,96 @@ fn asm(src: &str, target: Target) -> String {
     keel_ir::verify_module(&module).unwrap();
     compile_with_options(&module, target, SelectionOptions::ALL).unwrap()
 }
+
+#[test]
+fn x86_branches_on_the_flags_from_the_result() {
+    let source = "func @f(i64, i64) -> i64 {
+block0(v0: i64, v1: i64):
+ v2 = and v0, v1
+ brif v2, block1, block2
+block1:
+ return v2
+block2:
+ return v1
+}";
+    let output = asm(source, Target::X86_64LinuxGnu);
+    assert!(output.contains("\tand\t"), "{output}");
+    assert!(
+        output.contains("\tje\t") || output.contains("\tjne\t"),
+        "{output}"
+    );
+    assert!(!output.contains("\ttest\t"), "{output}");
+
+    // Every tier drops the test after a logical operation.
+    let module = keel_ir::parse(&source.replace("= and", "= isub")).unwrap();
+    let fast = keel_codegen::compile_with_pipeline(
+        &module,
+        Target::X86_64LinuxGnu,
+        &keel_codegen::CodegenPipeline {
+            selector: &keel_codegen::OptionsSelector(SelectionOptions::ALL),
+            allocator: &keel_codegen::regalloc::AllocationTier::Fast,
+        },
+    )
+    .unwrap();
+    assert!(fast.contains("\ttest\t"), "{fast}");
+}
+
+#[test]
+fn x86_indexed_accesses_use_one_memory_operand() {
+    let source = "func @f(ptr, i64, i32) -> i32 {
+ ss0 = stack_slot 64, align 16
+block0(v0: ptr, v1: i64, v2: i32):
+ v3 = stack_addr ss0
+ v4 = iconst.i64 2
+ v5 = shl v1, v4
+ v6 = ptradd v3, v5
+ store trap_ub v2, v6
+ v14 = shl v1, v4
+ v7 = ptradd v0, v14
+ v8 = load.i32 trap_ub v7
+ v9 = iconst.i32 1
+ v10 = iadd v8, v9
+ store trap_ub v10, v7
+ v11 = ptradd v3, v1
+ v12 = load.i32 trap_ub v11
+ v13 = iadd v12, v2
+ return v13
+}";
+    let module = keel_ir::parse(source).unwrap();
+    let mut options = keel_codegen::EmissionOptions::default();
+    options.goal = keel_codegen::CodegenGoal::Speed;
+    let output = keel_codegen::Request::new(
+        Target::X86_64LinuxGnu,
+        keel_codegen::CodegenPipeline {
+            selector: &keel_codegen::SelectionTier::Full,
+            allocator: &keel_codegen::regalloc::AllocationTier::Bounded,
+        },
+    )
+    .emission(options)
+    .text(&module)
+    .unwrap();
+    assert!(output.contains("[rbp + rsi * 4 + -64]"), "{output}");
+    assert!(
+        output.contains("\tinc\tdword ptr [rdi + rsi * 4]"),
+        "{output}"
+    );
+    assert!(!output.contains("[rbp + -64]"), "{output}");
+}
+
+#[test]
+fn x86_negates_for_a_multiply_by_minus_one() {
+    for ty in ["i32", "i64"] {
+        let output = asm(
+            &format!(
+                "func @f({ty}) -> {ty} {{\nblock0(v0: {ty}):\n v1 = iconst.{ty} -1\n v2 = imul v0, v1\n return v2\n}}"
+            ),
+            Target::X86_64LinuxGnu,
+        );
+        assert!(output.contains("\tneg\t"), "{output}");
+        assert!(!output.contains("\timul\t"), "{output}");
+    }
+}
+
 const MADD: &str = "func @f(i64, i64, i64) -> i64 {
 block0(v0: i64, v1: i64, v2: i64):
     v3 = imul v0, v1

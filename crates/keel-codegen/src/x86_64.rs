@@ -2289,6 +2289,9 @@ impl<'a> FunctionCompiler<'a> {
                             }) {
                                 late_moves::hoist_scan_words(program, func);
                             }
+                            if !self.fast_allocation {
+                                late_moves::reuse_result_flags(program);
+                            }
                         }
                     }
                     // Finish fixed-frame displacement changes before pricing short jumps.
@@ -4097,6 +4100,14 @@ impl<'a> FunctionCompiler<'a> {
             // The three-operand form writes a fresh destination.
             BinaryOp::Imul => {
                 let k = imm.expect("register form handled above");
+                if k == -1 || wide_ty(ty) != Type::I64 && k as i32 == -1 {
+                    if a != d {
+                        let bits = self.integer_copy_bits(ty);
+                        self.emit(Opcode::Mov, [asm_arg(gpr(d, bits)), asm_arg(gpr(a, bits))]);
+                    }
+                    self.emit(Opcode::Neg, [asm_arg(wide(d, ty))]);
+                    return;
+                }
                 self.emit(
                     Opcode::Imul,
                     [asm_arg(wide(d, ty)), asm_arg(wide(a, ty)), asm_arg(k)],
@@ -6221,9 +6232,15 @@ impl<'a> FunctionCompiler<'a> {
                 );
                 [S3, RDX]
             };
-            let base = self.use_reg(address.base, base_scratch);
+            let displacement = i128::from(address.displacement);
+            let mut at = if let Some(slot) = stack_slot(self.func, address.base) {
+                let mut at = self.frame(self.stack_slot_offsets[slot]);
+                at.displacement.expression.constant += displacement;
+                at
+            } else {
+                memory(r64(self.use_reg(address.base, base_scratch)), displacement)
+            };
             let index = self.use_reg(address.index, index_scratch);
-            let mut at = memory(r64(base), i128::from(address.displacement));
             at.index = Some(r64(index));
             at.scale = 1u8 << address.shift;
             return sized(at, ptr(ty));

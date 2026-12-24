@@ -22,14 +22,13 @@
 	# v85 = iconst.i64 2
 	# v6 = shl v93, v85
 	# v90 = stack_addr ss1
-	lea	rdi, [rbp + -88]
 	# v7 = ptradd v90, v6
 	# v8 = iconst.i64 3
 	# v9 = imul v93, v8
-	imul	r8, rsi, 3
+	imul	rdi, rsi, 3
 	# v10 = trunc.i32 v9
 	# store v10, v7
-	mov	dword ptr [rdi + rsi * 4], r8d
+	mov	dword ptr [rbp + rsi * 4 + -88], edi
 	# v11 = iconst.i64 1
 	# v12 = iadd v93, v11
 	add	rsi, 1
@@ -49,11 +48,10 @@
 	# v86 = iconst.i64 2
 	# v18 = shl v97, v86
 	# v89 = stack_addr ss1
-	lea	rdi, [rbp + -88]
 	# v19 = ptradd v89, v18
 	# v20 = load.i32 v19
 	# v21 = sext.i64 v20
-	movsxd	rdi, dword ptr [rdi + r8 * 4]
+	movsxd	rdi, dword ptr [rbp + r8 * 4 + -88]
 	# v22 = iadd v98, v21
 	add	rsi, rdi
 	# v23 = iconst.i64 1

@@ -14,7 +14,6 @@
 	xor	edi, edi
 	# v2 = udiv v0, v1
 	mov	eax, esi
-	test	edi, edi
 	je	".Lmain_trap"
 	xor	edx, edx
 	div	edi
