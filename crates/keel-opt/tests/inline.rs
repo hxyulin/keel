@@ -1,3 +1,31 @@
+/// Units of one program divide what a Balanced round may add to it.
+#[test]
+fn a_round_adds_at_most_the_growth_it_is_given() {
+    let body: String = (1..20)
+        .map(|n| format!(" v{n} = iadd v{}, v0\n", n - 1))
+        .collect();
+    let calls_of_h: String = (1..=100)
+        .map(|n| format!(" v{n} = call @h(v{})\n", n - 1))
+        .collect();
+    let source = format!(
+        "func @h(i64) -> i64 local {{\nblock0(v0: i64):\n{body} return v19\n}}\n\
+         func @f(i64) -> i64 {{\nblock0(v0: i64):\n{calls_of_h} return v100\n}}"
+    );
+    let left = |growth: Option<usize>| {
+        let mut module = keel_ir::parse(&source).unwrap();
+        keel_opt::Pipeline::named(&["inline-noninterposable"])
+            .unwrap()
+            .inline_allowance(keel_opt::InlineBudget::allowance(&module))
+            .inline_round_growth(growth)
+            .run(&mut module)
+            .unwrap();
+        calls(&module, "f")
+    };
+    assert_eq!(left(None), 0);
+    let some = left(Some(500));
+    assert!((70..100).contains(&some), "{some} calls left");
+}
+
 #[path = "inline/call_specialization.rs"]
 mod call_specialization;
 #[path = "inline/cold_site.rs"]
@@ -1288,4 +1316,75 @@ block0:
         let m = run(&matching, &["inline"]);
         assert_eq!(calls(&m, "f"), 0, "matching {attr}");
     }
+}
+
+/// Two units' views of `helper` and `large`: bodies that only the inliner may
+/// read, and that another unit emits.
+fn inline_only_module() -> keel_ir::Module {
+    let mut module = keel_ir::parse(
+        "func @helper(i64) -> i64 noninterposable hidden {
+block0(v0: i64):
+    v1 = iconst.i64 3
+    v2 = imul v0, v1
+    return v2
+}
+func @large(i64, i64) -> i64 noninterposable noinline hidden {
+block0(v0: i64, v1: i64):
+    v2 = iadd v0, v1
+    return v2
+}
+func @caller(i64) -> i64 {
+block0(v0: i64):
+    v1 = call @helper(v0)
+    v2 = iconst.i64 7
+    v3 = call @large(v1, v2)
+    return v3
+}
+func @address() -> ptr {
+block0:
+    v0 = symbol_addr @helper
+    return v0
+}
+",
+    )
+    .unwrap();
+    for name in ["helper", "large"] {
+        let f = module.functions.iter_mut().find(|f| f.name == name);
+        f.unwrap().unit_role = keel_ir::UnitRole::InlineOnly;
+    }
+    module
+}
+
+#[test]
+fn inline_only_bodies_inline_and_leave_declarations() {
+    let mut module = inline_only_module();
+    keel_opt::run_passes(&mut module, keel_opt::DEFAULT_PIPELINE).unwrap();
+    keel_ir::verify_module(&module).unwrap();
+    let names: Vec<_> = module.functions.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(names, ["caller", "address"]);
+    let text = module.to_string();
+    assert!(!text.contains("call @helper"), "{text}");
+    // The literal argument is common to every call in this unit only.
+    assert!(text.contains("call @large"), "{text}");
+    assert!(text.contains("symbol_addr @helper"), "{text}");
+    for name in ["helper", "large"] {
+        let decl = module.decls.iter().find(|d| d.name == name).unwrap();
+        assert!(decl.attrs.noninterposable);
+    }
+}
+
+#[test]
+fn passes_keep_the_body_and_signature_of_inline_only_functions() {
+    let mut module = inline_only_module();
+    let before = module.functions[1].to_string();
+    let passes = [
+        "constant-args",
+        "constant-returns",
+        "private-aggregate-cleanup",
+        "internal-fast-calls",
+        "tail-calls",
+        "call-load-reuse",
+    ];
+    keel_opt::run_passes(&mut module, &passes).unwrap();
+    assert_eq!(module.functions[1].to_string(), before);
 }

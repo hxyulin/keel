@@ -99,6 +99,7 @@ pub(crate) fn helper(mut sig: Signature, name: &str) -> Function {
     sig.cc = CallConv::Fast;
     let mut f = Function::new(name, sig);
     f.local = true;
+    f.unit_role = keel_ir::UnitRole::Whole;
     f
 }
 

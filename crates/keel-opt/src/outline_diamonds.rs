@@ -355,6 +355,7 @@ fn helper(region: &Region, name: String) -> Function {
     sig.cc = CallConv::Fast;
     let mut func = Function::new(name, sig);
     func.local = true;
+    func.unit_role = keel_ir::UnitRole::Whole;
     func.attrs = (*region.attrs).clone();
     let blocks = std::array::from_fn::<_, 3, _>(|_| func.create_block());
     let mut values = FxHashMap::default();

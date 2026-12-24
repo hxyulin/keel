@@ -52,7 +52,7 @@ pub(crate) static DEVIRTUALIZE: crate::ModulePass = crate::ModulePass::scoped(
                                 | D::Return { .. }
                         )
                     })
-                    && f.local
+                    && f.is_program_private()
                     && !f.weak_odr
                     && !f.attrs.weak
                     && !f.attrs.noreturn

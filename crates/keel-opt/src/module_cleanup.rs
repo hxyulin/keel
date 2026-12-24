@@ -71,6 +71,31 @@ fn remove_empty_calls(
     }
 }
 
+pub(crate) static DISCARD_INLINE_ONLY: crate::ModulePass = crate::ModulePass::scoped(
+    "discard-inline-only",
+    "declare the bodies another unit defines, once no pass inlines",
+    |module, _| Some(discard_inline_only(module)),
+);
+
+/// Replaces every inline-only body with a declaration of the definition it
+/// copies.
+pub fn discard_inline_only(module: &mut Module) -> bool {
+    let before = module.functions.len();
+    for mut f in module.functions.extract_if(.., |f| f.is_inline_only()) {
+        f.attrs.section = None;
+        module.decls.push(FuncDecl {
+            name: f.name,
+            sig: f.sig,
+            attrs: f.attrs,
+        });
+    }
+    let changed = module.functions.len() != before;
+    if changed {
+        module.sync_function_attrs();
+    }
+    changed
+}
+
 pub(crate) static UNUSED_FUNCTIONS: crate::ModulePass = crate::ModulePass::scoped(
     "unused-functions",
     "discard local function bodies unreachable from emitted roots",
@@ -95,7 +120,11 @@ fn remove_unused_functions<const COMPACT: bool>(
     }
     // Non-local bodies are unconditional roots. Compacting their imports can
     // still change the module, but there are no bodies to trace or remove.
-    if module.functions.iter().all(|f| !f.local) {
+    if module
+        .functions
+        .iter()
+        .all(|f| !f.local && !f.is_inline_only())
+    {
         if imports_changed {
             module.sync_function_attrs();
         }

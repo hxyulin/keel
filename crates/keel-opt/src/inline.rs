@@ -80,17 +80,23 @@ impl InlineBudget {
         }
     }
 
-    pub(crate) fn set_merged_allowance(&mut self, allowance: usize) {
+    pub(crate) fn set_merged_allowance(&mut self, allowance: usize, round: Option<usize>) {
         if allowance != 0 {
             self.limit = self.limit.max(allowance);
-            self.merged_round_limit = (allowance
-                / (FULL_MIN_MODULE_GROWTH / cost::MAX_MODULE_GROWTH))
-                .clamp(cost::MAX_MODULE_GROWTH, cost::MAX_MERGED_ROUND_GROWTH);
+            self.merged_round_limit = round.unwrap_or_else(|| Self::round_growth(allowance));
         }
     }
 }
 
 impl InlineBudget {
+    /// The instructions that a Balanced round may add to a merged module with
+    /// this `allowance`.
+    #[must_use]
+    pub fn round_growth(allowance: usize) -> usize {
+        (allowance / (FULL_MIN_MODULE_GROWTH / cost::MAX_MODULE_GROWTH))
+            .clamp(cost::MAX_MODULE_GROWTH, cost::MAX_MERGED_ROUND_GROWTH)
+    }
+
     /// The ordinary allowance a pipeline starting from `module` gets: a
     /// small-module floor, or half of its instructions.
     pub fn allowance(module: &Module) -> usize {
@@ -349,6 +355,31 @@ pub struct InlineSkip {
 
 pub fn run_with_report(module: &mut Module) -> InlineReport {
     run_observed(module, None)
+}
+
+/// Records on each function the call cycles of the whole program, for a split
+/// that will hide some of their calls.
+pub fn mark_program_cycles(module: &mut Module) {
+    let definitions = definition_indices(module);
+    let mut graph: Vec<Vec<usize>> = module
+        .functions
+        .iter()
+        .map(|f| {
+            direct_calls(f)
+                .filter_map(|(_, decl)| definitions.get(decl.name.as_str()).copied())
+                .collect()
+        })
+        .collect();
+    drop(definitions);
+    let (recursive, _) = recursive_members(&graph);
+    let cyclic = expandable_cycles(module, &mut graph).unwrap_or_else(|| recursive.clone());
+    for (i, f) in module.functions.iter_mut().enumerate() {
+        f.program_cycle = match (recursive[i], cyclic[i]) {
+            (_, true) => keel_ir::ProgramCycle::Expandable,
+            (true, false) => keel_ir::ProgramCycle::NoReturn,
+            (false, false) => keel_ir::ProgramCycle::None,
+        };
+    }
 }
 
 fn definition_indices(module: &Module) -> FxHashMap<&str, usize> {

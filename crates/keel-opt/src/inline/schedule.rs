@@ -189,9 +189,12 @@ pub(super) fn run_observed_policy_budgeted(
         original_sites.push(sites);
     }
     drop(definitions);
-    let (recursive, callee_first) = recursive_members(&graph);
-    let expandable = expandable_cycles(module, &mut graph);
-    let cyclic = expandable.as_deref().unwrap_or(&recursive);
+    let (mut recursive, callee_first) = recursive_members(&graph);
+    let mut cyclic = expandable_cycles(module, &mut graph).unwrap_or_else(|| recursive.clone());
+    for (i, f) in module.functions.iter().enumerate() {
+        recursive[i] |= f.program_cycle != keel_ir::ProgramCycle::None;
+        cyclic[i] |= f.program_cycle == keel_ir::ProgramCycle::Expandable;
+    }
     drop(graph);
     // A private helper on a recursive edge can pass an aggregate through
     // several frames. Contract its only call so the caller can use the
@@ -1004,7 +1007,7 @@ pub(super) fn run_observed_policy_budgeted(
 }
 
 fn balanced_helper(callee: &Function, cost: usize, stack: u64) -> bool {
-    callee.local
+    callee.is_program_private()
         && callee.attrs.inlinehint
         && stack <= LARGE_WRAPPER_SITE_STACK
         && cheap_helper(callee, cost, stack)

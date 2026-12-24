@@ -44,6 +44,7 @@ fn build_thunk(
 ) -> Function {
     let mut f = Function::new(thunk, c_sig);
     f.local = true;
+    f.unit_role = keel_ir::UnitRole::Whole;
     f.attrs = FunctionAttrs {
         noinline: false,
         ..outlined_attrs(&attrs)

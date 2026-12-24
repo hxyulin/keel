@@ -14,7 +14,8 @@ pub(crate) static SPECIALIZE_ZERO_FLAGS: crate::ModulePass = crate::ModulePass::
 );
 
 fn recursive_dispatch(f: &Function) -> bool {
-    if !f.local
+    if !f.is_program_private()
+        || f.is_inline_only()
         || f.attrs.weak
         || f.weak_odr
         || f.sig.cc != CallConv::C
@@ -162,6 +163,11 @@ fn run(module: &mut Module, context: &mut ModuleContext<'_>) -> bool {
 
     let mut cloned = original.clone();
     cloned.name = name;
+    if cloned.unit_role == keel_ir::UnitRole::Exported {
+        cloned.local = true;
+        cloned.hidden = false;
+        cloned.unit_role = keel_ir::UnitRole::Whole;
+    }
     if !context.enabled(&cloned) {
         return false;
     }

@@ -44,13 +44,15 @@ mod if_convert;
 mod inline;
 mod relation;
 mod report;
+pub use assembly_symbols::AssemblyNames;
 pub use inline::{
     InlineBranchHints, finalize_c_constant_queries, required_inline_asm,
     required_inline_asm_with_c_bodies, required_inline_asm_with_c_definitions,
     required_inline_asm_with_shared_regions,
 };
-pub use inline::{InlineBudget, InlineLimits};
+pub use inline::{InlineBudget, InlineLimits, mark_program_cycles};
 pub use inline::{InlineReport, InlineSkip, run_with_report as inline_with_report};
+pub use module_cleanup::discard_inline_only;
 pub use report::{InlineSite, IrCounts, OptimizationReport, PassObservation};
 mod incoming_edges;
 mod instcombine;
@@ -535,7 +537,7 @@ register_passes! {
         "bypass a constant entry status around its shared check",
         |f, context| {
             context.target == VectorTarget::X86Sse2
-                && f.local
+                && f.is_program_private()
                 && f.num_blocks() >= 128
                 && f.debug_vars.is_empty()
                 && simplify_cfg::thread_entry_status(f)
@@ -819,6 +821,7 @@ register_passes! {
     SPECIALIZE_SINGLE_COUNT_EXIT = &specialize_single_count_exit::SpecializeSingleCountExit,
     EMPTY_CALLS = &module_cleanup::EMPTY_CALLS,
     INLINE_GUARDS = &inline::INLINE_GUARDS,
+    DISCARD_INLINE_ONLY = &module_cleanup::DISCARD_INLINE_ONLY,
     UNUSED_FUNCTIONS = &module_cleanup::UNUSED_FUNCTIONS,
     COMPACT_UNUSED_FUNCTIONS = &module_cleanup::COMPACT_UNUSED_FUNCTIONS,
     PRIVATE_AGGREGATE_CLEANUP = &private_aggregate::PrivateAggregateCleanup,
@@ -882,6 +885,7 @@ struct Trace<'a, 'o, 'batch> {
     out: Option<&'a mut dyn std::io::Write>,
     invocations: usize,
     inline_allowance: usize,
+    inline_round_growth: Option<usize>,
     inline_limits: InlineLimits,
     workers: std::num::NonZeroUsize,
     batch_schedule: Option<&'batch keel_util::workers::BorrowWorkers<'batch>>,
@@ -1175,7 +1179,7 @@ const FULL_FIRST_LOOPS: [&str; 5] = [
 const FULL_ROUND: [&str; 13] =
     concat(&[&FULL_ROUND_MEMORY, &FULL_ROUND_CLEANUP, &["loop-vectorize"]]);
 
-const FULL_EPILOGUE: [&str; 42] = [
+const FULL_EPILOGUE: [&str; 43] = [
     "load-reuse",
     "stack-promote-large",
     "phi-simplify",
@@ -1200,6 +1204,8 @@ const FULL_EPILOGUE: [&str; 42] = [
     "short-memcmp",
     "empty-calls",
     "inline-guards",
+    // No later pass inlines.
+    "discard-inline-only",
     // Remove dead symbol addresses before computing module reachability.
     // Dropping unreachable functions does not change liveness in survivors.
     "dce",
@@ -1344,6 +1350,7 @@ pub struct Pipeline<'a> {
     report: Option<&'a mut OptimizationReport>,
     trace: Option<&'a mut dyn std::io::Write>,
     inline_allowance: usize,
+    inline_round_growth: Option<usize>,
     inline_limits: InlineLimits,
     workers: std::num::NonZeroUsize,
 }
@@ -1372,6 +1379,7 @@ impl<'a> Pipeline<'a> {
             report: None,
             trace: None,
             inline_allowance: 0,
+            inline_round_growth: None,
             inline_limits: InlineLimits::default(),
             workers: std::num::NonZeroUsize::MIN,
         }
@@ -1416,6 +1424,14 @@ impl<'a> Pipeline<'a> {
     /// per-round allowance from that sum up to a fixed ceiling.
     pub fn inline_allowance(mut self, instructions: usize) -> Self {
         self.inline_allowance = instructions;
+        self
+    }
+
+    /// Replaces the per-round allowance of Balanced, for a module that shares
+    /// the one of its program with other modules.
+    #[must_use]
+    pub fn inline_round_growth(mut self, instructions: Option<usize>) -> Self {
+        self.inline_round_growth = instructions;
         self
     }
 
@@ -1501,6 +1517,7 @@ impl<'a> Pipeline<'a> {
             out,
             invocations: 0,
             inline_allowance: self.inline_allowance,
+            inline_round_growth: self.inline_round_growth,
             inline_limits: self.inline_limits,
             workers: self.workers,
             batch_schedule,
@@ -1772,7 +1789,7 @@ fn execute_sequence(
     } else {
         InlineBudget::default()
     };
-    inline_budget.set_merged_allowance(trace.inline_allowance);
+    inline_budget.set_merged_allowance(trace.inline_allowance, trace.inline_round_growth);
     let parallel_workers = trace.workers.get().min(parallel::MAX_WORKERS);
     let can_batch = parallel_workers > 1
         && !audit_unchanged

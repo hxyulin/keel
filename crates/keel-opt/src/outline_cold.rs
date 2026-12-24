@@ -159,6 +159,7 @@ fn outline(f: &mut Function, block: Block, name: String) -> Option<Function> {
     }
     let mut helper = clone_region(f, name, |b| b == block);
     helper.local = true;
+    helper.unit_role = keel_ir::UnitRole::Whole;
     helper.hidden = false;
     helper.weak_odr = false;
     helper.attrs = FunctionAttrs {

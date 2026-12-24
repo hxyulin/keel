@@ -333,7 +333,7 @@ pub(super) fn inline_cost(callee: &Function) -> (usize, u64) {
 // exceptional return paths. Inlining keeps the caller's input pointer and
 // returned cursor in the same register allocation.
 fn small_pointer_scanner(f: &Function) -> bool {
-    if !f.local
+    if !f.is_program_private()
         || f.sig.params.len() != 2
         || !f
             .sig
@@ -393,7 +393,7 @@ fn small_pointer_scanner(f: &Function) -> bool {
 // Keep state-copy loops out of the early rounds, which would run the loop
 // transforms and register-pressure growth independently at every call site.
 pub(super) fn late_record_copy(f: &Function) -> bool {
-    if !f.local
+    if !f.is_program_private()
         || !(6..=8).contains(&f.sig.params.len())
         || f.sig.params.iter().filter(|p| p.ty == Type::Ptr).count() < 3
         || f.sig.params.iter().any(|p| p.purpose != Purpose::Normal)
@@ -448,7 +448,7 @@ pub(super) fn late_record_copy(f: &Function) -> bool {
 // An entry switch may spread short record reads and writes across separate
 // return blocks. Bound the complete decoder, including its out-of-line case.
 fn compact_record_decoder(f: &Function) -> bool {
-    if !f.local
+    if !f.is_program_private()
         || !f.sig.returns.is_empty()
         || !f
             .sig
@@ -548,7 +548,7 @@ pub(super) fn writes_small_slot(f: &Function, call: Inst) -> bool {
 /// Unrolled loops can have many short blocks. Inlining a helper that updates
 /// several caller locals lets promotion carry the cursors across those blocks.
 pub(super) fn stack_cursor_helper(f: &Function, limits: InlineLimits) -> bool {
-    if !f.local
+    if !f.is_program_private()
         || !f.attrs.inlinehint
         || f.num_blocks() <= limits.callee_blocks * 2
         || f.attrs.preserve_memory_faults
@@ -1110,7 +1110,7 @@ pub(super) fn size_site_fits(
     let framed_leaf = target == crate::VectorTarget::X86Sse2
         && f.attrs.frame_pointer
         && !f.attrs.cold
-        && (f.local || f.attrs.noninterposable || f.attrs.no_semantic_interposition)
+        && (f.is_program_private() || f.attrs.noninterposable || f.attrs.no_semantic_interposition)
         && at_most(f.layout_insts(), 48)
         && readonly_leaf_with_slots(f, true);
     if !(f.attrs.inlinehint || constant_arg || framed_leaf) {
@@ -1124,7 +1124,9 @@ pub(super) fn size_site_fits(
         crate::VectorTarget::X86Sse2 if framed_leaf => 224,
         // These hinted private helpers always pay for an out-of-line frame.
         // Keep the wider allowance confined to builds that require that frame.
-        crate::VectorTarget::X86Sse2 if f.local && f.attrs.inlinehint && f.attrs.frame_pointer => {
+        crate::VectorTarget::X86Sse2
+            if f.is_program_private() && f.attrs.inlinehint && f.attrs.frame_pointer =>
+        {
             144
         }
         crate::VectorTarget::X86Sse2 => 32,
@@ -1138,7 +1140,7 @@ pub(super) fn size_site_fits(
 /// cleanup a chance to fold its integer operations at the call site.
 pub(super) fn size_promotes_stack_arguments(caller: &Function, call: Inst, f: &Function) -> bool {
     if caller.attrs.preserve_memory_faults
-        || !f.local
+        || !f.is_program_private()
         || f.num_blocks() != 1
         || f.num_stack_slots() != 0
         || f.sig.params.len() > 6
@@ -1221,7 +1223,7 @@ pub(super) fn size_keeps_stack_argument_wrapper(f: &Function) -> bool {
     let Some(entry) = f.entry_block() else {
         return false;
     };
-    if !f.local || f.num_blocks() != 1 || f.num_stack_slots() != 1 {
+    if !f.is_program_private() || f.num_blocks() != 1 || f.num_stack_slots() != 1 {
         return false;
     }
     let [address, store, length, call, ret] = f.block_insts(entry) else {
@@ -1256,7 +1258,7 @@ pub(super) fn size_keeps_stack_argument_wrapper(f: &Function) -> bool {
 /// Inlining short aggregate producers can remove the result address and
 /// transport of both words.
 fn small_sret_leaf(f: &Function) -> bool {
-    f.local
+    f.is_program_private()
         && f.attrs.inlinehint
         && f.num_blocks() == 1
         && f.sig.params.first().is_some_and(
@@ -1275,7 +1277,7 @@ fn tiny_memory_leaf(f: &Function) -> bool {
     let Some(entry) = f.entry_block() else {
         return false;
     };
-    if !f.local || f.num_blocks() != 1 || f.attrs.frame_pointer {
+    if !f.is_program_private() || f.num_blocks() != 1 || f.attrs.frame_pointer {
         return false;
     }
     let [access, ret] = f.block_insts(entry) else {

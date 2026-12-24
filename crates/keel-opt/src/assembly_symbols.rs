@@ -101,11 +101,85 @@ fn interpolation(token: &str) -> Option<Vec<&str>> {
     Some(parts)
 }
 
+/// The names that module and inline assembly may use.
+#[derive(Debug)]
+pub struct AssemblyNames<'m> {
+    texts: Vec<&'m str>,
+    /// Operand modifiers and %= may build identifiers from literal fragments.
+    /// They match as wildcards, independent of the physical register chosen.
+    generated: Vec<Vec<&'m str>>,
+    /// Some text constructs names, so it may use any.
+    opaque: bool,
+}
+
+impl<'m> AssemblyNames<'m> {
+    #[must_use]
+    pub fn of(module: &'m keel_ir::Module) -> Self {
+        use keel_ir::InstData;
+        let inline = module.functions.iter().flat_map(|f| {
+            f.layout_insts().filter_map(|(_, i)| match f.inst_data(i) {
+                InstData::InlineAsm { asm, .. } => Some(asm.template.as_str()),
+                _ => None,
+            })
+        });
+        Self::new(
+            module
+                .assembly
+                .iter()
+                .map(String::as_str)
+                .chain(inline)
+                .collect(),
+        )
+    }
+
+    fn new(texts: Vec<&'m str>) -> Self {
+        let opaque = texts.iter().any(|text| constructs_names(text));
+        let generated = texts
+            .iter()
+            .flat_map(|text| {
+                text.split(|c: char| {
+                    !(c.is_ascii_alphanumeric()
+                        || matches!(c, '_' | '.' | '$' | '%' | '=' | '[' | ']'))
+                })
+            })
+            .filter_map(interpolation)
+            .collect();
+        Self {
+            texts,
+            generated,
+            opaque,
+        }
+    }
+
+    /// Whether the text constructs names that it does not spell out.
+    #[must_use]
+    pub fn opaque(&self) -> bool {
+        self.opaque
+    }
+
+    /// Whether assembly may refer to `name`.
+    #[must_use]
+    pub fn may_use(&self, name: &str) -> bool {
+        self.opaque
+            || self.texts.iter().any(|text| text.contains(name))
+            || (!self.generated.is_empty() && {
+                let prefixed = format!("_{name}");
+                self.generated.iter().any(|parts| {
+                    interpolated_name(parts, name) || interpolated_name(parts, &prefixed)
+                })
+            })
+    }
+}
+
 pub(crate) fn roots(module: &keel_ir::Module) -> keel_ir::fxhash::FxHashSet<&str> {
     use keel_ir::{DataItem, InstData};
     let mut roots = keel_ir::fxhash::FxHashSet::default();
     let mut assembly: Vec<&str> = module.assembly.iter().map(String::as_str).collect();
     for f in &module.functions {
+        // The unit that defines an inline-only body emits it.
+        if f.is_inline_only() {
+            continue;
+        }
         if !f.local || f.attrs.used || f.attrs.retain || f.attrs.constructor || f.attrs.destructor {
             roots.insert(f.name.as_str());
         }
@@ -122,18 +196,7 @@ pub(crate) fn roots(module: &keel_ir::Module) -> keel_ir::fxhash::FxHashSet<&str
             }
         }
     }
-    let opaque = assembly.iter().any(|text| constructs_names(text));
-    // Operand modifiers and %= may build identifiers from literal fragments.
-    // Match them as wildcards, independent of the physical register chosen.
-    let generated: Vec<Vec<_>> = assembly
-        .iter()
-        .flat_map(|text| {
-            text.split(|c: char| {
-                !(c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '$' | '%' | '=' | '[' | ']'))
-            })
-        })
-        .filter_map(interpolation)
-        .collect();
+    let assembly = AssemblyNames::new(assembly);
     for f in &module.functions {
         if roots.contains(f.name.as_str()) {
             continue;
@@ -146,16 +209,7 @@ pub(crate) fn roots(module: &keel_ir::Module) -> keel_ir::fxhash::FxHashSet<&str
             .all(|c| c.is_ascii_alphanumeric() || c == b'_')
             || f.name.as_bytes().first().is_some_and(u8::is_ascii_digit)
             || keel_ir::PhysReg::from_name(&f.name).is_some();
-        if opaque
-            || unusual
-            || assembly.iter().any(|text| text.contains(&f.name))
-            || (!generated.is_empty() && {
-                let prefixed = format!("_{}", f.name);
-                generated.iter().any(|parts| {
-                    interpolated_name(parts, &f.name) || interpolated_name(parts, &prefixed)
-                })
-            })
-        {
+        if unusual || assembly.may_use(&f.name) {
             roots.insert(f.name.as_str());
         }
     }

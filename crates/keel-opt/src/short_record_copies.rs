@@ -173,7 +173,7 @@ fn record_copies(f: &Function, context: &OptimizationContext, copies: &mut Vec<C
     {
         copies.clear();
     }
-    if context.target == VectorTarget::Aarch64Neon && f.local {
+    if context.target == VectorTarget::Aarch64Neon && f.is_program_private() {
         let mut buffers = calls().filter_map(|(inst, args)| {
             let [dst, src, bytes] = args;
             let path = short_buffer(f, dst, src, bytes)?;
