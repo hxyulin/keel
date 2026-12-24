@@ -74,7 +74,7 @@ Lscalar_signed_end:
 	.p2align	2
 _scalar_write16:
 Lscalar_write16_begin:
-	; regalloc: v0=x9 v1=x10 v2=x11 v3=x11 v4=x10 v5=x9 v6=x9 v7=x9
+	; regalloc: v0=x9 v1=x10 v2=x11 v3=x11 v4=x10 v5=x9 v7=x9
 	.cfi_startproc
 	stp	x29, x30, [sp, #-16]!
 	mov	x29, sp
@@ -93,8 +93,8 @@ Lscalar_write16_block0:
 	; v5 = ptradd v0, v4
 	add	x9, x9, #14
 	; v6 = load.i16 v5
-	ldrh	w9, [x9]
 	; v7 = uext.i64 v6
+	ldrh	w9, [x9]
 	; return v7
 	mov	x0, x9
 	ldp	x29, x30, [sp], #16

@@ -39,12 +39,12 @@ block0(v0:ptr, v1:ptr, v2:i32):
                 let a = interpreter.memory_mut().alloc_bytes(&low, 1) + 1;
                 let b = interpreter.memory_mut().alloc_bytes(&high, 1) + 1;
                 let encoded = (2 * length + 7) as u32;
-                let delta = if mismatch == length { 0 } else { 3i32 - 0xf1 };
-                for (lhs, rhs, expected) in [(a, b, delta), (b, a, -delta)] {
+                let order = if mismatch == length { 0 } else { -1 };
+                for (lhs, rhs, expected) in [(a, b, order), (b, a, -order)] {
                     let status =
                         interpreter.call("cmp", &[Val::Ptr(lhs), Val::Ptr(rhs), Val::I32(encoded)]);
                     assert!(
-                        matches!(status, Outcome::Return(values) if values == [Val::I32(expected as u32)])
+                        matches!(status, Outcome::Return(values) if matches!(values[..], [Val::I32(v)] if (v as i32).signum() == expected))
                     );
                 }
             }

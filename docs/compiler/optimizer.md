@@ -300,6 +300,10 @@ When a select returns bit `k` or zero after testing that same bit of `x`,
 `instcombine` replaces it with `x & (1 << k)`. It combines masks on the same
 input even when a third field separates them in an OR expression.
 
+A comparison, branch or select that reads a bit field through shifts tests the
+field in place with a mask, if the mask fits a 32-bit immediate. The sign of a
+narrow value read through an extension becomes a test of its top bit.
+
 `instcombine` uses a consumer worklist, so a substitution exposes further folds
 regardless of block layout. Integer rules follow wrapping arithmetic. Division
 identities need a known nonzero divisor, and floating-point identities are

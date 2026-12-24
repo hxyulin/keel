@@ -309,6 +309,8 @@ pub(super) fn fold_loads(
                     | Opcode::Test
                     | Opcode::Inc
                     | Opcode::Dec
+                    | Opcode::Neg
+                    | Opcode::Not
             ) && !producer.lock
                 && producer
                     .operands
@@ -991,8 +993,52 @@ const SF: u64 = 1 << 4;
 const OF: u64 = 1 << 5;
 const STATUS: u64 = CF | PF | AF | ZF | SF | OF;
 
+/// Remove a comparison whose registers and flags are unchanged since the same
+/// comparison, also below a branch that falls through.
+fn remove_repeated_compares(program: &mut Program) {
+    let mut last: Option<&Instruction> = None;
+    let mut repeated = Vec::new();
+    for (index, item) in program.items.iter().enumerate() {
+        if comment(item) {
+            continue;
+        }
+        let Item::X86Instruction(inst) = item else {
+            last = None;
+            continue;
+        };
+        if last == Some(inst) {
+            repeated.push(index);
+            continue;
+        }
+        let compared = matches!(inst.opcode, Opcode::Cmp | Opcode::Test)
+            && !inst.lock
+            && inst.operands.iter().all(|arg| match arg {
+                Operand::Register(r) => r.class == RegisterClass::Gpr,
+                Operand::Memory(_) => false,
+                Operand::Immediate(_) => true,
+            });
+        if compared {
+            last = Some(inst);
+        } else if !matches!(inst.opcode, Opcode::Jcc(_)) {
+            last = last.filter(|compare| {
+                let inputs = compare
+                    .operands
+                    .iter()
+                    .fold(0, |bits, arg| bits | reads(arg));
+                !inst.lock
+                    && preserves_status(inst.opcode)
+                    && effects(inst).is_some_and(|(written, _)| {
+                        written.is_none_or(|dst| register_mask(dst) & inputs == 0)
+                    })
+            });
+        }
+    }
+    remove_marked(program, repeated.into_iter());
+}
+
 /// Reuse the flags on a physical register when every continuation agrees.
 pub(super) fn reuse_result_flags(program: &mut Program) {
+    remove_repeated_compares(program);
     let mut producer = None;
     let mut candidates = Vec::new();
     for (index, item) in program.items.iter().enumerate() {
@@ -1615,6 +1661,43 @@ mod tests {
             check_result_flags("add eax, edx", "cmp eax, 0", consumers, false);
         }
         check_result_flags("and eax, edx", "cmp eax, 0", "adc ebx, 0\nret", false);
+    }
+
+    #[test]
+    fn removes_only_comparisons_whose_registers_and_flags_are_unchanged() {
+        let compare = "cmp edi, esi";
+        for between in [
+            "",
+            "seta al\nmovzx eax, al",
+            "ja .Labove",
+            "mov rdx, qword ptr [rsi]\nlea rcx, [rdi + rsi]",
+            "cmovl eax, edi",
+        ] {
+            let program =
+                |second: &str| format!("{compare}\n{between}\n{second}\nsetb cl\n.Labove:\nret");
+            let mut before = parse_program(&program(compare)).unwrap();
+            remove_repeated_compares(&mut before);
+            assert_eq!(before, parse_program(&program("")).unwrap(), "{between}");
+        }
+        for between in [
+            ".Lentry:",
+            "mov edi, eax",
+            "seta dil",
+            "add eax, edx",
+            "call other",
+            "cmp esi, edi",
+            "cmovl esi, eax",
+        ] {
+            let source = format!("{compare}\n{between}\n{compare}\nsetb cl\nret");
+            let mut before = parse_program(&source).unwrap();
+            remove_repeated_compares(&mut before);
+            assert_eq!(before, parse_program(&source).unwrap(), "{between}");
+        }
+        // Memory can change between two reads.
+        let source = "cmp dword ptr [rdi], 1\nmov dword ptr [rsi], eax\ncmp dword ptr [rdi], 1\nsete al\nret";
+        let mut before = parse_program(source).unwrap();
+        remove_repeated_compares(&mut before);
+        assert_eq!(before, parse_program(source).unwrap());
     }
 
     fn check_result_flags(producer: &str, test: &str, consumers: &str, remove: bool) {

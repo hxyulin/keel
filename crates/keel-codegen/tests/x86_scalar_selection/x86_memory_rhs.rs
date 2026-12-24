@@ -620,3 +620,88 @@ fn native_independent_c_oracle_arithmetic_normalization_compares_and_fault_order
         run(&mut Command::new(binary));
     }
 }
+
+/// `[i] op x` or `x op [i]` with other work between the load and the operation.
+fn float_source(name: &str, ty: &str, op: &str, loaded_left: bool, between: &str) -> String {
+    let args = if loaded_left { "v7, v2" } else { "v2, v7" };
+    format!(
+        "func @{name}(ptr, i64, {ty}) -> {ty} cc(c) {{
+block0(v0: ptr, v1: i64, v2: {ty}):
+ v3 = iconst.i64 {}
+ v4 = shl v1, v3
+ v5 = ptradd v0, v4
+ v7 = load.{ty} v5
+ {between}
+ v8 = {op} {args}
+ return v8
+}}
+",
+        if ty == "f32" { 2 } else { 3 }
+    )
+}
+
+#[test]
+fn float_arithmetic_reads_its_operand_from_memory() {
+    let mut ir = String::new();
+    let mut oracle = String::from("#include <string.h>\n");
+    let mut checks = String::new();
+    for (ty, cty) in [("f32", "float"), ("f64", "double")] {
+        for (op, sign) in [("fadd", '+'), ("fsub", '-'), ("fmul", '*'), ("fdiv", '/')] {
+            for loaded_left in [false, true] {
+                let name = format!("{ty}_{op}_{loaded_left}");
+                ir += &float_source(&name, ty, op, loaded_left, "");
+                oracle += &format!("{cty} {name}(const {cty} *, long, {cty});\n");
+                let [a, b] = if loaded_left {
+                    ["p[i]", "x"]
+                } else {
+                    ["x", "p[i]"]
+                };
+                checks += &format!(
+                    "{{ const {cty} p[] = {{1, -0.0, 3.5, 1e30}}; volatile {cty} x = 2.25;
+for (long i = 0; i < 4; ++i) {{ {cty} e = {a} {sign} {b}, r = {name}(p, i, x);
+if (memcmp(&e, &r, sizeof e)) return 1; }} }}\n"
+                );
+            }
+        }
+    }
+    oracle += &format!("int main(void) {{ {checks} return 0; }}\n");
+    let m = module(&ir);
+    for (pools, label) in [
+        (&keel_codegen::x86_64::REGISTERS, "float-memory"),
+        (&SPILLED, "float-memory-spilled"),
+    ] {
+        let (text, object) = compile(&m, SelectionOptions::ALL, &AllocationTier::Full, pools);
+        for line in text.lines().filter(|l| {
+            ["\tadds", "\tmuls"].iter().any(|op| l.starts_with(op))
+                || (pools.caller_saved.len() > 1 && l.starts_with("\tdivs"))
+        }) {
+            // Subtraction and division read only a loaded right operand.
+            assert!(
+                line.contains(" ptr [") || line.starts_with("\tdivs"),
+                "{line}\n{text}"
+            );
+        }
+        keel_test_support::native_program!(label)
+            .file("float.o", object)
+            .file("oracle.c", &oracle)
+            .link(["oracle.c", "float.o"])
+            .check();
+    }
+
+    for (between, fold) in [
+        ("", true),
+        ("v9 = load.i64 v0\n v10 = iadd v9, v1", true),
+        ("v9 = iconst.i64 0\n store v9, v0", false),
+        ("v9 = udiv v1, v1", false),
+        ("v9 = load.i64 volatile v0", false),
+    ] {
+        let source = float_source("f", "f64", "fadd", false, between);
+        assert_eq!(folded(&module(&source)), fold, "{source}");
+    }
+    let volatile =
+        float_source("f", "f64", "fadd", false, "").replace("load.f64", "load.f64 volatile");
+    assert!(folded(&module(&volatile)));
+    let volatile = float_source("f", "f64", "fadd", false, "v9 = load.i64 v0")
+        .replace("load.f64", "load.f64 volatile");
+    assert!(!folded(&module(&volatile)));
+}

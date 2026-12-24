@@ -131,9 +131,9 @@ operand. PIEs apply relative dynamic relocations to the entries before
 protecting the section. The kernel code model and COMDAT functions use
 four-byte relative offsets.
 
-With debug information, a speed-optimized switch can use a 32-bit `lea`
-to subtract a nonzero minimum into a separate index register. The index
-wraps modulo 2³² and is zero-extended for the table load. The unsigned bounds
+A switch uses one `lea` to subtract a nonzero minimum into a separate index
+register. A 32-bit index wraps modulo 2³² and is zero-extended for the table
+load. The unsigned bounds
 check still precedes dispatch, and the original input remains available to
 the case blocks.
 
@@ -384,16 +384,16 @@ comparisons still read within the original lifetime.
 
 ## Memory operand folding
 
-Tree and Full selection fold some loads into their consumer. Every fold keeps
-the load's byte width and its position in the IR effect order. None assumes
+Tree and Full selection fold some loads into their consumer. Every fold except the
+tested byte keeps the load's byte width, and all keep its position in the IR effect order. None assumes
 alignment, `notrap` or dereferenceability, and none crosses another
-instruction with effects. Volatile and atomic accesses, shared results,
+instruction with effects. Integer volatile and atomic accesses, shared results,
 cross-block pairs and functions with source locations or debug variables keep
 the separate load. Selection without trees and AArch64 are unchanged. Each fold is
 a named [cover](../../compiler/design.md) that `--isel all,-<name>` turns off:
 `x86-compare-memory`, `x86-binary-memory`, `indexed-address`,
 `offset-address`, `x86-packed-wide-load`, `x86-mask-test`,
-`x86-signed-load` and `x86-packed-low-load`, in the order listed below.
+`x86-extended-load` and `x86-packed-low-load`, in the order listed below.
 
 The `x86-memory-increment` cover combines a load, an immediate arithmetic
 or logic operation and a store to the same address into one unlocked memory
@@ -416,6 +416,13 @@ borrow flag after subtracting one.
   copied only after the memory read, so a destination that overlaps an address
   leaf cannot destroy the address first. A load shared by two consumers stays
   one materialized read.
+- **Scalar float operand.** `fadd`, `fsub`, `fmul` and `fdiv` at f32 and f64
+  read a single-use load of their right operand from memory. `fadd` and `fmul`
+  also take the left one. Up to three instructions can lie between the load
+  and the operation: constants, other loads and arithmetic that cannot trap. A
+  volatile load folds only when nothing but constants lies between.
+- **Tested byte.** A mask test of a wider load whose bits lie in one byte reads
+  only that byte.
 - **Indexed addresses.** A single-use same-block `ptradd` with an i64 offset
   becomes `[base + index * scale + displacement]` at a scalar load or store of
   1, 2, 4 or 8 bytes. A preceding single-use `ptradd` in the same block can
@@ -510,7 +517,7 @@ is used only by that branch.
 | `x86-division-remainder` | selection | `x - (x / y) * y` reads the division's remainder |
 | `x86-lea-mul3` | selection | `x * 3 + c` as one LEA (see below) |
 | `x86-scaled-shift-count` | selection | Double a masked shift or rotate count with one LEA |
-| `x86-binary-memory`, `x86-compare-memory` | selection | Adjacent load as the memory RHS (see [memory operand folding](#memory-operand-folding)) |
+| `x86-binary-memory`, `x86-compare-memory` | selection | Adjacent load, or a nearby float load, as a memory operand (see [memory operand folding](#memory-operand-folding)) |
 | `x86-memory-increment` | backend | In-place immediate update, optionally followed by a branch on its flags |
 | `x86-mask-test` | backend | single-use literal `and` in a zero comparison, branch or select |
 | `x86-select-compare` | backend | Single-use scalar compare re-emitted at its select (see [scalar compare and select](#scalar-compare-and-select)) |
@@ -519,7 +526,7 @@ is used only by that branch.
 | `x86-float-literal` | backend | Single-use float constant as the memory operand of `fadd`, `fsub`, `fmul` or `fdiv` |
 | `x86-wide-extend` | backend | `i128` add, subtract, multiply or logic that reads a `uext` operand before its extension. A 64 by 64-bit product is one `mul`, or one `imul` for `sext` |
 | `x86-wide-extract` | backend | `trunc` of an `i128` right shift by a literal |
-| `x86-packed-low-load`, `x86-packed-wide-load`, `x86-signed-load` | backend | Widening loads |
+| `x86-packed-low-load`, `x86-packed-wide-load`, `x86-extended-load` | backend | Widening loads |
 
 ### Doubled shift and rotate counts
 

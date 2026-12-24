@@ -96,8 +96,7 @@
 	mov	rdi, r11
 .Lempty_switch_block0:
 	# switch v0, block1, [1: block2, 2: block2, 3: block2, 4: block2]
-	mov	rax, rsi
-	sub	rax, 1
+	lea	rax, [rsi + -1]
 	cmp	rax, 3
 	ja	".Lempty_switch_block1"
 	lea	rcx, [rip + ".Lempty_switch_inst0_table"]

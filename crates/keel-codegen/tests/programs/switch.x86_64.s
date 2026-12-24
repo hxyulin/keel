@@ -105,8 +105,7 @@
 	mov	rsi, rdi
 .Ldense_off_block0:
 	# switch v0, block2(v0), [1000: block1, 1001: block2(v0), 1002: block1, 1003: block1, 1005: block2(v0)]
-	mov	rax, rsi
-	sub	rax, 1000
+	lea	rax, [rsi + -1000]
 	cmp	rax, 5
 	ja	".Ldense_off_block2"
 	lea	rcx, [rip + ".Ldense_off_inst0_table"]
@@ -165,8 +164,7 @@
 	# v3 = iconst.i32 3
 	mov	r9d, 3
 	# switch v0, block2(v0), [70000: block2(v1), 70001: block2(v2), 70002: block2(v3), 70003: block1, 70004: block2(v1)]
-	mov	eax, esi
-	sub	eax, 70000
+	lea	eax, [rsi + -70000]
 	cmp	eax, 4
 	ja	".Ldense_big_block2"
 	lea	rcx, [rip + ".Ldense_big_inst3_table"]

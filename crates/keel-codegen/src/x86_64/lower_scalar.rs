@@ -271,8 +271,18 @@ impl FunctionCompiler<'_> {
     }
 
     fn convert_int(&mut self, op: ConvertOp, ty: Type, arg: Value, d: u8) {
-        let a = self.use_reg(arg, self.scratch0());
         let from = self.ty(arg);
+        // Reload an extended value in place. The reload keeps the width of the
+        // spill: a narrower one is slower on Zen 5.
+        if op == ConvertOp::Uext
+            && let Loc::Stack(slot) = self.loc(arg)
+            && (self.zero_extended_narrow(arg) || self.zero_extended_i32(arg))
+        {
+            crate::backend_profile::count(crate::backend_profile::Counter::Reloads);
+            self.load_spill(d, slot);
+            return;
+        }
+        let a = self.use_reg(arg, self.scratch0());
         match op {
             ConvertOp::Sext => match from {
                 Type::I32 => self.emit(Opcode::Movsxd, [asm_arg(r64(d)), asm_arg(r32(a))]),

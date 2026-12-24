@@ -111,15 +111,13 @@ fn specialize(f: &mut Function, inst: Inst, [left, right, size]: [Value; 3], tar
         let b = f.ins(at).select(head_differs, right_head, right_tail);
         (at, a, b)
     };
-    let changed = f.ins(at).xor(a, b);
-    let bit = f.ins(at).ctz(changed);
-    let whole_byte = f.ins(at).iconst(Type::I32, 24);
-    let shift = f.ins(at).and(bit, whole_byte);
-    let a = f.ins(at).ushr(a, shift);
-    let b = f.ins(at).ushr(b, shift);
-    let byte = f.ins(at).iconst(Type::I32, 255);
-    let a = f.ins(at).and(a, byte);
-    let b = f.ins(at).and(b, byte);
-    let difference = f.ins(at).isub(a, b);
+    // Big-endian words order like their bytes. Only the sign is defined.
+    let a = f.ins(at).bswap(a);
+    let b = f.ins(at).bswap(b);
+    let above = f.ins(at).icmp(IntCC::Ugt, a, b);
+    let above = f.ins(at).uext(Type::I32, above);
+    let below = f.ins(at).icmp(IntCC::Ult, a, b);
+    let below = f.ins(at).uext(Type::I32, below);
+    let difference = f.ins(at).isub(above, below);
     f.ins(at).jump(tail, &[difference]);
 }

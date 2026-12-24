@@ -670,8 +670,8 @@ impl Covers {
         if (present.atomic_cas || present.compare) && present.brif && compare_branch {
             fused_compares.extend(selection.fuse_flag_branches(func, uses, true));
         }
-        if selection.enabled(Cover::Aarch64SignedLoad) {
-            selection.fold_signed_loads(func, uses, Cover::Aarch64SignedLoad);
+        if selection.enabled(Cover::Aarch64ExtendedLoad) {
+            selection.fold_extended_loads(func, uses, Cover::Aarch64ExtendedLoad);
         }
         for &inst in facts.calls.iter().filter(|_| !leaf_summaries.is_empty()) {
             if let InstData::Call { func: callee, .. } = func.inst_data(inst) {

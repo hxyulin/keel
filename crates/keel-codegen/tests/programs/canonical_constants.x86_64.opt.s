@@ -36,7 +36,6 @@
 	cmp	rsi, 37
 	setg	dil
 	# v3 = icmp.ule v0, v1
-	cmp	rsi, 37
 	setbe	sil
 	# v4 = uext.i64 v2
 	movzx	edi, dil

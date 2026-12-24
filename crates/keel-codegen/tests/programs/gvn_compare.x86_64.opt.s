@@ -15,7 +15,6 @@
 	cmp	rsi, rdi
 	setl	r8b
 	# v4 = icmp.ult v0, v1
-	cmp	rsi, rdi
 	setb	sil
 	# v6 = uext.i64 v2
 	movzx	edi, r8b

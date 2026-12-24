@@ -108,9 +108,8 @@
 	# v16 = fadd v12, v15
 	addsd	xmm2, xmm0
 	# v17 = load.f64 v4
-	movsd	xmm0, qword ptr [r8]
 	# v18 = fadd v16, v17
-	addsd	xmm2, xmm0
+	addsd	xmm2, qword ptr [r8]
 	# return v18
 	movaps	xmm0, xmm2
 	ret

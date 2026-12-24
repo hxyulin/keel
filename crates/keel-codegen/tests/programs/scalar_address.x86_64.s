@@ -102,8 +102,8 @@
 	# v5 = ptradd v0, v4
 	add	rsi, 14
 	# v6 = load.i16 v5
-	movzx	esi, word ptr [rsi]
 	# v7 = uext.i64 v6
+	movzx	esi, word ptr [rsi]
 	# return v7
 	mov	rax, rsi
 	mov	rsp, rbp

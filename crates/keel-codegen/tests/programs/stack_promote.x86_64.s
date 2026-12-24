@@ -119,8 +119,8 @@
 	# v28 = ptradd v19, v27
 	add	rsi, 16
 	# v29 = load.i32 align 8 v28
-	mov	esi, dword ptr [rsi]
 	# v30 = uext.i64 v29
+	mov	esi, dword ptr [rsi]
 	# v31 = iadd v26, v30
 	add	rsi, rdi
 	# return v31

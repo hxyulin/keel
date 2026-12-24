@@ -267,7 +267,7 @@ pub struct Selection {
     /// Selects that read the flags of an earlier select's compare.
     pub(crate) select_flags: HashSet<Inst>,
     /// Address and type of the adjacent ordinary load that a sext consumes.
-    pub(crate) signed_loads: HashMap<Inst, (Value, Type)>,
+    pub(crate) extended_loads: HashMap<Inst, (Value, Type, bool)>,
     allocation_operands: OperandTable,
     // Operand occurrences removed by fold_operands, so later target folding
     // (including addresses known only after allocation) does not remove them twice.
@@ -2083,6 +2083,7 @@ impl Selection {
         }
         if target == Target::X86 && options.trees {
             plan.fold_memory_rhs(func, &uses);
+            plan.fold_float_memory(func, &uses);
         }
         // Generate affinities only for instructions that survive selection.
         // Three-address fused instructions need no destructive-input copy.
@@ -2129,7 +2130,7 @@ impl Selection {
 
     /// Preserve the access position; only inert constants may separate
     /// the load and conversion. Run after address selection and before allocation.
-    pub(crate) fn fold_signed_loads(&mut self, func: &Function, uses: &[u8], cover: Cover) {
+    pub(crate) fn fold_extended_loads(&mut self, func: &Function, uses: &[u8], cover: Cover) {
         for block in func.blocks() {
             let mut previous = None;
             for &consumer in func.block_insts(block) {
@@ -2157,7 +2158,7 @@ impl Selection {
                     continue;
                 };
                 let InstData::Convert {
-                    op: ConvertOp::Sext,
+                    op: op @ (ConvertOp::Sext | ConvertOp::Uext),
                     ty: Type::I32 | Type::I64,
                     arg,
                 } = *func.inst_data(consumer)
@@ -2182,7 +2183,9 @@ impl Selection {
                 let operands = self.operands(func, load);
                 self.claim(cover, consumer);
                 self.set_operands(consumer, operands);
-                self.signed_loads.insert(consumer, (func.resolve(addr), ty));
+                let signed = op == ConvertOp::Sext;
+                self.extended_loads
+                    .insert(consumer, (func.resolve(addr), ty, signed));
                 self.cover(load);
             }
         }
@@ -2445,6 +2448,84 @@ impl Selection {
     }
 }
 
+impl Selection {
+    /// Use a scalar float load as the memory operand of the arithmetic below
+    /// it. The load may move past a few instructions that only compute.
+    fn fold_float_memory(&mut self, func: &Function, uses: &[u8]) {
+        const WINDOW: usize = 4;
+        if !self.enabled(Cover::X86BinaryMemory)
+            || func.debug_loc.is_some()
+            || !func.debug_vars.is_empty()
+            || func.first_inst_loc().is_some()
+        {
+            return;
+        }
+        for block in func.blocks() {
+            let insts = func.block_insts(block);
+            for (at, &consumer) in insts.iter().enumerate() {
+                let InstData::Binary { op, args } = *func.inst_data(consumer) else {
+                    continue;
+                };
+                let commutes = match op {
+                    BinaryOp::Fadd | BinaryOp::Fmul => true,
+                    BinaryOp::Fsub | BinaryOp::Fdiv => false,
+                    _ => continue,
+                };
+                let args = args.map(|v| func.resolve(v));
+                if !matches!(func.value_type(args[0]), Type::F32 | Type::F64)
+                    || !self.is_free(consumer)
+                {
+                    continue;
+                }
+                let loaded = |value: Value| {
+                    let ValueDef::Result(load, 0) = func.value_def(value) else {
+                        return None;
+                    };
+                    let InstData::Load { addr, flags, .. } = *func.inst_data(load) else {
+                        return None;
+                    };
+                    let between = insts[at.saturating_sub(WINDOW)..at]
+                        .iter()
+                        .rposition(|&i| i == load)
+                        .map(|i| &insts[at.saturating_sub(WINDOW) + i + 1..at])?;
+                    // The access keeps its place among other accesses.
+                    let computes = |&i: &Inst| match *func.inst_data(i) {
+                        InstData::Iconst { .. } | InstData::Fconst { .. } => true,
+                        InstData::Convert { .. } | InstData::Unary { .. } => !flags.volatile,
+                        InstData::Binary { op, .. } => {
+                            !flags.volatile
+                                && !matches!(
+                                    op,
+                                    BinaryOp::Udiv
+                                        | BinaryOp::Sdiv
+                                        | BinaryOp::Urem
+                                        | BinaryOp::Srem
+                                )
+                        }
+                        InstData::Load { flags: other, .. } => !flags.volatile && !other.volatile,
+                        _ => false,
+                    };
+                    (uses[value.index()] == 1 && self.is_free(load) && between.iter().all(computes))
+                        .then_some((load, addr))
+                };
+                let sides = [(args[0], args[1]), (args[1], args[0])];
+                let Some((other, load, addr)) = sides[..1 + usize::from(commutes)]
+                    .iter()
+                    .find_map(|&(other, value)| loaded(value).map(|(load, at)| (other, load, at)))
+                else {
+                    continue;
+                };
+                let mut operands = vec![other];
+                operands.extend(self.operands(func, load));
+                self.set_operands(consumer, operands);
+                self.claim(Cover::X86BinaryMemory, consumer);
+                self.binary_memory.insert(consumer, addr);
+                self.cover(load);
+            }
+        }
+    }
+}
+
 /// Match ((x & mask) << 1) used only as a variable shift or rotate count.
 /// The hardware observes five or six low bits. Doubling supplies the low
 /// zero, so the mask need only preserve four or five bits of x.
@@ -2506,7 +2587,7 @@ fn same_debug_line(func: &Function, child: Inst, root: Inst) -> bool {
 }
 
 #[cfg(test)]
-mod signed_load_tests {
+mod extended_load_tests {
     use super::*;
     const SOURCE: &str = "func @f(ptr,i64,i8,i32) {\nblock0(v0:ptr,v1:i64,v2:i8,v3:i32):\n v4 = load.i8 v0\n v5 = sext.i32 v4\n return\n}\n";
     #[test]
@@ -2547,8 +2628,8 @@ mod signed_load_tests {
                         }),
                     ),
                 }
-                s.fold_signed_loads(f, &crate::fold::use_counts(f), Cover::X86SignedLoad);
-                assert!(s.signed_loads.is_empty(), "{at} {boundary}");
+                s.fold_extended_loads(f, &crate::fold::use_counts(f), Cover::X86ExtendedLoad);
+                assert!(s.extended_loads.is_empty(), "{at} {boundary}");
             }
         }
         let m = keel_ir::parse(SOURCE).unwrap();
@@ -2557,7 +2638,7 @@ mod signed_load_tests {
         let mut s = Selection::default();
         let leaves = vec![Value::new(0), Value::new(1)];
         s.set_operands(pair[0], leaves.clone());
-        s.fold_signed_loads(f, &crate::fold::use_counts(f), Cover::X86SignedLoad);
+        s.fold_extended_loads(f, &crate::fold::use_counts(f), Cover::X86ExtendedLoad);
         assert!(s.covered(pair[0]));
         assert_eq!(s.operands(f, pair[1]), leaves);
     }

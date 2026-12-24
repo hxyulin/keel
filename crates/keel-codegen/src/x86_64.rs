@@ -2580,9 +2580,9 @@ impl<'a> FunctionCompiler<'a> {
                 let addr = self.packed_positive_values[&inst];
                 self.vector_positive32(addr, result);
             }
-            Some(Cover::X86SignedLoad) => {
-                let (addr, ty) = self.selection.signed_loads[&inst];
-                self.signed_load(addr, ty, result);
+            Some(Cover::X86ExtendedLoad) => {
+                let (addr, ty, signed) = self.selection.extended_loads[&inst];
+                self.extended_load(addr, ty, signed, result);
             }
             Some(Cover::X86PackedWideLoad) => {
                 // Materialize every address leaf before writing the allocated
@@ -2646,7 +2646,7 @@ impl<'a> FunctionCompiler<'a> {
                 | Cover::Aarch64ExtendedAdd
                 | Cover::Aarch64SelectCompare
                 | Cover::Aarch64PackedLowLoad
-                | Cover::Aarch64SignedLoad
+                | Cover::Aarch64ExtendedLoad
                 | Cover::Aarch64ReplicateLoad
                 | Cover::Aarch64VectorImmediate
                 | Cover::Aarch64AddCarry
@@ -4379,6 +4379,22 @@ impl<'a> FunctionCompiler<'a> {
                 return;
             }
         }
+        // So is a constant subtracted into a third register. That is smaller.
+        // It did not make speed code faster on Zen 5.
+        if mnemonic == Opcode::Sub
+            && self.size_preset
+            && a != d
+            && let Operand::Imm(k) = b
+            && let Some(k) = i32::try_from(k).ok().and_then(i32::checked_neg)
+        {
+            let d = asm_arg(reg(d, width));
+            if k == 0 {
+                self.emit(Opcode::Mov, [d, asm_arg(reg(a, width))]);
+            } else {
+                self.emit(Opcode::Lea, [d, asm_arg(memory(r64(a), k.into()))]);
+            }
+            return;
+        }
         // `mov d, a` would overwrite b.
         let copy_bits = self.integer_copy_bits(ty);
         let dst = match b {
@@ -4812,6 +4828,25 @@ impl<'a> FunctionCompiler<'a> {
     fn float_binary(&mut self, inst: Inst, op: BinaryOp, args: [Value; 2], d: u8) {
         let ty = self.ty(args[0]);
         let arithmetic = float_arithmetic(op, ty);
+        if let Some(&addr) = self.selection.binary_memory.get(&inst) {
+            let (legacy, avx) = arithmetic.expect("selected float arithmetic");
+            let loaded = |v| {
+                matches!(self.func.value_def(self.func.resolve(v)),
+                    ValueDef::Result(load, 0) if self.selection.covered(load))
+            };
+            let other = if loaded(args[1]) { args[0] } else { args[1] };
+            let a = self.use_freg(other, FS0);
+            let at = self.mem(addr, self.scratch0(), ty);
+            if self.features.avx {
+                self.emit(avx, [asm_arg(xmm(d)), asm_arg(xmm(a)), asm_arg(at)]);
+            } else {
+                if d != a {
+                    self.emit(Opcode::Movaps, [asm_arg(xmm(d)), asm_arg(xmm(a))]);
+                }
+                self.emit(legacy, [asm_arg(xmm(d)), asm_arg(at)]);
+            }
+            return;
+        }
         let a = self.use_freg(args[0], FS0);
         let b = self.use_freg(args[1], FS1);
 
@@ -5465,18 +5500,15 @@ impl<'a> FunctionCompiler<'a> {
             if in_place {
             } else if min == 0 {
                 self.emit(Opcode::Mov, [asm_arg(offset_reg), asm_arg(reg(x, width))]);
-            } else if self.debug
-                && self.selection.trees
-                && self.goal == crate::CodegenGoal::Speed
-                && !self.func.attrs.optnone
-                && !bounded
-                && width == Type::I32
-                && x != offset
+            } else if x != offset
+                && let Some(displacement) = if width == Type::I64 {
+                    i32::try_from(min as i64).ok().and_then(i32::checked_neg)
+                } else {
+                    Some((min as i32).wrapping_neg())
+                }
             {
-                // Keep the source register intact for edge arguments. LEA
-                // computes the low 32 bits of x - min and clears the rest.
-                // The following bounds check defines all observable flags.
-                let displacement = (min as i32).wrapping_neg();
+                // Keep the source register intact for edge arguments. A 32-bit
+                // LEA clears the upper half of x - min.
                 self.emit(
                     Opcode::Lea,
                     [
@@ -6020,6 +6052,10 @@ impl<'a> FunctionCompiler<'a> {
         }
         match *self.func.inst_data(inst) {
             InstData::Load { ty, .. } => ty == Type::I32,
+            InstData::Convert {
+                op: ConvertOp::Sext | ConvertOp::Uext,
+                ..
+            } => true,
             InstData::Binary { op, args } => {
                 self.ty(args[0]) == Type::I32
                     && matches!(
@@ -6207,17 +6243,25 @@ impl<'a> FunctionCompiler<'a> {
 
     /// Resolve every address leaf before the destination write, including
     /// an address/result register alias. Complete the ordinary spill home.
-    fn signed_load(&mut self, addr: Value, from: Type, result: Option<Value>) {
+    fn extended_load(&mut self, addr: Value, from: Type, signed: bool, result: Option<Value>) {
         let at = self.mem(addr, self.scratch0(), from);
         let d = self.def_reg(result);
-        let to = reg(d, result.map_or(Type::I32, |v| self.ty(v)));
-        let op = if from == Type::I32 {
-            Opcode::Movsxd
-        } else {
-            Opcode::Movsx
+        let to = result.map_or(Type::I32, |v| self.ty(v));
+        self.load_extended(d, to, at, from, signed);
+        self.def_done(result, d);
+    }
+
+    /// Load the `from` at `at` into register `d` and extend it to `to`.
+    fn load_extended(&mut self, d: u8, to: Type, at: Memory, from: Type, signed: bool) {
+        // Writing a 32-bit register clears the upper 32 bits.
+        let to = reg(d, if signed { to } else { Type::I32 });
+        let op = match (signed, from) {
+            (true, Type::I32) => Opcode::Movsxd,
+            (true, _) => Opcode::Movsx,
+            (false, Type::I32) => Opcode::Mov,
+            (false, _) => Opcode::Movzx,
         };
         self.emit(op, [asm_arg(to), asm_arg(at)]);
-        self.def_done(result, d);
     }
 
     /// The memory operand for an access of type `ty` at `addr`: the stack

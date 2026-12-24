@@ -659,8 +659,8 @@
 	mov	rsi, rdi
 .Lload_u8_block0:
 	# v1 = load.i8 v0
-	movzx	esi, byte ptr [rsi]
 	# v2 = uext.i32 v1
+	movzx	esi, byte ptr [rsi]
 	# return v2
 	mov	rax, rsi
 	mov	rsp, rbp

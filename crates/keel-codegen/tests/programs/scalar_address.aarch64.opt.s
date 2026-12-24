@@ -60,7 +60,7 @@ Lscalar_signed_end:
 	.p2align	2
 _scalar_write16:
 Lscalar_write16_begin:
-	; regalloc: v0=x9 v1=x10 v6=x9 v7=x9
+	; regalloc: v0=x9 v1=x10 v7=x9
 	.cfi_startproc
 	.cfi_def_cfa_offset 0
 	mov	x9, x0
@@ -73,8 +73,8 @@ Lscalar_write16_block0:
 	; v10 = iconst.i64 14
 	; v11 = ptradd v0, v10
 	; v6 = load.i16 v11
-	ldrh	w9, [x9, #14]
 	; v7 = uext.i64 v6
+	ldrh	w9, [x9, #14]
 	; return v7
 	mov	x0, x9
 	ret

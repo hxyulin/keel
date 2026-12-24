@@ -96,7 +96,7 @@ covers! {
     X86PackedWideLoad = "x86-packed-wide-load", X86;
     X86MemoryIncrement = "x86-memory-increment", X86;
     /// An integer load sign-extended to i32 or i64, as one MOVSX or MOVSXD.
-    X86SignedLoad = "x86-signed-load", X86;
+    X86ExtendedLoad = "x86-extended-load", X86;
     /// Scalar absolute value as CMP and CSNEG.
     Aarch64Abs = "aarch64-abs", AARCH64;
     /// A widened absolute difference accumulated as SABAL.
@@ -112,7 +112,7 @@ covers! {
     /// A load used only by a low-half widening or ZIP1, as one 8-byte load.
     Aarch64PackedLowLoad = "aarch64-packed-low-load", AARCH64;
     /// An integer load sign-extended to i32 or i64, as one LDRSB, LDRSH or LDRSW.
-    Aarch64SignedLoad = "aarch64-signed-load", AARCH64;
+    Aarch64ExtendedLoad = "aarch64-extended-load", AARCH64;
     /// A load splatted to every lane, as one LD1R.
     Aarch64ReplicateLoad = "aarch64-replicate-load", AARCH64;
     /// Zero splats and shifts by a splatted constant, as immediates.

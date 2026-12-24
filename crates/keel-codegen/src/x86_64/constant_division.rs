@@ -42,7 +42,9 @@ impl FunctionCompiler<'_> {
         }
         // Keep the original dividend for sign correction, reciprocal averaging
         // and remainders. r11 is never allocated, including tiny/spilled pools.
-        self.emit(Opcode::Mov, [asm_arg(r(S3)), asm_arg(r(S0))]);
+        if !magnitude.is_power_of_two() {
+            self.emit(Opcode::Mov, [asm_arg(r(S3)), asm_arg(r(S0))]);
+        }
         let quotient;
         if magnitude.is_power_of_two() {
             let shift = magnitude.trailing_zeros();

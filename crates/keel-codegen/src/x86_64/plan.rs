@@ -768,7 +768,7 @@ impl Covers {
             Cover::X86PackedWideLoad,
         ]
         .map(on);
-        let signed_load = on(Cover::X86SignedLoad);
+        let extended_load = on(Cover::X86ExtendedLoad);
         let compact_flags = size_preset && flags_free;
         let compact_zero_compare = compact_flags && (present.compare || present.brif);
         if compact_zero_compare && selection.enabled(Cover::X86CompareMemory) {
@@ -848,8 +848,8 @@ impl Covers {
                 pipeline.selector.x86_features(),
             ));
         }
-        if signed_load {
-            selection.fold_signed_loads(func, uses, Cover::X86SignedLoad);
+        if extended_load {
+            selection.fold_extended_loads(func, uses, Cover::X86ExtendedLoad);
         }
         let literal_operands = if present.float_constant
             && goal != crate::CodegenGoal::Size
@@ -1287,6 +1287,10 @@ pub(super) fn audit_scalar(
                 {
                     data_effect(addr)
                 }
+                InstData::Binary {
+                    op: BinaryOp::Fadd | BinaryOp::Fsub | BinaryOp::Fmul | BinaryOp::Fdiv,
+                    args,
+                } if matches!(ty(args[0]), Type::F32 | Type::F64) => 0,
                 InstData::Unary {
                     op: UnaryOp::Ctz,
                     arg,

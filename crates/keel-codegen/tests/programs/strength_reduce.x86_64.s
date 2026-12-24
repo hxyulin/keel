@@ -16,7 +16,6 @@
 	# v1 = iconst.i64 8
 	# v2 = udiv v0, v1
 	mov	rax, rsi
-	mov	r11, rax
 	shr	rax, 3
 	mov	r8, rax
 	# v3 = urem v0, v1

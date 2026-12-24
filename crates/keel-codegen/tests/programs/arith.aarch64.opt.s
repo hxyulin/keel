@@ -435,14 +435,14 @@ Lstore16_end:
 	.p2align	2
 _load_u8:
 Lload_u8_begin:
-	; regalloc: v0=x9 v1=x9 v2=x9
+	; regalloc: v0=x9 v2=x9
 	.cfi_startproc
 	.cfi_def_cfa_offset 0
 	mov	x9, x0
 Lload_u8_block0:
 	; v1 = load.i8 v0
-	ldrb	w9, [x9]
 	; v2 = uext.i32 v1
+	ldrb	w9, [x9]
 	; return v2
 	mov	x0, x9
 	ret

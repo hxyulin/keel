@@ -75,8 +75,8 @@
 	# v10 = iconst.i64 14
 	# v11 = ptradd v0, v10
 	# v6 = load.i16 v11
-	movzx	eax, word ptr [rsi + 14]
 	# v7 = uext.i64 v6
+	movzx	eax, word ptr [rsi + 14]
 	# return v7
 	ret
 .Lscalar_write16_end:

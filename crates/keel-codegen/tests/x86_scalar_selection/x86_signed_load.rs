@@ -39,17 +39,22 @@ fn compile(
         .compile();
     (out.text, out.object)
 }
+/// The sign-extending loads that are not reloads of spilled values.
+fn fused_pointer_loads(text: &str) -> usize {
+    fused(&text.replace(" ptr [rbp", ""))
+}
+/// Sign-extending loads.
 fn fused(text: &str) -> usize {
     text.lines()
         .filter(|l| l.starts_with("\tmovsx") && l.contains(" ptr ["))
         .count()
 }
-/// Byte reads of memory. Late cleanup may fold a volatile, acquire or
+/// Byte reads of memory, without reloads of spilled values. Late cleanup may fold a volatile, acquire or
 /// constrained load into the extension after allocation, also past
 /// independent register work; the fold keeps one read of the same width and
 /// never crosses another memory access.
 fn byte_reads(text: &str) -> usize {
-    text.matches("byte ptr [").count()
+    text.matches("byte ptr [").count() - text.matches("byte ptr [rbp").count()
 }
 
 #[test]
@@ -62,21 +67,32 @@ fn every_source_and_result_width() {
         ir += &format!(
             "func @s{from}_{to}(ptr, i64) -> i{to} {{
 block0(v0: ptr, v1: i64):
-    v2 = iconst.i64 {}
+    v2 = iconst.i64 {0}
     v3 = shl v1, v2
     v4 = ptradd v0, v3
     v5 = load.i{from} v4
     v6 = sext.i{to} v5
     return v6
 }}
+func @u{from}_{to}(ptr, i64) -> i{to} {{
+block0(v0: ptr, v1: i64):
+    v2 = iconst.i64 {0}
+    v3 = shl v1, v2
+    v4 = ptradd v0, v3
+    v5 = load.i{from} v4
+    v6 = uext.i{to} v5
+    return v6
+}}
 ",
             (from / 16u32).min(2)
         );
         c += &format!("extern int{to}_t s{from}_{to}(const void *, int64_t);\n");
+        c += &format!("extern uint{to}_t u{from}_{to}(const void *, int64_t);\n");
         checks += &format!(
             "for (int i = 0; i < 5; i++) {{
                 int{from}_t x[2] = {{ 0, (int{from}_t)v[i] }};
                 if (s{from}_{to}(x, 1) != x[1]) return {from} + {to};
+                if (u{from}_{to}(x, 1) != (uint{from}_t)x[1]) return {from} + {to} + 1;
             }}\n"
         );
     }
@@ -145,7 +161,7 @@ fn exact_shape_and_negative_gates() {
                     .replace("sext.i32 v2", "sext.i32 v4"),
             ] {
                 assert_eq!(
-                    fused(&compile(&src, sel, alloc, pools, features).0),
+                    fused_pointer_loads(&compile(&src, sel, alloc, pools, features).0),
                     0,
                     "{src}"
                 );

@@ -2305,16 +2305,24 @@ impl<'a> FunctionCompiler<'a> {
                 self.mach("ldr", [Reg::d(d).into(), at.into()]);
                 self.def_done(result, d);
             }
-            Some(Cover::Aarch64SignedLoad) => {
-                let (addr, ty) = self.selection.signed_loads[&inst];
+            Some(Cover::Aarch64ExtendedLoad) => {
+                let (addr, ty, signed) = self.selection.extended_loads[&inst];
                 let at = self.mem(addr, S0, ty);
                 let d = self.def_reg(result);
-                let op = match ty {
-                    Type::I8 => "ldrsb",
-                    Type::I16 => "ldrsh",
-                    _ => "ldrsw",
+                let op = match (signed, ty) {
+                    (true, Type::I8) => "ldrsb",
+                    (true, Type::I16) => "ldrsh",
+                    (true, _) => "ldrsw",
+                    (false, Type::I8) => "ldrb",
+                    (false, Type::I16) => "ldrh",
+                    (false, _) => "ldr",
                 };
-                let to = self.ty(self.func.first_result(inst));
+                // Writing a W register clears the upper 32 bits.
+                let to = if signed {
+                    self.ty(self.func.first_result(inst))
+                } else {
+                    Type::I32
+                };
                 self.mach(op, [reg(d, to).into(), at.into()]);
                 self.def_done(result, d);
             }
@@ -2387,7 +2395,7 @@ impl<'a> FunctionCompiler<'a> {
                 | Cover::X86PackedAndNot
                 | Cover::X86PackedLowLoad
                 | Cover::X86PackedWideLoad
-                | Cover::X86SignedLoad),
+                | Cover::X86ExtendedLoad),
             ) => unreachable!("x86 cover {} on AArch64", cover.name()),
             // Generated tree rules and custom selectors.
             None => {
