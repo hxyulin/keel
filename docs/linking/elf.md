@@ -65,6 +65,7 @@ keel link --target x86_64-unknown-linux-gnu --sysroot ubuntu hello.o -lm -o hell
 | `-nostartfiles` | Add the C library but no C runtime objects. |
 | `-pie`, `-no-pie` | Write a position-independent executable or a fixed-address one (last option wins). Hosted links default to `-pie`, other links to `-no-pie`. |
 | `--dynamic-linker PATH` | Interpreter path (default `/lib64/ld-linux-x86-64.so.2`). |
+| `--no-dynamic-linker` | Name no interpreter. `-static -pie` implies it; see [Static PIE](#static-pie). |
 | `--rpath PATH`, `-rpath PATH` | Emit `DT_RUNPATH`; repeat to join paths with colons. |
 | `--gc-sections`, `--no-gc-sections` | Opt-in section garbage collection (last option wins). |
 | `--relax-got`, `--no-relax-got` | Opt-in x86-64 GOT-load relaxation (last option wins). |
@@ -102,8 +103,7 @@ scripts means `--as-needed`.
 These driver and build-system options are accepted and change nothing, because
 the output is already that way or because they only tune how a linker works:
 `--eh-frame-hdr`, `--enable-new-dtags`, `--allow-shlib-undefined`,
-`--no-copy-dt-needed-entries`, `--no-add-needed`, `--no-dynamic-linker`,
-`--sort-common`, `-O<N>`, `-EL`, `-rpath-link DIR`, and `-z` with `now`, `relro`,
+`--no-copy-dt-needed-entries`, `--no-add-needed`, `--sort-common`, `-O<N>`, `-EL`, `-rpath-link DIR`, and `-z` with `now`, `relro`,
 `noexecstack`, `separate-code`, `text`, `undefs` or `nostart-stop-gc`. Static
 output has no `GNU_RELRO` range, even with `-z relro`.
 
@@ -164,7 +164,8 @@ For bounded GNU script final linking through the library API, see
   executable. The other LOADs continue the file where the previous one ended,
   at an address one or more pages further on. There is a non-executable
   `GNU_STACK` header. Static output has no interpreter. Static startup applies
-  [IFUNC relocations](#static-x86-64-startup) when present.
+  [IFUNC relocations](#indirect-functions-and-unique-objects) when present.
+  Shared libraries and static PIE use base 0.
 - Section headers and local/global symbol tables for `readelf`, `nm` and
   debugger function bounds. Input `.debug_*` sections are kept; see
   [Debug information](#debug-information). Other nonallocated metadata is
@@ -178,10 +179,8 @@ For bounded GNU script final linking through the library API, see
   makes them read-only once relocations are applied. Imports bind eagerly, so
   their GOT is part of the range.
 
-Not supported: static PIE, native IFUNC/GNU-unique definitions in dynamic output, REL
-relocations, other allocated notes, unrestricted GNU scripts, identical-code folding
-and general relaxation. Runtime-loader IFUNC resolution and
-constructors inside input shared libraries do work. Unsupported sections,
+Not supported: REL relocations, other allocated notes, unrestricted GNU
+scripts, identical-code folding and general relaxation. Unsupported sections,
 flags, relocations and options are errors. This is not a general GNU ld
 replacement.
 
@@ -573,23 +572,50 @@ The dynamic loader and libc startup perform the dispatch. A syscall-only
 `_start` must invoke the arrays itself. Legacy `.ctors`/`.dtors` conversion
 is unsupported.
 
-### Static x86-64 startup
+### Linker-defined bounds
 
-With the default layout, static startup can reference `__ehdr_start` and
-the `_start` and `_end` bounds of `__preinit_array`, `__init_array` and
-`__fini_array`. Each empty array has equal bounds.
+With the default layout, a reference to one of these names that no input
+defines gets the address the linker knows:
 
-Each referenced `STT_GNU_IFUNC` definition gets one callable `.plt` entry.
-Calls, GOT loads and function pointers use that entry. The symbol table and
-the `R_X86_64_IRELATIVE` addend in `.rela.plt` name the resolver. Startup
-must walk `[__rela_iplt_start, __rela_iplt_end)`, call each resolver and
-store its result at the record's writable `.got.plt` address before calling
-the function. Keel requires references to both bounds. It rejects a resolver
-outside executable code and an IFUNC entry point.
+| Names | Address |
+| --- | --- |
+| `__ehdr_start`, `__executable_start` | The ELF header. |
+| `etext`, `_etext`, `__etext` | The end of the code. |
+| `edata`, `_edata` | The end of the initialized data. |
+| `__bss_start` | The start of the zero-filled data. |
+| `end`, `_end` | The end of the image. |
+| `__preinit_array_start`, `__preinit_array_end`, and the same for `__init_array` and `__fini_array` | The bounds of the array; equal when it is empty. |
 
-Static `STB_GNU_UNIQUE` object definitions use strong symbol resolution
-after COMDAT selection. Visible definitions keep their GNU binding.
-Both GNU extensions require default-layout static x86-64 output.
+### Indirect functions and unique objects
+
+Each referenced `STT_GNU_IFUNC` definition gets one callable stub and one
+writable `.got.plt` slot. Calls, GOT loads and function pointers use the stub.
+The symbol table names the resolver. The linker rejects a resolver outside
+executable code and an IFUNC entry point.
+
+In static output the stubs are in `.plt` and `IRELATIVE` records in `.rela.plt`
+name each resolver and slot. Startup must walk
+`[__rela_iplt_start, __rela_iplt_end)`, call each resolver and store its result
+before calling the function, and keel requires references to both bounds.
+In dynamic output the stubs are in `.iplt`, the records come last in
+`.rela.dyn`, and those two bounds are equal. The dynamic symbol of an IFUNC
+with a stub is a plain function at the stub, so its address is the same in
+every module. A preemptible IFUNC of a shared library has no stub; the loader
+resolves it by name.
+
+`STB_GNU_UNIQUE` object definitions use strong symbol resolution after COMDAT
+selection. Visible definitions keep their GNU binding, also in `.dynsym`.
+Linker scripts support neither extension.
+
+### Static PIE
+
+`-pie` with `-static` or `--no-dynamic-linker` writes a position-independent
+executable without `PT_INTERP`. Its startup code, such as glibc's `rcrt1.o`,
+applies `.rela.dyn`. On x86-64 the linker turns GOT loads, calls and jumps to
+definitions in the image into direct ones, as with `--relax-got`, because
+`_start` runs before the GOT is relocated.
+
+### Static startup
 
 `--static` requires explicit startup objects and archives. The Linux CLI
 test links `crt1.o crti.o crtbeginT.o main.o`, a group containing

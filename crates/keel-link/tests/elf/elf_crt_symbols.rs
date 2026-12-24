@@ -211,7 +211,12 @@ fn shared_library_imports_cannot_use_hidden_executable_anchors() {
 // Keel's assembler does not emit GNU symbol types or bindings.
 fn gnu_object(source: &str, name: &str, info: u8) -> Vec<u8> {
     let mut bytes = obj(source);
-    let file = object::File::parse(bytes.as_slice()).unwrap();
+    set_symbol_info(&mut bytes, name, info);
+    bytes
+}
+
+fn set_symbol_info(bytes: &mut [u8], name: &str, info: u8) {
+    let file = object::File::parse(&*bytes).unwrap();
     let symtab = file
         .section_by_name(".symtab")
         .unwrap()
@@ -221,7 +226,6 @@ fn gnu_object(source: &str, name: &str, info: u8) -> Vec<u8> {
     let index = file.symbol_by_name(name).unwrap().index().0;
     bytes[symtab + index * 24 + 4] = info;
     bytes[7] = object::elf::ELFOSABI_GNU;
-    bytes
 }
 
 const IFUNC: u8 = (object::elf::STB_GLOBAL << 4) | object::elf::STT_GNU_IFUNC;
@@ -327,25 +331,137 @@ fn static_ifunc_needs_a_resolver_and_startup_and_only_live_references_get_slots(
         .unwrap_err()
         .contains("program entry")
     );
-    for options in [
-        elf::Options {
-            pie: true,
-            ..Default::default()
-        },
-        elf::Options {
-            shared: true,
-            ..Default::default()
-        },
-        elf::Options {
-            script: Some("SECTIONS { .text : { *(.text) } }".into()),
-            ..Default::default()
-        },
+    let options = elf::Options {
+        script: Some("SECTIONS { .text : { *(.text) } }".into()),
+        ..Default::default()
+    };
+    let error = super::link_with("ifunc.o", &inputs, options).unwrap_err();
+    assert!(error.contains("linker scripts"), "{error}");
+}
+
+/// `.rela.dyn` records as (offset, symbol, type, addend).
+fn dynamic_relocations(file: &object::File<'_>) -> Vec<(u64, u64, u32, u64)> {
+    let data = file.section_by_name(".rela.dyn").unwrap().data().unwrap();
+    data.as_chunks::<24>()
+        .0
+        .iter()
+        .map(|r| {
+            let info = word(r, 8);
+            (word(r, 0), info >> 32, info as u32, word(r, 16))
+        })
+        .collect()
+}
+
+#[test]
+fn dynamic_output_resolves_ifuncs_with_trailing_irelative_records() {
+    let caller = "call dispatch\nret\n.data\n.globl pointer\npointer: .quad dispatch\n";
+    let x86 = [
+        obj(&format!(".text\n.globl _start\n_start: {caller}")),
+        gnu_object(".text\n.globl dispatch\ndispatch: ret\n", "dispatch", IFUNC),
+    ];
+    let mut resolver =
+        keel_asm::assemble_elf_object(".text\n.globl dispatch\ndispatch: ret\n").unwrap();
+    set_symbol_info(&mut resolver, "dispatch", IFUNC);
+    let arm = [
+        keel_asm::assemble_elf_object(
+            ".text\n.globl _start\n_start: bl dispatch\nret\n.data\n.globl pointer\npointer: .xword dispatch\n",
+        )
+        .unwrap(),
+        resolver,
+    ];
+    for (machine, inputs, relative, irelative) in [
+        (
+            elf::Machine::X86_64,
+            &x86,
+            object::elf::R_X86_64_RELATIVE,
+            object::elf::R_X86_64_IRELATIVE,
+        ),
+        (
+            elf::Machine::Aarch64,
+            &arm,
+            object::elf::R_AARCH64_RELATIVE,
+            object::elf::R_AARCH64_IRELATIVE,
+        ),
     ] {
-        let error = super::link_with("ifunc.o", &inputs, options).unwrap_err();
-        assert!(error.contains("static x86-64"), "{error}");
+        let options = elf::Options {
+            machine,
+            pie: true,
+            export_dynamic: true,
+            ..Default::default()
+        };
+        let image = super::link_with("ifunc.o", inputs, options).unwrap().bytes;
+        let file = object::File::parse(image.as_slice()).unwrap();
+        let stub = file.section_by_name(".iplt").unwrap().address();
+        let slot = file.section_by_name(".got.plt").unwrap().address();
+        assert!(file.section_by_name(".rela.plt").is_none());
+        assert_eq!(
+            dynamic_relocations(&file),
+            [
+                (value(&file, "pointer"), 0, relative, stub),
+                (slot, 0, irelative, value(&file, "dispatch")),
+            ]
+        );
+        // Another module must get the address that pointers here hold.
+        let exported = file
+            .dynamic_symbols()
+            .find(|s| s.name() == Ok("dispatch"))
+            .unwrap();
+        assert_eq!(exported.address(), stub);
+        assert_eq!(exported.kind(), object::SymbolKind::Text);
     }
-    let error = link(&[dispatch, interface()]).unwrap_err();
-    assert!(error.contains("static x86-64"), "{error}");
+    // A shared library's default definition stays preemptible, so the loader
+    // resolves it by name.
+    let options = elf::Options {
+        shared: true,
+        ..Default::default()
+    };
+    let image = super::link_with("ifunc.o", &x86, options).unwrap().bytes;
+    let file = object::File::parse(image.as_slice()).unwrap();
+    assert!(file.section_by_name(".iplt").is_none());
+    assert!(
+        dynamic_relocations(&file)
+            .iter()
+            .all(|r| r.1 != 0 && r.2 != object::elf::R_X86_64_IRELATIVE)
+    );
+}
+
+#[test]
+fn image_bounds_enclose_code_data_and_zero_fill_in_every_layout() {
+    let input = obj(".text\n.globl _start\n_start: ret\n\
+         .data\n.globl last\n.quad __executable_start,etext,_etext,edata,_edata,__bss_start,end,_end\nlast: .quad 1\n\
+         .bss\n.globl zero\nzero: .skip 24\n");
+    for (pie, shared) in [(false, false), (true, false), (false, true)] {
+        let options = elf::Options {
+            pie,
+            shared,
+            ..Default::default()
+        };
+        let image = super::link_with("bounds.o", std::slice::from_ref(&input), options)
+            .unwrap()
+            .bytes;
+        let file = object::File::parse(image.as_slice()).unwrap();
+        let text = file.section_by_name(".text").unwrap();
+        for (names, expected) in [
+            (&["etext", "_etext"][..], text.address() + text.size()),
+            (&["edata", "_edata"], value(&file, "last") + 8),
+            (&["__bss_start"], value(&file, "zero")),
+            (&["end", "_end"], value(&file, "zero") + 24),
+        ] {
+            for name in names {
+                assert_eq!(value(&file, name), expected, "{name}");
+            }
+        }
+        assert_eq!(
+            super::file_at(&image, value(&file, "__executable_start")),
+            0
+        );
+    }
+    // An input's own definition wins.
+    let own =
+        obj(".text\n.globl _start\n_start: ret\n.data\n.quad end\n.globl end\nend: .quad 3\n");
+    let image = link(&[own]).unwrap().bytes;
+    let file = object::File::parse(image.as_slice()).unwrap();
+    assert_eq!(pointer(&image, &file, "end"), 3);
 }
 
 #[test]
@@ -365,8 +481,20 @@ fn static_gnu_unique_objects_keep_their_binding_and_obey_strong_definition_rules
     assert_eq!(pointer(&image, &f, "value"), 42);
     let error = link(&[caller.clone(), unique.clone(), unique.clone()]).unwrap_err();
     assert!(error.contains("duplicate definition"), "{error}");
-    let error = link(&[caller, unique, interface()]).unwrap_err();
-    assert!(error.contains("static x86-64"), "{error}");
+    // The loader keeps one definition per process, which needs the binding.
+    let options = elf::Options {
+        shared: true,
+        ..Default::default()
+    };
+    let image = super::link_with("unique.o", &[caller, unique], options)
+        .unwrap()
+        .bytes;
+    let f = object::File::parse(image.as_slice()).unwrap();
+    let symbol = f
+        .dynamic_symbols()
+        .find(|s| s.name() == Ok("value"))
+        .unwrap();
+    assert!(matches!(symbol.flags(), object::SymbolFlags::Elf { st_info, .. } if st_info == info));
 }
 
 #[test]

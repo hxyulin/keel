@@ -50,7 +50,16 @@ pub(super) enum Bound {
     Section(usize, bool),
     /// The first and last array contributions depend on layout priority.
     Array(u32, bool),
+    /// The file header.
     Header,
+    /// The end of the code.
+    CodeEnd,
+    /// The end of the initialized data.
+    DataEnd,
+    /// The start of the zero-filled data, or the end of the initialized data.
+    ZeroStart,
+    /// The end of the image.
+    ImageEnd,
 }
 
 pub(super) type Symbols = BTreeMap<String, Bound>;
@@ -65,8 +74,26 @@ impl Bound {
         empty: usize,
         base: u64,
     ) -> (Option<usize>, u64) {
+        let last = |accept: &dyn Fn(&Section) -> bool| {
+            order
+                .iter()
+                .copied()
+                .filter(|&i| !(super::is_tls(&sections[i]) && sections[i].bss))
+                .filter(|&i| sections[i].size != 0 && accept(&sections[i]))
+                .max_by_key(|&i| sections[i].offset + sections[i].size)
+        };
         let (index, stop) = match *self {
             Self::Header => return (None, base),
+            Self::CodeEnd => (last(&|s| s.permissions() == 5).unwrap_or(empty), true),
+            Self::DataEnd => (last(&|s| !s.bss).unwrap_or(empty), true),
+            Self::ZeroStart => order
+                .iter()
+                .copied()
+                .find(|&i| sections[i].bss && !super::is_tls(&sections[i]))
+                .map(|i| (i, false))
+                .or_else(|| last(&|s| !s.bss).map(|i| (i, true)))
+                .unwrap_or((empty, false)),
+            Self::ImageEnd => (last(&|_| true).unwrap_or(empty), true),
             Self::Section(index, stop) => (index, stop),
             Self::Array(kind, stop) => {
                 let mut members = order
@@ -95,7 +122,7 @@ pub(super) fn symbols(
     sections: &[Section],
     units: &[Unit],
     globals: &super::Globals,
-    static_x86: bool,
+    dynamic: bool,
 ) -> Result<Symbols> {
     let mut groups: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
     for (i, s) in sections.iter().enumerate().filter(|(_, s)| ordinary(s)) {
@@ -128,36 +155,53 @@ pub(super) fn symbols(
             }
         }
     }
-    if static_x86 {
-        if undefined.contains("__ehdr_start") {
-            result.insert("__ehdr_start".into(), Bound::Header);
+    for (name, bound) in [
+        ("__ehdr_start", Bound::Header),
+        ("__executable_start", Bound::Header),
+        ("etext", Bound::CodeEnd),
+        ("_etext", Bound::CodeEnd),
+        ("__etext", Bound::CodeEnd),
+        ("edata", Bound::DataEnd),
+        ("_edata", Bound::DataEnd),
+        ("__bss_start", Bound::ZeroStart),
+        ("end", Bound::ImageEnd),
+        ("_end", Bound::ImageEnd),
+    ] {
+        if undefined.contains(name) {
+            result.insert(name.into(), bound);
         }
-        for (start, end, kind) in [
-            (
-                "__preinit_array_start",
-                "__preinit_array_end",
-                object::elf::SHT_PREINIT_ARRAY,
-            ),
-            (
-                "__init_array_start",
-                "__init_array_end",
-                object::elf::SHT_INIT_ARRAY,
-            ),
-            (
-                "__fini_array_start",
-                "__fini_array_end",
-                object::elf::SHT_FINI_ARRAY,
-            ),
-            (
-                super::ifunc::START,
-                super::ifunc::END,
-                object::elf::SHT_RELA,
-            ),
-        ] {
-            for (name, stop) in [(start, false), (end, true)] {
-                if undefined.contains(name) {
-                    result.insert(name.into(), Bound::Array(kind, stop));
-                }
+    }
+    for (start, end, kind) in [
+        (
+            "__preinit_array_start",
+            "__preinit_array_end",
+            object::elf::SHT_PREINIT_ARRAY,
+        ),
+        (
+            "__init_array_start",
+            "__init_array_end",
+            object::elf::SHT_INIT_ARRAY,
+        ),
+        (
+            "__fini_array_start",
+            "__fini_array_end",
+            object::elf::SHT_FINI_ARRAY,
+        ),
+        // Dynamic output leaves IFUNCs to whoever applies `.rela.dyn`, so
+        // startup code finds an empty table.
+        (
+            super::ifunc::START,
+            super::ifunc::END,
+            if dynamic {
+                object::elf::SHT_NULL
+            } else {
+                object::elf::SHT_RELA
+            },
+        ),
+    ] {
+        for (name, stop) in [(start, false), (end, true)] {
+            if undefined.contains(name) {
+                result.insert(name.into(), Bound::Array(kind, stop));
             }
         }
     }

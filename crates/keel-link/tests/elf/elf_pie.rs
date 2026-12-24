@@ -102,6 +102,35 @@ fn pie_relocates_pointers_and_got_slots_into_the_image() {
 }
 
 #[test]
+fn static_pie_starts_without_an_interpreter_or_a_relocated_got() {
+    let main = object(
+        ".text\n.globl _start\n_start:\nmov rdi,qword ptr [rip+local@GOTPCREL]\ncall qword ptr [rip+run@GOTPCREL]\njmp qword ptr [rip+run@GOTPCREL]\n.globl run\nrun: ret\n.data\n.globl local\nlocal: .quad __ehdr_start\n",
+    );
+    let options = elf::Options {
+        no_interpreter: true,
+        ..pie(elf::Machine::X86_64)
+    };
+    let bytes = link(&[("main.o", &main)], options).unwrap();
+    let file = object::File::parse(bytes.as_slice()).unwrap();
+    assert!(file.section_by_name(".interp").is_none());
+    // Startup code takes the header's address as the load bias.
+    assert_eq!(address(&file, "__ehdr_start"), 0);
+    let text = file.section_by_name(".text").unwrap();
+    let code = text.data().unwrap();
+    let target = |field: usize| {
+        let field_bytes = code[field..field + 4].try_into().unwrap();
+        (text.address() + field as u64 + 4)
+            .wrapping_add_signed(i32::from_le_bytes(field_bytes).into())
+    };
+    assert_eq!(code[..3], [0x48, 0x8d, 0x3d]);
+    assert_eq!(target(3), address(&file, "local"));
+    assert_eq!(code[7..9], [0x67, 0xe8]);
+    assert_eq!(target(9), address(&file, "run"));
+    assert_eq!(code[13..15], [0x67, 0xe9]);
+    assert_eq!(target(15), address(&file, "run"));
+}
+
+#[test]
 fn pie_rejects_absolute_fields_the_loader_cannot_relocate() {
     for (source, message) in [
         (

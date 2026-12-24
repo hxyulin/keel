@@ -90,6 +90,9 @@ pub struct Options {
     pub runpath: Vec<String>,
     /// Write a position-independent executable (`ET_DYN`). Disabled by default.
     pub pie: bool,
+    /// Name no interpreter, so that startup code relocates the executable
+    /// itself (static PIE). Disabled by default.
+    pub no_interpreter: bool,
     /// Omit input `.debug_*` sections. Disabled by default.
     pub strip_debug: bool,
     /// Omit `.symtab` and debug sections. Disabled by default.
@@ -159,6 +162,7 @@ impl Default for Options {
             interpreter: "/lib64/ld-linux-x86-64.so.2".into(),
             runpath: Vec::new(),
             pie: false,
+            no_interpreter: false,
             strip_debug: false,
             strip_all: false,
             discard: Discard::default(),
@@ -368,9 +372,14 @@ fn align(n: u64, a: u64) -> Result<u64> {
 }
 /// The address of image offset 0. A shared library is linked at 0, so the
 /// loader picks its address; glibc would otherwise map it at `BASE` when that
-/// range is free.
+/// range is free. The startup code of a static PIE takes the address of the
+/// ELF header as the distance the image moved, which requires 0 as well.
 fn image_base(options: &Options) -> u64 {
-    if options.shared { 0 } else { BASE }
+    if options.shared || options.pie && options.no_interpreter {
+        0
+    } else {
+        BASE
+    }
 }
 /// The first image offset from `cursor` whose address is a multiple of `a`.
 /// Offsets and addresses differ by `base`, which may be only 4 MiB aligned.
@@ -554,11 +563,8 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
     let mut parsed = parse_units(inputs, arm)?;
     let moves = options.pie || options.shared;
     let dynamic_output = !libraries.is_empty() || moves;
-    let static_x86 = !arm && !dynamic_output && script.is_none();
-    if parsed.gnu_symbols && !static_x86 {
-        return Err(
-            "GNU IFUNC and UNIQUE definitions require default-layout static x86-64 output".into(),
-        );
+    if parsed.gnu_symbols && script.is_some() {
+        return Err("GNU IFUNC and UNIQUE definitions are unsupported with linker scripts".into());
     }
     let (mut globals, mut commons) = resolve_globals(&mut parsed.units)?;
     if let Some(script) = script {
@@ -588,7 +594,7 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
     }
     let (common_locations, common_sizes) =
         allocate_commons(&mut sections, &units, &globals, commons)?;
-    let bounds = bounds::symbols(&sections, &units, &globals, static_x86)?;
+    let bounds = bounds::symbols(&sections, &units, &globals, dynamic_output)?;
     // A shared library's TLS block has no fixed thread-pointer offset, so
     // general- and local-dynamic accesses stay as they are.
     if !arm && !options.shared {
@@ -605,8 +611,11 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
         dynamic_output,
     )?;
     let used = used_libraries(libraries, &mut imports);
-    if options.relax_got {
-        relax::got_loads(&mut sections, &mut units, &globals, &imports)?;
+    // The first instructions of a static PIE run before its GOT is relocated,
+    // so they must not depend on it.
+    let static_pie = !arm && options.pie && options.no_interpreter;
+    if options.relax_got || static_pie {
+        relax::got_loads(&mut sections, &mut units, &globals, &imports, static_pie)?;
     }
     // GOT keys retain selected raw identities, including independent locals.
     // Build after the final symbol/section rewrites; address validation stays lazy.
@@ -622,7 +631,7 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
     )?;
     let ibt = !arm && (gnu_symbols || dynamic_output) && notes::ibt(&object_properties);
     let iplt = if gnu_symbols {
-        ifunc::Plan::prepare(&mut sections, &units, &selected, ibt)?
+        ifunc::Plan::prepare(&mut sections, &units, &selected, arm, ibt, dynamic_output)?
     } else {
         None
     };
@@ -653,7 +662,8 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
         None
     } else {
         let exports = Exports::new(&options, libraries);
-        let definitions = dynamic_definitions(&units, &ordered, &common_sizes, exports);
+        let definitions =
+            dynamic_definitions(&units, &ordered, &common_sizes, exports, iplt.as_ref());
         let lifecycle = lifecycle::Plan::new(&sections, &units, &globals)?;
         Some(dynamic::Dynamic::prepare(
             &mut sections,
@@ -662,7 +672,10 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
             libraries,
             &used,
             &options,
-            absolute + got.tls.relocation_count(&selected)? + relative.count(),
+            absolute
+                + got.tls.relocation_count(&selected)?
+                + relative.count()
+                + iplt.as_ref().map_or(0, ifunc::Plan::relocation_count),
             &copied,
             ibt,
             lifecycle,
@@ -746,9 +759,10 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
         d.relocations.extend(slot_relocations);
     }
     got.tls.emit(&placed, &mut bytes, &mut dynamic)?;
-    if let Some(iplt) = &iplt {
-        iplt.emit(&placed, &mut bytes)?;
-    }
+    let resolvers = match &iplt {
+        Some(iplt) => iplt.emit(&placed, &mut bytes)?,
+        None => Vec::new(),
+    };
     if let Some((_, error)) = written.error {
         return Err(error);
     }
@@ -775,6 +789,7 @@ fn link_prepared(prepared: &Prepared<'_>, resolved: ResolvedOptions) -> Result<E
             &sections,
             &placed.dynamic_exports()?,
             &headers.of,
+            resolvers,
         )?;
     }
     if let Some(header) = unwind_header {
@@ -2070,6 +2085,7 @@ fn dynamic_definitions<'a>(
     ordered: &OrderedGlobals<'a>,
     common_sizes: &BTreeMap<&'a str, u64>,
     exports: Exports<'_>,
+    iplt: Option<&ifunc::Plan>,
 ) -> Vec<dynamic::Definition<'a>> {
     let mut definitions = Vec::new();
     for &(name, (ui, si)) in ordered {
@@ -2080,9 +2096,15 @@ fn dynamic_definitions<'a>(
         if matches!(s.section,SymbolSection::Section(i) if !units[ui].sections.contains_key(&i.0)) {
             continue;
         }
+        // Other modules must see the address that references here use.
+        let info = if iplt.is_some_and(|plan| plan.contains((ui, si))) {
+            s.info & !15 | object::elf::STT_FUNC
+        } else {
+            s.info
+        };
         definitions.push(dynamic::Definition {
             name,
-            info: s.info,
+            info,
             other: s.other,
             size: common_sizes.get(name).copied().unwrap_or(s.size),
         });
@@ -2868,7 +2890,7 @@ impl<'a> Placed<'a> {
                     self.base + vaddr_offset,
                     0,
                     pie::relative_type(self.arm),
-                    self.address(ui, si)? as i64,
+                    self.reference_address(self.selected.get(ui, si)?)? as i64,
                 ));
             }
             put64(bytes, at, {
@@ -2909,10 +2931,17 @@ impl<'a> Placed<'a> {
             if index == 0 {
                 continue;
             }
+            let (index, address) = match self.iplt {
+                Some(plan) if plan.contains((ui, si)) => (
+                    self.headers.of[plan.plt],
+                    self.base + plan.stub(self.sections, (ui, si))?,
+                ),
+                _ => (index, self.definition_address(ui, s)?),
+            };
             definitions.insert(
                 name,
                 (
-                    self.definition_address(ui, s)?,
+                    address,
                     u32::try_from(index).map_err(|_| "section index exceeds ELF32 range")?,
                 ),
             );

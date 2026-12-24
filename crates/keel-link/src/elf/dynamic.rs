@@ -624,7 +624,7 @@ impl<'a> Dynamic<'a> {
             });
             index
         };
-        let interp = (!options.shared).then(|| {
+        let interp = (!options.shared && !options.no_interpreter).then(|| {
             let mut interp_data = interpreter.as_bytes().to_vec();
             interp_data.push(0);
             add(".interp", 1, 2, 1, interp_data, 0, 0, 0)
@@ -890,6 +890,7 @@ impl<'a> Dynamic<'a> {
         sections: &[Section],
         definitions: &BTreeMap<&str, (u64, u32)>,
         headers: &[usize],
+        resolvers: Vec<(u64, u32, u32, i64)>,
     ) -> Result<()> {
         let at = |i: usize| sections[i].file_offset as usize;
         let symbol_count = self.undefined + self.hashed.len() + 1;
@@ -1009,20 +1010,7 @@ impl<'a> Dynamic<'a> {
             let file_start = at(self.plt) + offset as usize;
             let vaddr_start = self.base + sections[self.plt].offset + offset;
             if self.arm {
-                for (i, (kind, word)) in
-                    [(275, 0x90000010u32), (312, 0xf9400211), (277, 0x91000210)]
-                        .into_iter()
-                        .enumerate()
-                {
-                    let encoded = super::aarch64::apply(
-                        kind,
-                        i128::from(slot),
-                        i128::from(vaddr_start + i as u64 * 4),
-                        &word.to_le_bytes(),
-                    )?;
-                    bytes[file_start + i * 4..file_start + i * 4 + 4].copy_from_slice(&encoded);
-                }
-                put32(bytes, file_start + 12, 0xd61f0220);
+                aarch64_stub(bytes, file_start, vaddr_start, slot)?;
                 continue;
             }
             super::x86_stub(bytes, file_start, vaddr_start, slot, self.ibt)?;
@@ -1066,6 +1054,8 @@ impl<'a> Dynamic<'a> {
             }
             cursor += length;
         }
+        // IFUNC resolvers may read relocated data, so they run last.
+        self.relocations.extend(resolvers);
         if self.relocations.len() != self.expected_relocations {
             return Err("internal dynamic relocation count mismatch".into());
         }
@@ -1174,6 +1164,25 @@ impl Dynamic<'_> {
             put32(table, 16 + 8 * bloom_words + 4 * i, head);
         }
     }
+}
+
+/// Writes `adrp`, `ldr`, `add` and `br` through the slot. IP0 ends up holding
+/// the slot address, as in the ABI's PLT entries.
+pub(super) fn aarch64_stub(bytes: &mut [u8], start: usize, vaddr: u64, slot: u64) -> Result<()> {
+    for (i, (kind, word)) in [(275, 0x90000010u32), (312, 0xf9400211), (277, 0x91000210)]
+        .into_iter()
+        .enumerate()
+    {
+        let encoded = super::aarch64::apply(
+            kind,
+            i128::from(slot),
+            i128::from(vaddr + i as u64 * 4),
+            &word.to_le_bytes(),
+        )?;
+        bytes[start + i * 4..start + i * 4 + 4].copy_from_slice(&encoded);
+    }
+    put32(bytes, start + 12, 0xd61f0220);
+    Ok(())
 }
 
 fn gnu_hash(name: &[u8]) -> u32 {

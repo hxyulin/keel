@@ -40,11 +40,15 @@ impl Fields {
 /// inside this executable. Its default layout fits in 512 MiB, so any two
 /// section/common addresses are within PC32 reach. Absolute, undefined and
 /// imported symbols keep GOT addressing, including undefined weak symbols.
+///
+/// With `branches`, indirect calls and jumps through the GOT become direct
+/// ones under the same conditions.
 pub(super) fn got_loads<'a>(
     sections: &mut [Section<'_>],
     units: &mut [Unit<'a>],
     globals: &Globals<'a>,
     imports: &BTreeMap<&'a str, dynamic::Import<'a>>,
+    branches: bool,
 ) -> Result<()> {
     let selected = selected::Index::new(units, globals, imports);
     let mut edits = Vec::new();
@@ -53,9 +57,10 @@ pub(super) fn got_loads<'a>(
         for (ri, r) in unit.relocs.iter().enumerate() {
             // Keel's assembler and older ones emit plain GOTPCREL. The checks
             // of the instruction below hold for it as well.
-            if !matches!(r.kind, elf::R_X86_64_GOTPCREL | elf::R_X86_64_REX_GOTPCRELX)
-                || r.addend != -4
-            {
+            let load = matches!(r.kind, elf::R_X86_64_GOTPCREL | elf::R_X86_64_REX_GOTPCRELX);
+            let branch =
+                branches && matches!(r.kind, elf::R_X86_64_GOTPCREL | elf::R_X86_64_GOTPCRELX);
+            if !(load || branch) || r.addend != -4 {
                 continue;
             }
             let selection = selected.get(ui, r.symbol)?;
@@ -74,34 +79,55 @@ pub(super) fn got_loads<'a>(
             if !defined || section.flags & u64::from(elf::SHF_EXECINSTR) == 0 {
                 continue;
             }
-            let Some(start) = r.offset.checked_sub(3) else {
+            let Some((start, bytes)) = direct_form(&section.data, r.offset as usize, load, branch)
+            else {
                 continue;
             };
-            let start = start as usize;
-            let data = &section.data;
-            // REX.W, MOV r64,[RIP+disp32]. REX.R may select r8..r15;
-            // REX.X/B and extra legacy prefixes are deliberately excluded.
-            if !matches!(data[start], 0x48 | 0x4c)
-                || data[start + 1] != 0x8b
-                || data[start + 2] & 0xc7 != 0x05
-                || start.checked_sub(1).is_some_and(|i| prefix(data[i]))
-            {
-                continue;
-            }
             if fields
                 .overlapping(r.section, start as u64, r.offset + 4)
                 .any(|index| index != ri)
             {
                 continue;
             }
-            edits.push((ui, ri, r.section, start + 1));
+            edits.push((ui, ri, r.section, start, bytes));
         }
     }
-    for (ui, ri, section, opcode) in edits {
-        sections[section].data.to_mut()[opcode] = 0x8d;
+    for (ui, ri, section, start, bytes) in edits {
+        sections[section].data.to_mut()[start..start + 2].copy_from_slice(&bytes);
         units[ui].relocs[ri].kind = elf::R_X86_64_PC32;
     }
     Ok(())
+}
+
+/// The start of the GOT instruction whose displacement is at `field`, and the
+/// first two bytes of its direct form.
+fn direct_form(data: &[u8], field: usize, load: bool, branch: bool) -> Option<(usize, [u8; 2])> {
+    let prefixed = |start: usize| start.checked_sub(1).is_some_and(|i| prefix(data[i]));
+    // REX.W, MOV r64,[RIP+disp32]. REX.R may select r8..r15;
+    // REX.X/B and extra legacy prefixes are deliberately excluded.
+    if load
+        && let Some(start) = field.checked_sub(3)
+        && matches!(data[start], 0x48 | 0x4c)
+        && data[start + 1] == 0x8b
+        && data[start + 2] & 0xc7 == 0x05
+        && !prefixed(start)
+    {
+        return Some((start, [data[start], 0x8d]));
+    }
+    // CALL or JMP [RIP+disp32]. An address-size prefix, which has no effect
+    // on a direct branch, keeps the length.
+    if branch
+        && let Some(start) = field.checked_sub(2)
+        && data[start] == 0xff
+        && !prefixed(start)
+    {
+        return match data[start + 1] {
+            0x15 => Some((start, [0x67, 0xe8])),
+            0x25 => Some((start, [0x67, 0xe9])),
+            _ => None,
+        };
+    }
+    None
 }
 
 fn prefix(byte: u8) -> bool {

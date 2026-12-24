@@ -1017,8 +1017,9 @@ fn hosted_links_add_the_c_runtime_and_expand_library_scripts() {
         let file = object::File::parse(bytes.as_slice()).unwrap();
         assert!(file.symbols().any(|s| s.name() == Ok(start)), "{extra:?}");
     }
+    // `-static` leaves the C runtime to the user, with or without `-pie`.
     let result = link(&["-static", "-pie"]);
-    assert!(String::from_utf8_lossy(&result.stderr).contains("-no-pie"));
+    assert!(String::from_utf8_lossy(&result.stderr).contains("atexit"));
     let result = link(&["-nostdlib"]);
     assert!(!result.status.success());
     assert!(String::from_utf8_lossy(&result.stderr).contains("atexit"));

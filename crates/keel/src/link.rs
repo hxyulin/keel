@@ -686,8 +686,8 @@ fn elf_option(arg: &str) -> Option<(ElfOption, String, Option<&str>)> {
     let kind = match name {
         "Bdynamic" | "Bstatic" | "as-needed" | "no-as-needed" | "pop-state" | "push-state"
         | "build-id" | "end-group" | "export-dynamic" | "gc-sections" | "merge-constants"
-        | "no-export-dynamic" | "no-gc-sections" | "no-merge-constants" | "no-pie"
-        | "no-relax-got" | "no-whole-archive" | "nostartfiles" | "nostdlib" | "pie"
+        | "no-export-dynamic" | "no-gc-sections" | "no-dynamic-linker" | "no-merge-constants"
+        | "no-pie" | "no-relax-got" | "no-whole-archive" | "nostartfiles" | "nostdlib" | "pie"
         | "relax-got" | "relocatable" | "shared" | "start-group" | "static" | "strip-debug"
         | "strip-all" | "discard-all" | "discard-locals" | "whole-archive"
             if value.is_none() =>
@@ -704,7 +704,6 @@ fn elf_option(arg: &str) -> Option<(ElfOption, String, Option<&str>)> {
         | "enable-new-dtags"
         | "no-add-needed"
         | "no-copy-dt-needed-entries"
-        | "no-dynamic-linker"
         | "sort-common"
         | "flto"
             if value.is_none() =>
@@ -938,6 +937,7 @@ fn run_elf(args: &[String], machine: keel_link::elf::Machine) -> Result<(), Stri
             "--relax-got" => options.relax_got = true,
             "--no-relax-got" => options.relax_got = false,
             "--dynamic-linker" => options.interpreter = value()?,
+            "--no-dynamic-linker" => options.no_interpreter = true,
             "--rpath" => options.runpath.push(value()?),
             "--sysroot" => sysroot = Some(PathBuf::from(value()?)),
             "-L" | "--library-path" => directories.push(PathBuf::from(value()?)),
@@ -1167,11 +1167,8 @@ fn run_elf(args: &[String], machine: keel_link::elf::Machine) -> Result<(), Stri
     }
     // Like a GCC built with --enable-default-pie, hosted links default to PIE.
     options.pie = !options.shared && pie.unwrap_or(hosted);
-    if options.pie && force_static {
-        return Err(
-            "static position-independent executables are not supported; pass -no-pie".into(),
-        );
-    }
+    // Nothing loads a static executable's relocations but its startup code.
+    options.no_interpreter |= options.pie && force_static;
     if hosted {
         let root = sysroot
             .clone()
