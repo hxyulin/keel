@@ -223,6 +223,11 @@ impl<'a> Metadata<'a> {
         self.file
     }
 
+    /// The names of the COMDAT groups.
+    pub fn signatures(&self) -> impl Iterator<Item = &'a str> + Clone {
+        self.groups.iter().map(|group| group.name)
+    }
+
     pub fn conflicts(&self, selected: &BTreeSet<String>) -> Vec<bool> {
         self.groups
             .iter()

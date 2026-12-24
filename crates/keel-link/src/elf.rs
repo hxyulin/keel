@@ -625,7 +625,7 @@ impl<'a> Globals<'a> {
         Self { names, definitions }
     }
     fn id(&mut self, name: &'a str) -> u32 {
-        let id = self.names.id(name);
+        let id = self.names.id(input::Name::new(name));
         self.definitions.resize(self.names.list().len(), None);
         id
     }
@@ -640,12 +640,12 @@ impl<'a> Globals<'a> {
         }
     }
     fn get(&self, name: &str) -> Option<(usize, usize)> {
-        self.at(self.names.get(name)?)
+        self.at(self.names.get(input::Name::new(name))?)
     }
     /// The definition with the name as the inputs hold it.
     fn entry(&self, name: &str) -> Option<(&'a str, (usize, usize))> {
-        let id = self.names.get(name)?;
-        Some((self.names.list()[id as usize], self.at(id)?))
+        let id = self.names.get(input::Name::new(name))?;
+        Some((self.names.list()[id as usize].text, self.at(id)?))
     }
     fn contains_key(&self, name: &str) -> bool {
         self.get(name).is_some()
@@ -665,7 +665,7 @@ impl<'a> Globals<'a> {
         let definitions = self.names.list().iter().zip(&self.definitions);
         definitions.filter_map(|(&name, key)| {
             let (unit, symbol) = (*key)?;
-            Some((name, (unit as usize, symbol as usize)))
+            Some((name.text, (unit as usize, symbol as usize)))
         })
     }
     fn retain(&mut self, mut keep: impl FnMut((usize, usize)) -> bool) {
@@ -3701,7 +3701,7 @@ impl<'a> Placed<'a> {
         for (name, &(index, value)) in *linker_symbols {
             if !globals
                 .names
-                .get(name)
+                .get(input::Name::new(name))
                 .is_some_and(|id| referenced[id as usize])
             {
                 continue;

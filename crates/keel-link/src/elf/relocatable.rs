@@ -92,7 +92,7 @@ pub fn link_jit(
         bytes: input.bytes,
     }));
     requests.push(Request::EndGroup);
-    let (prepared, _) = input::prepare_requests(&requests, entry, available)?;
+    let (prepared, _) = input::prepare_requests(&requests, entry, Some(available))?;
     link_prepared(&prepared, machine)
 }
 

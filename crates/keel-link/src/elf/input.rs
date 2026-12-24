@@ -9,7 +9,8 @@ use crate::{
 };
 use object::Object;
 use object::read::elf::{ElfFile64, FileHeader};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
+use std::hash::{BuildHasherDefault, Hasher};
 
 pub(super) struct Named<'a> {
     pub name: String,
@@ -21,15 +22,52 @@ pub(super) struct Named<'a> {
     pub ids: Vec<u32>,
 }
 
+/// A global name with its hash, which the workers that decode inputs compute.
+/// The table of names never reads a name again when it grows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Name<'a> {
+    hash: u64,
+    pub text: &'a str,
+}
+impl<'a> Name<'a> {
+    pub fn new(text: &'a str) -> Self {
+        let mut hasher = crate::fx::FxHasher::default();
+        hasher.write(text.as_bytes());
+        Self {
+            hash: hasher.finish(),
+            text,
+        }
+    }
+}
+impl std::hash::Hash for Name<'_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        state.write_u64(self.hash);
+    }
+}
+/// Passes on the hash in a [`Name`].
+#[derive(Default)]
+pub(super) struct NameHasher(u64);
+impl Hasher for NameHasher {
+    fn write(&mut self, _: &[u8]) {
+        unreachable!("a name hashes as one u64")
+    }
+    fn write_u64(&mut self, hash: u64) {
+        self.0 = hash;
+    }
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
 /// Every global name of the selected inputs, numbered.
 #[derive(Clone, Default)]
 pub(super) struct Names<'a> {
-    ids: Map<&'a str, u32>,
-    list: Vec<&'a str>,
+    ids: HashMap<Name<'a>, u32, BuildHasherDefault<NameHasher>>,
+    list: Vec<Name<'a>>,
 }
 impl<'a> Names<'a> {
     /// The number of a name, which is new when it equals the old length.
-    pub fn id(&mut self, name: &'a str) -> u32 {
+    pub fn id(&mut self, name: Name<'a>) -> u32 {
         let next = self.list.len() as u32;
         let id = *self.ids.entry(name).or_insert(next);
         if id == next {
@@ -37,10 +75,10 @@ impl<'a> Names<'a> {
         }
         id
     }
-    pub fn get(&self, name: &str) -> Option<u32> {
-        self.ids.get(name).copied()
+    pub fn get(&self, name: Name<'_>) -> Option<u32> {
+        self.ids.get(&name).copied()
     }
-    pub fn list(&self) -> &[&'a str] {
+    pub fn list(&self) -> &[Name<'a>] {
         &self.list
     }
 }
@@ -104,15 +142,15 @@ pub(super) fn read_object<'a, 'b>(
 struct Symbols<'data> {
     defined: Vec<Defined<'data>>,
     /// Undefined ones that extract archive members.
-    required: Vec<(u32, &'data str)>,
+    required: Vec<(u32, Name<'data>)>,
     /// Other undefined ones, such as weak references.
-    optional: Vec<(u32, &'data str)>,
+    optional: Vec<(u32, Name<'data>)>,
     /// The size of the symbol table.
     count: usize,
 }
 struct Defined<'data> {
     index: u32,
-    name: &'data str,
+    name: Name<'data>,
     /// See [`super::definition_rank`].
     rank: u8,
 }
@@ -127,9 +165,9 @@ fn symbols<'a>(metadata: &Metadata<'a>, plan: &Plan, renames: &Renames<'a>) -> R
                 && let Some(name) = *symbol.name.as_ref().map_err(Clone::clone)?
             {
                 if symbol.weak {
-                    out.optional.push((symbol.index as u32, name));
+                    out.optional.push((symbol.index as u32, Name::new(name)));
                 } else {
-                    out.required.push((symbol.index as u32, name));
+                    out.required.push((symbol.index as u32, Name::new(name)));
                 }
             }
             continue;
@@ -146,14 +184,14 @@ fn symbols<'a>(metadata: &Metadata<'a>, plan: &Plan, renames: &Renames<'a>) -> R
         if symbol.section == object::SymbolSection::Undefined {
             let name = renames.get(name).copied().unwrap_or(name);
             if symbol.weak || super::linker_owned(name) {
-                out.optional.push((symbol.index as u32, name));
+                out.optional.push((symbol.index as u32, Name::new(name)));
             } else {
-                out.required.push((symbol.index as u32, name));
+                out.required.push((symbol.index as u32, Name::new(name)));
             }
         } else {
             out.defined.push(Defined {
                 index: symbol.index as u32,
-                name,
+                name: Name::new(name),
                 rank: super::definition_rank(symbol.weak, symbol.common),
             });
         }
@@ -210,32 +248,39 @@ impl<'a> Member<'a> {
         signatures: &BTreeSet<String>,
         renames: &Renames<'a>,
     ) -> Result<&MemberSelection<'a>> {
-        if self.metadata.is_none() {
-            self.metadata = Some(Metadata::new(self.bytes)?);
-        }
-        let metadata = self.metadata.as_ref().expect("member metadata was decoded");
+        let metadata = match self.metadata.take() {
+            Some(metadata) => metadata,
+            None => Metadata::new(self.bytes)?,
+        };
+        let metadata = self.metadata.insert(metadata);
         if self
             .selection
             .as_ref()
             .is_none_or(|selection| !metadata.selection_matches(&selection.conflicts, signatures))
         {
-            #[cfg(test)]
-            {
-                self.preparations += 1;
-            }
             let conflicts = metadata.conflicts(signatures);
-            let groups = metadata.select(&conflicts)?;
-            let symbols = symbols(metadata, &groups, renames)?;
-            self.selection = Some(MemberSelection {
-                conflicts,
-                symbols,
-                groups,
-            });
+            self.choose(conflicts, renames)?;
         }
         Ok(self
             .selection
             .as_ref()
             .expect("member selection was prepared"))
+    }
+    /// Select the groups of a decoded member that `conflicts` does not discard.
+    fn choose(&mut self, conflicts: Vec<bool>, renames: &Renames<'a>) -> Result<()> {
+        #[cfg(test)]
+        {
+            self.preparations += 1;
+        }
+        let metadata = self.metadata.as_ref().expect("member metadata was decoded");
+        let groups = metadata.select(&conflicts)?;
+        let symbols = symbols(metadata, &groups, renames)?;
+        self.selection = Some(MemberSelection {
+            conflicts,
+            symbols,
+            groups,
+        });
+        Ok(())
     }
     fn select(self, renames: &Renames<'a>) -> (Named<'a>, Symbols<'a>) {
         let metadata = self.metadata.expect("selected member metadata was decoded");
@@ -306,7 +351,9 @@ impl ProviderList {
     }
 }
 
-type ArchiveIndex<'a> = Map<&'a str, ProviderList>;
+type ArchiveIndex<'a> = HashMap<Name<'a>, ProviderList, BuildHasherDefault<NameHasher>>;
+
+mod ahead;
 
 struct ArchiveState<'a> {
     members: Vec<Option<Member<'a>>>,
@@ -410,7 +457,7 @@ fn parse_sysv_index<'a>(bytes: &'a [u8], data_offsets: &[u64]) -> Option<Archive
         let name = std::str::from_utf8(&body[str_pos..str_pos + nul]).ok()?;
         str_pos += nul + 1;
         index
-            .entry(name)
+            .entry(Name::new(name))
             .and_modify(|list| list.push(member_idx))
             .or_insert(ProviderList::One(member_idx));
     }
@@ -422,7 +469,7 @@ fn parse_sysv_index<'a>(bytes: &'a [u8], data_offsets: &[u64]) -> Option<Archive
 
 /// Active symbol demand and definition ranks across the link, by name number.
 struct Demand<'a, 'd> {
-    available: &'d dyn Fn(&str) -> bool,
+    available: Option<&'d dyn Fn(&str) -> bool>,
     names: Names<'a>,
     states: Vec<State>,
     /// Every name that extracted or can still extract a member. The state
@@ -446,27 +493,27 @@ impl State {
 }
 
 impl<'a, 'd> Demand<'a, 'd> {
-    fn new(entry: &'a str, available: &'d dyn Fn(&str) -> bool) -> Self {
+    fn new(entry: &'a str, available: Option<&'d dyn Fn(&str) -> bool>) -> Self {
         let mut demand = Self {
             available,
             names: Names::default(),
             states: Vec::new(),
             open: Vec::new(),
         };
-        let entry = demand.id(entry);
+        let entry = demand.id(Name::new(entry));
         demand.states[entry as usize].unresolved = true;
         demand.open.push(entry);
         demand
     }
 
-    fn id(&mut self, name: &'a str) -> u32 {
+    fn id(&mut self, name: Name<'a>) -> u32 {
         let id = self.names.id(name);
         self.states
             .resize(self.names.list().len(), State::default());
         id
     }
 
-    fn state(&self, name: &str) -> State {
+    fn state(&self, name: Name<'_>) -> State {
         let id = self.names.get(name);
         id.map_or(State::default(), |id| self.states[id as usize])
     }
@@ -481,17 +528,18 @@ impl<'a, 'd> Demand<'a, 'd> {
         &self.open
     }
 
-    fn require(&mut self, name: &'a str) -> u32 {
+    fn require(&mut self, name: Name<'a>) -> u32 {
         let id = self.id(name);
         let state = self.states[id as usize];
-        if state.rank == 0 && !state.unresolved && !(self.available)(name) {
+        let available = self.available.is_some_and(|available| available(name.text));
+        if state.rank == 0 && !state.unresolved && !available {
             self.states[id as usize].unresolved = true;
             self.open.push(id);
         }
         id
     }
 
-    fn define(&mut self, name: &'a str, rank: u8) -> u32 {
+    fn define(&mut self, name: Name<'a>, rank: u8) -> u32 {
         let id = self.id(name);
         let state = &mut self.states[id as usize];
         let old = state.rank;
@@ -543,7 +591,7 @@ pub(super) fn prepare<'a>(
             bytes: input.bytes,
         }))
         .collect::<Vec<_>>();
-    let (prepared, _) = prepare_requests(&requests, entry, &|_| false)?;
+    let (prepared, _) = prepare_requests(&requests, entry, None)?;
     Ok(prepared)
 }
 
@@ -637,15 +685,11 @@ enum Decoded<'a> {
 impl<'a> Decoded<'a> {
     /// `None` for an invalid input. Selection decodes it again in order, so it
     /// reports the first error of the command line.
-    fn new(input: Input<'a>, renames: &Renames<'a>) -> Option<Self> {
+    fn new(input: Input<'a>) -> Option<Self> {
         if input.bytes.starts_with(b"!<arch>\n") {
             return ArchiveState::new(input).ok().map(Self::Archive);
         }
-        let mut decoded = decode(input).ok()?;
-        if let Self::Object(member) = &mut decoded {
-            member.prepare(&BTreeSet::new(), renames).ok()?;
-        }
-        Some(decoded)
+        decode(input).ok()
     }
 
     /// The bytes that [`Decoded::new`] reads, roughly.
@@ -665,7 +709,7 @@ impl<'a> Decoded<'a> {
         }
     }
 
-    fn all(requests: &[Request<'a>], renames: &Renames<'a>) -> Vec<Option<Self>> {
+    fn all(requests: &[Request<'a>]) -> Vec<Option<Self>> {
         let inputs = requests.iter().map(|request| match *request {
             Request::File { name, bytes } => Some(Input { name, bytes }),
             _ => None,
@@ -674,7 +718,7 @@ impl<'a> Decoded<'a> {
             inputs.collect(),
             |input| input.as_ref().map_or(0, Self::cost),
             DECODED_PER_WORKER,
-            |input| Self::new(input?, renames),
+            |input| Self::new(input?),
         )
     }
 }
@@ -693,7 +737,7 @@ impl<'a> Selection<'a> {
     /// or conflicting shared-library interfaces. This does not perform ET_REL
     /// output or resolve final link errors such as duplicate strong definitions.
     pub fn prepare(requests: &[Request<'a>], entry: &'a str) -> Result<Self> {
-        let (prepared, inputs) = prepare_requests(requests, entry, &|_| false)?;
+        let (prepared, inputs) = prepare_requests(requests, entry, None)?;
         Ok(Self {
             inputs,
             prepared,
@@ -708,7 +752,7 @@ pub(super) type Prepared<'a> = (super::Prepared<'a>, Vec<(String, &'a [u8])>);
 pub(super) fn prepare_requests<'a>(
     requests: &[Request<'a>],
     entry: &'a str,
-    available: &dyn Fn(&str) -> bool,
+    available: Option<&dyn Fn(&str) -> bool>,
 ) -> Result<Prepared<'a>> {
     let mut depth = 0usize;
     let mut whole = false;
@@ -751,7 +795,7 @@ pub(super) fn prepare_requests<'a>(
     for request in requests {
         match request {
             Request::Undefined(name) => {
-                demand.require(name);
+                demand.require(Name::new(name));
             }
             Request::Wrap(wrap) => {
                 renames.insert(wrap.symbol.as_str(), wrap.wrapper.as_str());
@@ -761,7 +805,15 @@ pub(super) fn prepare_requests<'a>(
         }
     }
     let renames = Renames::new(renames);
-    let mut decoded = Decoded::all(requests, &renames);
+    let mut decoded = Decoded::all(requests);
+    if available.is_none() {
+        let roots = demand
+            .open
+            .iter()
+            .map(|&id| demand.names.list()[id as usize]);
+        ahead::decode(&mut decoded, &modes, roots, &renames);
+    }
+    ahead::choose(&mut decoded, &renames);
     while position < requests.len() {
         let index = position;
         position += 1;
@@ -800,15 +852,15 @@ pub(super) fn prepare_requests<'a>(
                 let state = remaining[index].as_mut().expect("archive was parsed");
                 if state.index.is_some() && !whole_archive {
                     let mut ready = BTreeSet::<usize>::new();
-                    let mut waiting = Map::<usize, Vec<(&'a str, u32)>>::default();
+                    let mut waiting = Map::<usize, Vec<(Name<'a>, u32)>>::default();
                     let archive_index = state.index.take().expect("indexed archive");
                     let queue =
-                        |(name, id): (&'a str, u32),
+                        |(name, id): (Name<'a>, u32),
                          min_exclusive: Option<usize>,
                          members: &[Option<Member<'a>>],
                          ready: &mut BTreeSet<usize>,
-                         waiting: &mut Map<usize, Vec<(&'a str, u32)>>| {
-                            if let Some(list) = archive_index.get(name)
+                         waiting: &mut Map<usize, Vec<(Name<'a>, u32)>>| {
+                            if let Some(list) = archive_index.get(&name)
                                 && let Some(candidate) =
                                     list.first_available(min_exclusive, members)
                             {
@@ -892,7 +944,8 @@ pub(super) fn prepare_requests<'a>(
                         if !whole_archive && !demand.wants(&plan.symbols.defined) {
                             groups_seen.extend(plan.groups.signatures.iter().cloned());
                             for symbol in &plan.symbols.defined {
-                                let (_, strong) = providers.entry(symbol.name).or_insert((i, None));
+                                let (_, strong) =
+                                    providers.entry(symbol.name.text).or_insert((i, None));
                                 if symbol.rank == 3 {
                                     strong.get_or_insert(i);
                                 }
@@ -914,16 +967,17 @@ pub(super) fn prepare_requests<'a>(
                             providers.clear();
                             ready.clear();
                         } else if !providers.is_empty() {
-                            for (_, name) in &summary.required {
+                            for &(_, name) in &summary.required {
                                 if demand.state(name).rank == 0
-                                    && let Some(&(provider, _)) = providers.get(name)
+                                    && let Some(&(provider, _)) = providers.get(name.text)
                                 {
                                     ready.insert(provider);
                                 }
                             }
                             for symbol in &summary.defined {
                                 if symbol.rank == 2
-                                    && let Some(&(_, Some(strong))) = providers.get(symbol.name)
+                                    && let Some(&(_, Some(strong))) =
+                                        providers.get(symbol.name.text)
                                 {
                                     ready.insert(strong);
                                 }
@@ -968,12 +1022,13 @@ pub(super) fn prepare_requests<'a>(
                         .into());
                     }
                     for &name in library.exports.keys() {
+                        let name = Name::new(name);
                         if demand.state(name).rank == 0 {
                             demand.define(name, 3);
                         }
                     }
                     for &name in &library.required {
-                        demand.require(name);
+                        demand.require(Name::new(name));
                     }
                     libraries.push(library);
                     concrete.push((input.name.into(), input.bytes));
@@ -1020,7 +1075,7 @@ mod tests {
                 .symbols
                 .defined
                 .iter()
-                .any(|symbol| symbol.name == "choice")
+                .any(|symbol| symbol.name.text == "choice")
         );
         assert!(
             selected.is_empty(),
@@ -1044,7 +1099,7 @@ mod tests {
                 .symbols
                 .defined
                 .iter()
-                .any(|symbol| symbol.name == "choice")
+                .any(|symbol| symbol.name.text == "choice")
         );
         member.prepare(&selected, &Renames::default()).unwrap();
         assert_eq!(member.preparations, 2);
@@ -1115,6 +1170,71 @@ mod tests {
         }
         out[symtab_data..symtab_data + index_size].copy_from_slice(&index);
         out
+    }
+
+    #[test]
+    fn members_decoded_ahead_match_the_ones_selected_alone() {
+        let object = |text: &str| keel_asm::x86::assemble_object(text).unwrap();
+        // Each member shares a group with the others and needs the next one.
+        let member = |name: &str, next: &str| {
+            object(&format!(
+                ".text\n.globl {name}\n{name}: call {next}\nret\n\
+                 .section .text.shared,\"axG\",@progbits,shared,comdat\n\
+                 .weak shared\nshared: ret\n"
+            ))
+        };
+        let main = object(".globl _start\n_start: call a\nret\n");
+        let bodies = [
+            member("c", "d"),
+            member("a", "b"),
+            member("unused", "a"),
+            member("b", "c"),
+        ];
+        let names = ["c", "a", "unused", "b"];
+        let members: Vec<_> = names
+            .into_iter()
+            .zip(bodies.iter().map(Vec::as_slice))
+            .collect();
+        let index: Vec<_> = names.into_iter().enumerate().map(|(i, n)| (n, i)).collect();
+        let first = build_elf_archive(Some("/"), &members, &index);
+        let last = member("d", "a");
+        // Without an index, selection scans the members.
+        let second = build_elf_archive(None, &[("d", &last)], &[]);
+        let requests = [
+            ("main.o", &main),
+            ("first.a", &first),
+            ("second.a", &second),
+        ]
+        .map(|(name, bytes)| Request::File { name, bytes });
+        let select = |workers| {
+            crate::parallel::FORCED_WORKERS.set(Some(workers));
+            let (prepared, _) = prepare_requests(&requests, "_start", None).unwrap();
+            crate::parallel::FORCED_WORKERS.set(None);
+            let inputs = prepared.inputs.into_iter();
+            let summary = inputs.map(|input| (input.name, input.groups.discarded, input.ids));
+            (summary.collect::<Vec<_>>(), prepared.names.list().len())
+        };
+        let alone = select(1);
+        let names: Vec<_> = alone.0.iter().map(|(name, ..)| name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "main.o",
+                "first.a(a)",
+                "first.a(b)",
+                "first.a(c)",
+                "second.a(d)"
+            ]
+        );
+        // Only the first selected member keeps the group.
+        let kept = alone
+            .0
+            .iter()
+            .filter(|(_, discarded, _)| discarded.is_empty());
+        assert_eq!(kept.count(), 2, "{alone:?}");
+        for workers in [2, 4] {
+            assert_eq!(select(workers), alone);
+        }
     }
 
     #[test]
