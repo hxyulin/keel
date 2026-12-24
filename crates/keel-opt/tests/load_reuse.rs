@@ -410,6 +410,58 @@ block0:
 }
 
 #[test]
+fn stack_slots_are_told_apart_in_every_block() {
+    // block1 computes the address of ss0 again, as it does after code motion.
+    let reload = |ty: &str, middle: &str| {
+        let m = optimize(&format!(
+            "decl @effect(ptr)
+func @f({ty}, ptr, i64) -> {ty} {{
+ ss0 = stack_slot 16, align 8
+ ss1 = stack_slot 16, align 8
+block0(v0: {ty}, v1: ptr, v2: i64):
+ v3 = stack_addr ss0
+ v4 = stack_addr ss1
+ store notrap v0, v3
+ jump block1
+block1:
+ v5 = stack_addr ss0
+ v6 = stack_addr ss1
+ v7 = iconst.i64 8
+ v8 = iconst.i64 -8
+ v9 = iconst.i64 16
+ {middle}
+ v20 = load.{ty} notrap v5
+ return v20
+}}"
+        ));
+        keel_ir::verify_module(&m).unwrap();
+        loads(&m)
+    };
+    for ty in ["i64", "ptr"] {
+        for (middle, expected) in [
+            ("", 0),
+            ("store notrap v2, v6", 0),
+            ("store notrap v1, v6", 0),
+            ("v10 = ptradd v5, v7\n store notrap v1, v10", 0),
+            ("v10 = ptradd v6, v7\n store notrap v2, v10", 0),
+            // Outside of ss1, or partly.
+            ("v10 = ptradd v6, v8\n store v2, v10", 1),
+            ("v10 = ptradd v6, v9\n store v2, v10", 1),
+            ("v10 = ptradd v6, v2\n store v2, v10", 1),
+            // Over ss0, and through an unknown address.
+            (
+                "v11 = iconst.i64 4\n v10 = ptradd v5, v11\n store notrap v1, v10",
+                1,
+            ),
+            ("store v1, v1", 1),
+            ("call @effect(v5)", 1),
+        ] {
+            assert_eq!(reload(ty, middle), expected, "{ty}: {middle}");
+        }
+    }
+}
+
+#[test]
 fn restrict_only_retains_disjoint_eligible_roots() {
     for (contract, expected) in [
         (" restrict_params(0, 1)", 1),

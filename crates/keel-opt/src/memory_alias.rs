@@ -12,7 +12,7 @@
 //! Inlined/cloned parameters have no such entry contract; never synthesize one.
 use crate::ir_match::int_const;
 use keel_ir::fxhash::{FxHashMap, FxHashSet};
-use keel_ir::{BinaryOp, Function, InstData, Type, Value, ValueDef};
+use keel_ir::{BinaryOp, Function, InstData, StackSlot, Type, Value, ValueDef};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Address {
@@ -37,6 +37,18 @@ impl AliasInfo {
             for &index in &func.restrict_params {
                 if let Some(&v) = func.block_params(entry).get(index as usize) {
                     info.restricted.insert(func.resolve(v));
+                }
+            }
+        }
+        // Code motion gives each block its own copy of a slot's address. The
+        // first one stands for all of them, only as an identity.
+        let mut slots = FxHashMap::default();
+        for (_, inst) in func.layout_insts() {
+            if let InstData::StackAddr { slot } = *func.inst_data(inst) {
+                let value = func.first_result(inst);
+                let root = *slots.entry(slot).or_insert(value);
+                if root != value {
+                    info.addresses.insert(value, Address { root, offset: 0 });
                 }
             }
         }
@@ -182,7 +194,7 @@ impl AliasInfo {
         func: &Function,
         marker: keel_ir::Inst,
         addr: Value,
-        bytes: Option<u32>,
+        bytes: u64,
     ) -> bool {
         if matches!(
             func.inst_data(marker),
@@ -193,16 +205,10 @@ impl AliasInfo {
         ) {
             return true;
         }
-        let (Some(slot), Some(bytes)) = (func.lifetime_marker_slot(marker), bytes) else {
+        let Some(slot) = func.lifetime_marker_slot(marker) else {
             return false;
         };
-        let address = self.address(func, addr);
-        if let ValueDef::Result(def, 0) = func.value_def(address.root)
-            && let InstData::StackAddr { slot: other } = *func.inst_data(def)
-            && other != slot
-            && address.offset >= 0
-            && (address.offset as u64).checked_add(u64::from(bytes))
-                <= Some(u64::from(func.stack_slot(other).size))
+        if slot_containing(func, self.address(func, addr), bytes).is_some_and(|other| other != slot)
         {
             return true;
         }
@@ -210,11 +216,12 @@ impl AliasInfo {
             return false;
         };
         let size = u64::from(func.stack_slot(slot).size);
-        !self.may_alias(func, args[0], size, addr, u64::from(bytes))
+        !self.may_alias(func, args[0], size, addr, bytes)
     }
 
     /// Query two nonzero byte footprints, with at least one modifying access.
-    /// Unknown bases alias; distinct roots require *both* eligible contracts.
+    /// Unknown bases alias; distinct roots require *both* eligible contracts,
+    /// or accesses that lie inside two stack slots.
     /// Callers handle zero-sized operations and all call/lifetime/observable
     /// barriers separately. Footprints are modulo the supported 64-bit pointer
     /// width; widths and distances never use unchecked signed endpoint math.
@@ -235,8 +242,30 @@ impl AliasInfo {
             let distance = (b.offset as u64).wrapping_sub(a.offset as u64);
             return distance < a_bytes || distance.wrapping_neg() < b_bytes;
         }
-        !(self.restricted.contains(&a.root) && self.restricted.contains(&b.root))
+        if self.restricted.contains(&a.root) && self.restricted.contains(&b.root) {
+            return false;
+        }
+        // The roots differ, so these are different slots.
+        slot_containing(func, a, a_bytes).is_none() || slot_containing(func, b, b_bytes).is_none()
     }
+}
+
+/// The most bytes that an access of type `ty` covers. No target has pointers
+/// of more than 64 bits.
+pub(crate) fn footprint(ty: Type) -> u64 {
+    u64::from(ty.bytes().unwrap_or(8))
+}
+
+/// The stack slot that holds all `bytes` at `address`.
+fn slot_containing(func: &Function, address: Address, bytes: u64) -> Option<StackSlot> {
+    let ValueDef::Result(def, 0) = func.value_def(func.resolve(address.root)) else {
+        return None;
+    };
+    let InstData::StackAddr { slot } = *func.inst_data(def) else {
+        return None;
+    };
+    let end = u64::try_from(address.offset).ok()?.checked_add(bytes)?;
+    (end <= u64::from(func.stack_slot(slot).size)).then_some(slot)
 }
 
 fn constant_offset(func: &Function, v: Value) -> Option<i64> {

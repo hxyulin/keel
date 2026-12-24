@@ -27,18 +27,18 @@
 	# v5 = iconst.i64 0
 	xor	r9d, r9d
 	# v12 = icmp.ugt v1, v5
-	# brif v12, block2(v5, v5, v5, v3), block3(v5, v5, v3)
+	# brif v12, block2(v5, v5, v3, v5), block3(v5, v3, v5)
 	cmp	rdi, r8
 	ja	".Lprivate_acc_inst14_else"
 	mov	rsi, r9
 	jmp	".Lprivate_acc_block3"
 .Lprivate_acc_inst14_else:
-	mov	rbx, r9
-	mov	r12, r8
+	mov	rbx, r8
 	mov	r8, r9
+	mov	r12, r9
 .Lprivate_acc_block2:
 	# v13 = iconst.i64 3
-	# v14 = shl v72, v13
+	# v14 = shl v63, v13
 	# v15 = ptradd v0, v14
 	# v16 = load.i64 v15
 	mov	r13, qword ptr [rsi + r9 * 8]
@@ -48,45 +48,45 @@
 	cmp	r13, 0
 	jl	".Lprivate_acc_block5"
 .Lprivate_acc_block4:
-	# v36 = iadd v16, v74
-	add	r13, rbx
-	# jump block6(v73, v36)
+	# v36 = iadd v16, v64
+	add	r13, r8
+	# jump block6(v36, v66)
 	jmp	".Lprivate_acc_block6"
 .Lprivate_acc_block5:
-	# v39 = iadd v16, v73
-	add	r13, r8
-	# jump block6(v39, v74)
-	mov	r8, r13
-	mov	r13, rbx
+	# v39 = iadd v16, v66
+	add	r13, r12
+	# jump block6(v64, v39)
+	mov	r12, r13
+	mov	r13, r8
 .Lprivate_acc_block6:
 	# v44 = iconst.i32 1
-	# v45 = iadd v75, v44
-	add	r12d, 1
+	# v45 = iadd v65, v44
+	add	ebx, 1
 	# v46 = iconst.i64 1
-	# v47 = iadd v72, v46
+	# v47 = iadd v63, v46
 	add	r9, 1
-	# v80 = icmp.ugt v1, v47
-	# brif v80, block2(v47, v59, v65, v45), block3(v59, v65, v45)
+	# v71 = icmp.ugt v1, v47
+	# brif v71, block2(v47, v55, v45, v62), block3(v55, v45, v62)
 	cmp	rdi, r9
 	jbe	".Lprivate_acc_inst57_else"
-	mov	rbx, r13
+	mov	r8, r13
 	jmp	".Lprivate_acc_block2"
 .Lprivate_acc_inst57_else:
-	mov	r9, r8
-	mov	rsi, r13
-	mov	r8, r12
+	mov	r9, r13
+	mov	r8, rbx
+	mov	rsi, r12
 .Lprivate_acc_block3:
 	# v21 = iconst.i64 3
-	# v22 = imul v77, v21
-	imul	r9, r9, 3
-	# v26 = iadd v22, v78
-	add	r9, rsi
-	# v30 = uext.i64 v79
-	mov	esi, r8d
+	# v22 = imul v70, v21
+	imul	rsi, rsi, 3
+	# v26 = iadd v22, v68
+	add	rsi, r9
+	# v30 = uext.i64 v69
+	mov	edi, r8d
 	# v31 = iadd v26, v30
-	add	r9, rsi
+	add	rsi, rdi
 	# return v31
-	mov	rax, r9
+	mov	rax, rsi
 	lea	rsp, [rbp + -24]
 	pop	r13
 	pop	r12

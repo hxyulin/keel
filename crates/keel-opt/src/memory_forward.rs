@@ -5,7 +5,7 @@
 //! uses circular byte footprints and eligible definition-only restrict roots;
 //! no address comparison, notrap or alignment annotation proves non-aliasing.
 
-use crate::memory_alias::{Address, AliasInfo};
+use crate::memory_alias::{Address, AliasInfo, footprint};
 use keel_ir::fxhash::{FxHashMap, FxHashSet};
 use keel_ir::{AsmOperand, Block, Function, Inst, InstData, Type, Value, ValueDef};
 
@@ -151,18 +151,10 @@ pub(crate) fn scan_block(
                 let ty = func.value_type(value);
                 let key = (aliases.address(func, addr), ty);
                 let read_align = facts.get(&key).and_then(|fact| fact.read_align);
-                facts.retain(
-                    |&(_, other_ty), fact| match (ty.bytes(), other_ty.bytes()) {
-                        (Some(bytes), Some(other_bytes)) => !aliases.may_alias(
-                            func,
-                            addr,
-                            u64::from(bytes),
-                            fact.addr,
-                            u64::from(other_bytes),
-                        ),
-                        _ => false, // Target-dependent pointer widths stay conservative.
-                    },
-                );
+                let bytes = footprint(ty);
+                facts.retain(|&(_, other), fact| {
+                    !aliases.may_alias(func, addr, bytes, fact.addr, footprint(other))
+                });
                 record(
                     facts,
                     key,
@@ -177,7 +169,7 @@ pub(crate) fn scan_block(
             // A marker writes indeterminate bytes to its slot alone.
             InstData::Intrinsic { .. } if func.lifetime_marker_slot(inst).is_some() => {
                 facts.retain(|&(_, ty), fact| {
-                    aliases.marker_keeps(func, inst, fact.addr, ty.bytes())
+                    aliases.marker_keeps(func, inst, fact.addr, footprint(ty))
                 });
             }
             ref data if invalidates_reads(data) => facts.clear(),

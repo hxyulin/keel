@@ -1,7 +1,7 @@
 //! Carry exact memory values along bounded natural loops.
 
 use crate::analysis::Analysis;
-use crate::memory_alias::AliasInfo;
+use crate::memory_alias::{AliasInfo, footprint};
 use crate::memory_forward::{Fact, Facts, invalidates_reads, load_result};
 use keel_ir::{
     Block, BlockCall, EntityRef, Function, InsertPoint, Inst, InstData, MemoryFlags, Type, Value,
@@ -174,9 +174,13 @@ impl Region {
                     if ty == read.ty && aliases.address(f, addr) == key {
                         state = Definition::Stored(f.resolve(value));
                         stored = true;
-                    } else if !matches!((ty.bytes(), read.ty.bytes()), (Some(a), Some(b))
-                        if !aliases.may_alias(f, addr, u64::from(a), read.addr, u64::from(b)))
-                    {
+                    } else if aliases.may_alias(
+                        f,
+                        addr,
+                        footprint(ty),
+                        read.addr,
+                        footprint(read.ty),
+                    ) {
                         return None;
                     }
                 }

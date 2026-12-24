@@ -956,6 +956,9 @@ cross an end, since an access after it is undefined. Passes that do not
 handle markers see the registry's `Barrier` effect. A debugger can edit a
 variable home between source locations. Only `debug-load-reuse` applies to
 functions with debugger-visible homes.
+All addresses of one stack slot count as the same base, whichever block computes
+them, and accesses that lie inside two different slots never overlap. A pointer
+access covers at most 8 bytes on any target.
 Alignment, `notrap` and `trap_ub` never establish alias freedom.
 `loop-vectorize` may reorder accesses whose fault is undefined behavior.
 Strict floating maps admit lane-wise add, subtract, multiply, divide and absolute
