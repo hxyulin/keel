@@ -284,6 +284,7 @@ pub enum Builtin {
     Memory(Intrinsic),
     Bswap,
     Fabs,
+    Sqrt,
     /// Copy the sign bit without floating-point arithmetic.
     Copysign,
     /// Signed integer absolute value; MIN retains its wrapped bit pattern.

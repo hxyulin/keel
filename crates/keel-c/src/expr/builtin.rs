@@ -72,6 +72,9 @@ impl<'a> Parser<'a> {
                 };
                 self.builtin_call(Builtin::Abs, &[ty], ty, loc)
             }
+            "sqrtf" if self.target == Target::Thumbv7emNoneEabi => {
+                self.builtin_call(Builtin::Sqrt, &[Ty::Float], Ty::Float, loc)
+            }
             "fabs" | "fabsf" | "fabsl" => self.fabs(base, loc),
             "copysign" | "copysignf" => {
                 let ty = if base == "copysignf" {

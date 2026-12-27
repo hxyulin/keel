@@ -311,6 +311,15 @@ impl Options {
                 defines.push((name.into(), Some("2".into())));
             }
         }
+        if self.thumb_float_abi == Some(keel_codegen::thumb::FloatAbi::Hard) {
+            defines.extend([
+                ("__SOFTFP__".into(), None),
+                ("__ARM_PCS".into(), None),
+                ("__ARM_PCS_VFP".into(), Some("1".into())),
+                ("__VFP_FP__".into(), Some("1".into())),
+                ("__ARM_FP".into(), Some("4".into())),
+            ]);
+        }
         // Explicit -D/-U overrides compiler-provided macros.
         defines.extend(self.defines.iter().cloned());
         defines

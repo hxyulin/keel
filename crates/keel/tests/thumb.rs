@@ -420,14 +420,23 @@ fn a_loop_can_swap_live_values_and_write_to_a_bss_only_object() {
 #[test]
 fn hard_float_is_an_explicit_thumb_c_option() {
     let dir = TempDir::new("thumb-f32");
-    fs::write(dir.join("a.c"), "float twice(float a) { return a+a; }").unwrap();
+    fs::write(dir.join("a.c"), r#"
+        #if defined(__SOFTFP__) || defined(__ARM_PCS) || !defined(__ARM_PCS_VFP) || !(__ARM_FP & 4)
+        #error expected Thumb hard float
+        #endif
+        float magnitude(float a) { return __builtin_sqrtf(__builtin_fabsf(a)); }
+        int run(void) { return (int)magnitude(-4.0f); }
+    "#).unwrap();
     let args = ["cc", "--target", TARGET, "-c", "a.c", "-o", "a.o"];
-    assert!(invoke(&dir, &args).unwrap_err().contains("Thumb"));
+    assert!(invoke(&dir, &args).unwrap_err().contains("expected Thumb hard float"));
     let mut hard = args.to_vec();
     hard.push("-mfloat-abi=hard");
     invoke(&dir, &hard).unwrap();
     let bytes = fs::read(dir.join("a.o")).unwrap();
-    assert!(object::File::parse(&*bytes).unwrap().section_by_name(".ARM.attributes").is_some());
+    let start = keel_asm::thumb::assemble(".global _start\n_start: bl run\n bkpt #0").unwrap();
+    let image = keel_link::thumb::link(&[&start,&bytes],"_start",0x0800_0000).unwrap();
+    fs::write(dir.join("out"),image).unwrap();
+    expect_result(&dir,2);
 }
 
 // Keep four words above SP for inputs and persistent PID state.

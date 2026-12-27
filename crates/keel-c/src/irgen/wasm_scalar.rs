@@ -33,7 +33,7 @@ fn signature(fty: &FuncTy, loc: Loc) -> R<()> {
     Ok(())
 }
 
-struct ScalarProfile;
+struct ScalarProfile(keel_ir::Target);
 
 impl<'a> Visitor<'a> for ScalarProfile {
     type Error = Error;
@@ -91,6 +91,11 @@ impl<'a> Visitor<'a> for ScalarProfile {
                     self.expr(arg)?;
                 }
                 Ok(())
+            }
+            ExprKind::Builtin(Builtin::Fabs | Builtin::Sqrt, _)
+                if self.0 == keel_ir::Target::Thumbv7emNoneEabi && e.ty == Ty::Float =>
+            {
+                walk_expr(self, e)
             }
             // Bulk memory copies and fills; the fortified forms keep a bound.
             ExprKind::Builtin(
@@ -177,7 +182,7 @@ impl Gen<'_> {
                     expr,
                     bits: None,
                 } => {
-                    ScalarProfile.expr(expr)?;
+                    ScalarProfile(self.p.target).expr(expr)?;
                     let width = self.types().size(&expr.ty);
                     match crate::eval::eval_with_binding_and_layout(
                         expr,
@@ -287,7 +292,7 @@ impl Gen<'_> {
                     return Err(reject(def.loc, "local alignment above 16"));
                 }
             }
-            ScalarProfile.statements(def.body)?;
+            ScalarProfile(self.p.target).statements(def.body)?;
             // Inspect pointer pointee storage as well, including casts hidden in
             // unused expressions. Direct function decay is checked by Call.
             let mut error = None;

@@ -382,6 +382,7 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
                 self.complex_pair(vals[0], vals[1], elem)
             }
             Builtin::Bswap => ins.bswap(vals[0]),
+            Builtin::Sqrt => ins.fsqrt(vals[0]),
             Builtin::Fabs => ins.fabs(vals[0]),
             Builtin::Copysign => ins.fcopysign(vals[0], vals[1]),
             Builtin::Abs => {
