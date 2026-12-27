@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SCOPES = {
     "assembler": {"keel-asm-ir", "keel-asm"},
     "decoder": {"keel-disasm"},
+    "thumb-interp": {"keel-thumb-interp"},
     "linker": {"keel-link"},
     "object": {"keel-object"},
     "suite-rust": {"keel-suite"},

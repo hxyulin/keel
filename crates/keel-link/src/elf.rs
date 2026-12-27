@@ -63,7 +63,9 @@ impl Machine {
         match target {
             keel_util::Target::X86_64LinuxGnu => Some(Self::X86_64),
             keel_util::Target::Aarch64LinuxGnu => Some(Self::Aarch64),
-            keel_util::Target::Aarch64AppleDarwin | keel_util::Target::Wasm32UnknownUnknown => None,
+            keel_util::Target::Aarch64AppleDarwin
+            | keel_util::Target::Thumbv7emNoneEabi
+            | keel_util::Target::Wasm32UnknownUnknown => None,
         }
     }
 

@@ -25,7 +25,9 @@
 //! object emission in-process for AArch64 Mach-O and AArch64/x86-64 ELF.
 //! Text output goes to stdout without `-o`; `asm` requires `-o` or `--out-dir`
 //! and supports AArch64 Mach-O, AArch64 Linux ELF and x86-64 ELF objects.
-//! `--target` picks the machine for every subcommand,
+//! `cc`, `asm` and `link` also accept `--target thumbv7em-none-eabi`.
+//! `emulate` runs a linked Thumb ELF with a bounded step count.
+//! Native compiler targets are
 //! `aarch64-apple-darwin`, `aarch64-unknown-linux-gnu` or
 //! `x86_64-unknown-linux-gnu`; the default is
 //! the one keel runs on.
@@ -56,6 +58,7 @@ mod optimization;
 mod pgo;
 mod run;
 mod target;
+mod thumb;
 mod units;
 mod unwind_options;
 mod wasm;
@@ -77,17 +80,20 @@ const USAGE: &str = "usage:
   keel asm [--x86-syntax <intel|att>] [--target <triple>] [--cpu <baseline|apple-m5>] [--cpu-level <v1|v2|v3>] [--target-features <features>] <input.s> -o <output.o>
   keel asm [--x86-syntax <intel|att>] [--target <triple>] [--cpu <baseline|apple-m5>] [--cpu-level <v1|v2|v3>] [--target-features <features>] <input.s>... --out-dir <directory>
   keel asm-metrics [--target <triple>] [--cpu-level <v1|v2|v3>] [--target-features <features>] <input.s> [-o <metrics.json>]
-  keel disasm <input.o> [-o <output.txt>]  (AArch64 or x86-64 Mach-O/ELF)
+  keel emulate [--max-steps N] <thumb.elf>
+  keel disasm <input.o> [-o <output.txt>]  (Thumb ELF32, AArch64 or x86-64 Mach-O/ELF)
   keel link [--system] [--target <triple>] [-e entry] [-L DIR] [--rpath PATH] [--sysroot SDK] [-l NAME] [--dead-strip] [--icf] [-x] [--require-export SYMBOL] [--debug-map DIR] [--dsym PATH] <input.o|input.a|input.so>... -o executable
   keel archive [--target <triple>] -o <output.a> <member.o>...
   keel profile merge -o <output> <profile>...
   keel compile|cc [-fprofile-generate[=dir] | -fprofile-use=file] <input>
+  keel cc --target thumbv7em-none-eabi [-S|-c|--emit-ir] input.c [-o output]
   keel cc|compile --target wasm32-unknown-unknown --emit-wasm [--export name]... <input> -o <output.wasm>
   Wasm memory: --wasm-memory-pages 1 --wasm-data-floor 1024 --wasm-stack-bottom 32768 --wasm-stack-top 65536
   Wasm: --wasm-opt basic opts into the bounded profile; no native optimization/debug flags.
   keel passes
 
-  Every subcommand targets the host unless --target is given.
+  Native compilation targets the host unless --target is given.
+  cc, asm and link also accept --target thumbv7em-none-eabi (freestanding integer C, EABI5).
   --target also accepts aarch64-unknown-linux-gnu (Linux AAPCS64/ELF) and the aliases x86_64-linux-gnu and aarch64-linux-gnu.
   --mode speed uses direct emission where supported and fast fallback, with no optional IR optimization.
   --mode no-opt (default), balanced and full select -O0, -O2 and -O3.
@@ -280,7 +286,7 @@ struct Options {
 
 impl Options {
     fn preprocessing_defines(&self) -> Vec<(String, Option<String>)> {
-        let hosted = !self.freestanding && self.target != Some(Target::Wasm32UnknownUnknown);
+        let hosted = !self.freestanding && !self.target.is_some_and(Target::is_freestanding);
         let mut defines = vec![(
             "__STDC_HOSTED__".into(),
             Some(if hosted { "1" } else { "0" }.into()),
@@ -551,7 +557,9 @@ impl Options {
                 keel_opt::VectorTarget::Aarch64Neon
             }
             Some(Target::X86_64LinuxGnu) => keel_opt::VectorTarget::X86Sse2,
-            Some(Target::Wasm32UnknownUnknown) | None => keel_opt::VectorTarget::Portable,
+            Some(Target::Wasm32UnknownUnknown | Target::Thumbv7emNoneEabi) | None => {
+                keel_opt::VectorTarget::Portable
+            }
         }
     }
 
@@ -565,6 +573,9 @@ impl Options {
     fn target(&self) -> Result<Target, String> {
         self.reject_unavailable_target()?;
         let target = resolve_target(self.target)?;
+        if target == Target::Thumbv7emNoneEabi {
+            return Ok(target);
+        }
         self.tuning
             .validate_target(target)
             .map_err(str::to_string)?;
@@ -1296,7 +1307,7 @@ fn parse_options_with(
         let flag = if assembly_only { "-S" } else { "-E/-dM" };
         return Err(format!("`{flag}` is unsupported with several inputs"));
     }
-    if assembly_only {
+    if assembly_only && opts.target != Some(Target::Thumbv7emNoneEabi) {
         return Err(format!("unknown flag `-S`\n{USAGE}"));
     }
     if independent_objects {
@@ -1415,6 +1426,14 @@ fn parse_options_with(
         return Err("static code model requires a statically linked executable image".into());
     }
     wasm::validate_options(&opts, &supplied)?;
+    if opts.target == Some(Target::Thumbv7emNoneEabi) {
+        if !c_compilation {
+            return Err("Thumb compilation requires the cc command".into());
+        }
+        thumb::validate_options(&opts, &supplied, assembly_only)?;
+        opts.freestanding = true;
+        opts.no_builtin = true;
+    }
     if !opts.emit_wasm {
         opts.reject_unavailable_target()?;
     }
@@ -1723,6 +1742,7 @@ fn run(args: Vec<String>) -> Result<(), String> {
         "asm" => asm::run(rest),
         "disasm" => disasm::run(rest),
         "link" => link::run(rest),
+        "emulate" => thumb::emulate(rest),
         "run" => run::run(rest),
         "archive" => archive::run(rest),
         "compile" => {
@@ -1786,6 +1806,9 @@ fn run(args: Vec<String>) -> Result<(), String> {
                 let preprocessed = preprocess_c(&opts, &input, text)?;
                 drop(src);
                 return write_output(&opts, &preprocessed);
+            }
+            if opts.target == Some(Target::Thumbv7emNoneEabi) {
+                return thumb::compile_c(&opts, &input);
             }
             if let Some(jobs) = opts.jobs {
                 batch_objects::limit_frontend(&mut opts, jobs);
@@ -2405,9 +2428,7 @@ fn c_module_with_workers<'batch>(
             |borrow| keel_c::FrontendWorkers::scheduled(limit, borrow),
         );
         let language = keel_c::LanguageOptions {
-            optimized_debug: opts.ir_lines
-                && opts.optimizes()
-                && c_opts.target != Target::Wasm32UnknownUnknown,
+            optimized_debug: opts.ir_lines && opts.optimizes() && !c_opts.target.is_freestanding(),
             share_inline_regions: opts.optimization == keel_opt::OptimizationTier::Size
                 && opts.passes.is_none()
                 && matches!(

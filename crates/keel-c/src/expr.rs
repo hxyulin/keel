@@ -471,17 +471,22 @@ impl<'a> Parser<'a> {
             "-" if l.ty.is_ptr() && r.ty.is_integer() => self.ptr_add(l, r, true, loc),
             "-" if l.ty.is_ptr() && r.ty.is_ptr() => {
                 let size = self.elem_size(&l.ty, loc)?;
+                let ptrdiff = if self.target == Target::Thumbv7emNoneEabi {
+                    INT
+                } else {
+                    LONG
+                };
                 let diff = mk(
                     ExprKind::PtrDiff(self.node(l), self.node(r), size),
-                    LONG,
+                    ptrdiff,
                     loc,
                 );
                 if l.ty.pointee().unwrap().runtime_sized() {
                     let stride = self.size_expr(l.ty.pointee().unwrap(), loc);
-                    let stride = self.cast(stride, LONG);
+                    let stride = self.cast(stride, ptrdiff);
                     Ok(mk(
                         ExprKind::Binary(BinOp::Div, self.node(diff), self.node(stride)),
-                        LONG,
+                        ptrdiff,
                         loc,
                     ))
                 } else {
@@ -712,25 +717,45 @@ impl<'a> Parser<'a> {
         }
     }
 
+    pub(crate) fn size_type(&self) -> Ty<'a> {
+        if self.target == Target::Thumbv7emNoneEabi {
+            UINT
+        } else {
+            ULONG
+        }
+    }
+
     /// Runtime sizes are products of captured counts, stopping at pointers.
     pub(crate) fn size_expr(&self, ty: &Ty<'a>, loc: Loc) -> Expr<'a> {
         // Preserve constant sizeof nodes for fixed arrays and VM pointers.
         if !ty.runtime_sized() {
-            return mk(ExprKind::Int(self.size_of(ty) as i64), ULONG, loc);
+            return mk(
+                ExprKind::Int(self.size_of(ty) as i64),
+                self.size_type(),
+                loc,
+            );
         }
         if let Ty::Array(a) = ty {
             let count = match a.vla {
-                Some(id) => mk(ExprKind::Local(id), ULONG, loc),
-                None => mk(ExprKind::Int(a.len.unwrap_or(0) as i64), ULONG, loc),
+                Some(id) => mk(ExprKind::Local(id), self.size_type(), loc),
+                None => mk(
+                    ExprKind::Int(a.len.unwrap_or(0) as i64),
+                    self.size_type(),
+                    loc,
+                ),
             };
             let stride = self.size_expr(&a.elem, loc);
             mk(
                 ExprKind::Binary(BinOp::Mul, self.node(count), self.node(stride)),
-                ULONG,
+                self.size_type(),
                 loc,
             )
         } else {
-            mk(ExprKind::Int(self.size_of(ty) as i64), ULONG, loc)
+            mk(
+                ExprKind::Int(self.size_of(ty) as i64),
+                self.size_type(),
+                loc,
+            )
         }
     }
 
@@ -991,8 +1016,11 @@ impl<'a> Parser<'a> {
                     // pointer operand has fixed size and remains unevaluated.
                     if ty.runtime_sized() {
                         if let Some(e) = operand {
-                            result =
-                                mk(ExprKind::Comma(self.node(e), self.node(result)), ULONG, loc);
+                            result = mk(
+                                ExprKind::Comma(self.node(e), self.node(result)),
+                                self.size_type(),
+                                loc,
+                            );
                         }
                         Ok(self.capture_vm_bounds(mark, result))
                     } else {
@@ -1002,7 +1030,7 @@ impl<'a> Parser<'a> {
                 } else {
                     // Alignment queries never execute bound expressions.
                     self.take_vm_bounds(mark);
-                    Ok(mk(ExprKind::Int(alignment as i64), ULONG, loc))
+                    Ok(mk(ExprKind::Int(alignment as i64), self.size_type(), loc))
                 }
             }
             "++" | "--" => {
@@ -1721,10 +1749,13 @@ impl<'a> Parser<'a> {
     /// and a `va_list` parameter already holds that.
     fn va_list_addr(&mut self, ap: Expr<'a>) -> R<Expr<'a>> {
         Ok(match self.target {
-            Target::Wasm32UnknownUnknown => {
+            Target::Thumbv7emNoneEabi | Target::Wasm32UnknownUnknown => {
                 return Err(Error::new(
                     ap.loc,
-                    "unsupported target wasm32-unknown-unknown: va_list is unavailable",
+                    format!(
+                        "unsupported target {}: va_list is unavailable",
+                        self.target.triple()
+                    ),
                 ));
             }
             Target::Aarch64AppleDarwin | Target::Aarch64LinuxGnu => {

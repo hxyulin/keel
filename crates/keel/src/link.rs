@@ -268,6 +268,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
 
     let args = &expand_response_files(args)?;
     let (target, native_args) = split_target(args)?;
+    if target == Target::Thumbv7emNoneEabi {
+        return crate::thumb::link(&native_args);
+    }
     if let Some(machine) = keel_link::elf::Machine::for_target(target) {
         return run_elf(&native_args, machine);
     }

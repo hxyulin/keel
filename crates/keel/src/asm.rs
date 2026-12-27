@@ -46,9 +46,12 @@ impl Options {
                         return Err("`--out-dir` may only be specified once".into());
                     }
                 }
-                "--target" => {
-                    let parsed =
-                        parse_target(args.next().ok_or("`--target` needs a target triple")?)?;
+                flag if flag == "--target" || flag.starts_with("--target=") => {
+                    let triple = flag
+                        .strip_prefix("--target=")
+                        .or_else(|| args.next().map(String::as_str))
+                        .ok_or("`--target` needs a target triple")?;
+                    let parsed = parse_target(triple)?;
                     if parsed == Target::Wasm32UnknownUnknown {
                         return Err("unsupported target wasm32-unknown-unknown: native assembly is unavailable".into());
                     }
@@ -99,7 +102,9 @@ impl Options {
         } else {
             keel_asm::x86::Features::all_known()
         };
-        if x86 && opts.features != TargetFeatures::default() {
+        if (x86 || opts.target == Target::Thumbv7emNoneEabi)
+            && opts.features != TargetFeatures::default()
+        {
             return Err("--cpu apple-m5 requires the AArch64 assembler target".into());
         }
         if !x86 && opts.x86_syntax.is_some() {
@@ -207,6 +212,7 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
             Ok(text) => std::borrow::Cow::Borrowed(text),
             Err(e) => {
                 let marker = match opts.target {
+                    Target::Thumbv7emNoneEabi => Some(b'@'),
                     Target::X86_64LinuxGnu => Some(b'#'),
                     Target::Aarch64AppleDarwin => Some(b';'),
                     _ => None,
@@ -219,6 +225,7 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
             }
         };
         let object = match opts.target {
+            Target::Thumbv7emNoneEabi => keel_asm::thumb::assemble(&text),
             Target::X86_64LinuxGnu => keel_asm::x86::Request::new(opts.x86_features)
                 .syntax(opts.x86_syntax.unwrap_or_default())
                 .binary_inputs(&mut crate::input::binary_input)

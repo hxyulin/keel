@@ -1,6 +1,5 @@
 //! A C frontend for keel: preprocessing and compilation to keel IR.
-//! `Wasm32UnknownUnknown` selects a bounded freestanding ILP32 profile;
-//! see the freestanding C frontend section of `docs/targets/wasm/README.md`.
+//! Wasm32 and ARMv7E-M Thumb use bounded freestanding ILP32 profiles.
 //! `preprocess` accepts raw C; `compile` accepts its output or `clang -E` text.
 //!
 //! The pipeline is lexer (`lex.rs`) → parser, which resolves names and
@@ -297,9 +296,8 @@ impl UnusedWarnings {
 }
 
 /// Compiles preprocessed C source, read from `path`, to a keel module.
-/// Wasm accepts only the bounded freestanding profile and verifies against
-/// WASM32. The caller must retain that layout and avoid native
-/// code generation and target-sensitive optimizer passes.
+/// Thumb and Wasm callers must retain the ILP32 layout and use their own
+/// backends. Native code generation and optimization passes assume LP64.
 pub fn compile(src: &str, path: &str, opts: Options) -> Result<keel_ir::Module, Diagnostic> {
     compile_with_binding(src, path, opts, FunctionBinding::SemanticInterposition)
 }
@@ -322,7 +320,7 @@ pub fn compile_with_binding(
     opts: Options,
     binding: FunctionBinding,
 ) -> Result<keel_ir::Module, Diagnostic> {
-    let builtins = if opts.target == keel_ir::Target::Wasm32UnknownUnknown {
+    let builtins = if opts.target.is_freestanding() {
         LibraryBuiltins::disabled()
     } else {
         LibraryBuiltins::hosted()
@@ -331,7 +329,7 @@ pub fn compile_with_binding(
 }
 
 /// Compiles C with explicit definition binding and library builtin policies.
-/// Library recognition is native-only; the bounded Wasm profile stays freestanding.
+/// Library recognition is native-only; Thumb and Wasm stay freestanding.
 pub fn compile_with_policies(
     src: &str,
     path: &str,
@@ -544,10 +542,10 @@ fn compile_c_input(
     warnings: &mut Vec<Diagnostic>,
     workers: FrontendWorkers<'_>,
 ) -> Result<keel_ir::Module, Diagnostic> {
-    let wasm = opts.target == keel_ir::Target::Wasm32UnknownUnknown;
-    let error = if wasm && opts.fast_math {
+    let freestanding = opts.target.is_freestanding();
+    let error = if freestanding && opts.fast_math {
         Some("fast math requires a native target")
-    } else if wasm && binding == FunctionBinding::NoSemanticInterposition {
+    } else if freestanding && binding == FunctionBinding::NoSemanticInterposition {
         Some("C function binding modes require a native target")
     } else {
         None
@@ -625,28 +623,33 @@ fn compile_c_input(
         language.keep_inline_only,
     )
     .map_err(|message| diagnostic(&files, Error::new(Loc::default(), message)))?;
-    if wasm {
-        keel_ir::verify_module_with_layout(&module, keel_ir::DataLayout::WASM32).map_err(|e| {
+    if freestanding {
+        keel_ir::verify_module_with_layout(&module, keel_ir::DataLayout::for_target(opts.target))
+            .map_err(|e| {
             diagnostic(
                 &files,
-                Error::new(Loc::default(), format!("wasm32 IR verification: {e:?}")),
+                Error::new(
+                    Loc::default(),
+                    format!("{} IR verification: {e:?}", opts.target.triple()),
+                ),
             )
         })?;
     }
     Ok(module)
 }
 
-/// Profiling compilation has no Wasm implementation; reject before lexing.
+/// Profiling compilation requires a native target.
 #[cfg(feature = "profile")]
 fn require_public_target(target: keel_ir::Target, path: &str) -> Result<(), Diagnostic> {
-    if target == keel_ir::Target::Wasm32UnknownUnknown {
+    if target.is_freestanding() {
         return Err(Diagnostic {
             file: path.into(),
             line: 1,
             col: 1,
-            message:
-                "unsupported target wasm32-unknown-unknown: C compile profiling is unavailable"
-                    .into(),
+            message: format!(
+                "unsupported target {}: C compile profiling is unavailable",
+                target.triple()
+            ),
         });
     }
     Ok(())

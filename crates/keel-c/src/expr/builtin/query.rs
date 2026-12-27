@@ -10,10 +10,11 @@ impl<'a> Parser<'a> {
         self.expect(",")?;
         let mut ty = ty;
         let layout = self.c_layout;
+        let size_type = self.size_type();
         let constant = |value: u64| {
             mk(
-                ExprKind::Int(wrap_literal(value as i64, &ULONG, layout)),
-                ULONG,
+                ExprKind::Int(wrap_literal(value as i64, &size_type, layout)),
+                size_type,
                 loc,
             )
         };
@@ -38,7 +39,7 @@ impl<'a> Parser<'a> {
                 // pointer or dereference memory. Negative indices wrap
                 // in the target's unsigned size domain, as GNU does.
                 self.elem_size(&ty, loc)?;
-                let index = self.cast(index, ULONG);
+                let index = self.cast(index, size_type);
                 let stride = self.size_expr(&array.elem, loc);
                 let scaled = self.binop("*", index, stride, loc)?;
                 offset = self.binop("+", offset, scaled, loc)?;
@@ -73,7 +74,7 @@ impl<'a> Parser<'a> {
         // evaluator preserves side effects in runtime index expressions.
         Ok(
             match eval_constant_with_layout(&offset, true, layout).and_then(Const::int) {
-                Some(value) => mk(ExprKind::Int(value), ULONG, loc),
+                Some(value) => mk(ExprKind::Int(value), size_type, loc),
                 _ => offset,
             },
         )
@@ -91,7 +92,7 @@ impl<'a> Parser<'a> {
             ));
         };
         let v = if kind & 2 == 0 { -1 } else { 0 };
-        Ok(mk(ExprKind::Int(v), ULONG, loc))
+        Ok(mk(ExprKind::Int(v), self.size_type(), loc))
     }
 
     /// `__builtin_has_attribute`.

@@ -41,6 +41,8 @@ pub(crate) fn predefined_macros_with_character_types(
     character_types: crate::CharacterTypes,
 ) -> Result<String, String> {
     let wasm = target == Target::Wasm32UnknownUnknown;
+    let thumb = target == Target::Thumbv7emNoneEabi;
+    let ilp32 = target.is_freestanding();
     let apple = target == Target::Aarch64AppleDarwin;
     let arm_linux = target == Target::Aarch64LinuxGnu;
     let short_wchar = character_types.short_wchar;
@@ -67,7 +69,7 @@ pub(crate) fn predefined_macros_with_character_types(
         ("__GNUC_PATCHLEVEL__", "1"),
         ("__GNUC_STDC_INLINE__", "1"),
         ("__STDC__", "1"),
-        ("__STDC_HOSTED__", if wasm { "0" } else { "1" }),
+        ("__STDC_HOSTED__", if ilp32 { "0" } else { "1" }),
         ("__STDC_VERSION__", "201112L"),
         ("__STDC_NO_COMPLEX__", "1"),
         ("__STDC_NO_VLA__", "1"),
@@ -82,7 +84,7 @@ pub(crate) fn predefined_macros_with_character_types(
         ("__INT_MAX__", "2147483647"),
         (
             "__LONG_MAX__",
-            if wasm {
+            if ilp32 {
                 "2147483647L"
             } else {
                 "9223372036854775807L"
@@ -91,9 +93,9 @@ pub(crate) fn predefined_macros_with_character_types(
         ("__LONG_LONG_MAX__", "9223372036854775807LL"),
         ("__SHRT_WIDTH__", "16"),
         ("__INT_WIDTH__", "32"),
-        ("__LONG_WIDTH__", if wasm { "32" } else { "64" }),
+        ("__LONG_WIDTH__", if ilp32 { "32" } else { "64" }),
         ("__LLONG_WIDTH__", "64"),
-        ("__POINTER_WIDTH__", if wasm { "32" } else { "64" }),
+        ("__POINTER_WIDTH__", if ilp32 { "32" } else { "64" }),
         ("__ORDER_LITTLE_ENDIAN__", "1234"),
         ("__ORDER_BIG_ENDIAN__", "4321"),
         ("__ORDER_PDP_ENDIAN__", "3412"),
@@ -103,7 +105,7 @@ pub(crate) fn predefined_macros_with_character_types(
             "__WCHAR_TYPE__",
             if short_wchar {
                 "unsigned short"
-            } else if arm_linux {
+            } else if arm_linux || thumb {
                 "unsigned int"
             } else {
                 "int"
@@ -114,7 +116,7 @@ pub(crate) fn predefined_macros_with_character_types(
             "__WCHAR_MAX__",
             if short_wchar {
                 "65535"
-            } else if arm_linux {
+            } else if arm_linux || thumb {
                 "4294967295U"
             } else {
                 "2147483647"
@@ -145,11 +147,31 @@ pub(crate) fn predefined_macros_with_character_types(
     ] {
         def(name, value);
     }
-    if wasm {
+    if thumb {
+        for name in [
+            "__arm__",
+            "__thumb__",
+            "__thumb2__",
+            "__ARMEL__",
+            "__THUMBEL__",
+            "__ARM_EABI__",
+            "__ARM_PCS",
+            "__ARM_ARCH_7EM__",
+            "__ELF__",
+            "__SOFTFP__",
+        ] {
+            def(name, "1");
+        }
+        def("__ARM_ARCH", "7");
+        def("__ARM_ARCH_PROFILE", "'M'");
+        def("__ARM_ARCH_ISA_THUMB", "2");
+    } else if wasm {
         def("__wasm", "1");
         def("__wasm__", "1");
         def("__wasm32", "1");
         def("__wasm32__", "1");
+    }
+    if ilp32 {
         def("__ILP32__", "1");
         def("_ILP32", "1");
         def("__STDC_NO_ATOMICS__", "1");
@@ -164,41 +186,48 @@ pub(crate) fn predefined_macros_with_character_types(
     for (name, size) in [
         ("SHORT", 2),
         ("INT", 4),
-        ("LONG", if wasm { 4 } else { 8 }),
+        ("LONG", if ilp32 { 4 } else { 8 }),
         ("LONG_LONG", 8),
         ("FLOAT", 4),
         ("DOUBLE", 8),
-        ("LONG_DOUBLE", if apple { 8 } else { 16 }),
-        ("POINTER", if wasm { 4 } else { 8 }),
-        ("SIZE_T", if wasm { 4 } else { 8 }),
-        ("PTRDIFF_T", if wasm { 4 } else { 8 }),
+        ("LONG_DOUBLE", if apple || thumb { 8 } else { 16 }),
+        ("POINTER", if ilp32 { 4 } else { 8 }),
+        ("SIZE_T", if ilp32 { 4 } else { 8 }),
+        ("PTRDIFF_T", if ilp32 { 4 } else { 8 }),
         ("WCHAR_T", if short_wchar { 2 } else { 4 }),
         ("WINT_T", 4),
     ] {
         def(&format!("__SIZEOF_{name}__"), &size.to_string());
     }
-    if !wasm {
+    if !ilp32 {
         def("__SIZEOF_INT128__", "16");
     }
-    def("__BIGGEST_ALIGNMENT__", if apple { "8" } else { "16" });
+    def(
+        "__BIGGEST_ALIGNMENT__",
+        if apple || thumb { "8" } else { "16" },
+    );
     def("__USER_LABEL_PREFIX__", if apple { "_" } else { "" });
     def(
         "__WINT_TYPE__",
-        if apple || wasm { "int" } else { "unsigned int" },
+        if apple || ilp32 {
+            "int"
+        } else {
+            "unsigned int"
+        },
     );
     def(
         "__WINT_MAX__",
-        if apple || wasm {
+        if apple || ilp32 {
             "2147483647"
         } else {
             "4294967295U"
         },
     );
     def("__WINT_WIDTH__", "32");
-    if !apple && !wasm {
+    if !apple && !ilp32 {
         def("__WINT_UNSIGNED__", "1");
     }
-    let wide = if apple || wasm {
+    let wide = if apple || ilp32 {
         ("long long int", "long long unsigned int", "LL", "ULL", "ll")
     } else {
         ("long int", "long unsigned int", "L", "UL", "l")
@@ -256,10 +285,12 @@ pub(crate) fn predefined_macros_with_character_types(
         ("PTRDIFF", "long int", "L", "l", false),
         ("SIZE", "long unsigned int", "UL", "l", true),
     ] {
-        let (ty, suffix, fmt, bits) = if wasm {
+        let (ty, suffix, fmt, bits) = if ilp32 {
             match name {
                 "INTMAX" => ("long long int", "LL", "ll", 64),
                 "UINTMAX" => ("long long unsigned int", "ULL", "ll", 64),
+                "INTPTR" | "PTRDIFF" if thumb => ("int", "", "", 32),
+                "UINTPTR" | "SIZE" if thumb => ("unsigned int", "U", "", 32),
                 "INTPTR" => ("long int", "L", "l", 32),
                 "UINTPTR" => ("long unsigned int", "UL", "l", 32),
                 "PTRDIFF" => ("long int", "L", "l", 32),
@@ -301,7 +332,7 @@ pub(crate) fn predefined_macros_with_character_types(
             def(&format!("__{name}_C(c)"), &format!("c##{suffix}"));
         }
     }
-    if !wasm {
+    if !ilp32 {
         for (name, value) in [
             ("RELAXED", 0),
             ("CONSUME", 1),
@@ -372,7 +403,7 @@ pub(crate) fn predefined_macros_with_character_types(
             "2.2204460492503131e-16",
             "4.9406564584124654e-324",
         ),
-        if apple {
+        if apple || thumb {
             (
                 "LDBL",
                 "L",
@@ -476,7 +507,7 @@ pub(crate) fn predefined_macros_with_character_types(
         ] {
             def(name, &version.to_string());
         }
-    } else if !wasm {
+    } else if !ilp32 {
         for name in [
             "__ELF__",
             "__linux",
@@ -499,16 +530,19 @@ pub(crate) fn predefined_macros_with_character_types(
             def(name, if name == "__ARM_NEON_FP" { "0xE" } else { "1" });
         }
         def("__ARM_ARCH", "8");
-    } else if !apple && !wasm {
+    } else if !apple && !ilp32 {
         for name in ["__x86_64", "__x86_64__", "__amd64", "__amd64__"] {
             def(name, "1");
         }
         def("__GCC_ASM_FLAG_OUTPUTS__", "1");
     }
-    if !character_types.plain_char_signed.unwrap_or(!arm_linux) {
+    if !character_types
+        .plain_char_signed
+        .unwrap_or(!arm_linux && !thumb)
+    {
         def("__CHAR_UNSIGNED__", "1");
     }
-    if short_wchar || arm_linux {
+    if short_wchar || arm_linux || thumb {
         def("__WCHAR_UNSIGNED__", "1");
     }
     if short_wchar {

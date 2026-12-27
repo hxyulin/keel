@@ -1,9 +1,12 @@
 # Native disassembly
 
-`cargo run -p keel -- disasm input.o` prints executable sections from a
-little-endian AArch64 or x86-64 Mach-O or ELF file. Each line includes the section address,
-original bytes and assembly. Defined text symbols appear as labels. Use
-`-o output.txt` to save the listing. No external disassembler is invoked.
+`cargo run -p keel -- disasm input.o` prints executable sections from
+little-endian Thumb ELF32 files and AArch64 or x86-64 Mach-O and ELF files.
+Each line includes the address, original bytes and assembly. Defined text
+symbols appear as labels. Use `-o output.txt` to save the listing. The CLI
+uses the Rust decoder directly.
+
+## AArch64
 
 The AArch64 `decode_word([u8; 4], address)` API returns
 an `Instruction` with the original bytes and `Recognition::{Unknown, Unique,
@@ -34,10 +37,55 @@ complete ISA disassembler.
 ## Object handling
 
 Addresses in relocatable objects are section-relative. Relocations are not
-applied or symbolized, so an unresolved call prints its encoded target, not the
-linker's eventual destination. Literal pools and ELF mapping symbols are not
-interpreted. AArch64 text is decoded in four-byte units, including embedded
-data. Mach-O universal binaries, archives and big-endian input are unsupported.
+applied or symbolized. An unresolved call prints the target encoded in the
+object. Mach-O universal binaries, archives and big-endian input are unsupported.
+
+The AArch64 reader decodes text in four-byte units, including embedded data.
+The Arm ELF32 reader uses local mapping symbols to identify Thumb code (`$t`),
+A32 code (`$a`) and data (`$d`). It only decodes Thumb regions. A32 code,
+literal pools, unmarked regions and trailing partial instructions print as
+`.byte`. Keep the mapping symbols when linking or stripping firmware.
+
+## ARMv7E-M Thumb
+
+`thumb::decode(bytes: &[u8], address: u64) -> Option<thumb::Instruction>`
+reads one little-endian instruction at a known Thumb boundary. Pass the address
+of its first halfword with the Thumb state bit cleared. The caller separates
+code from data and limits the slice to the current Thumb region.
+
+`len()` returns two or four bytes according to the first halfword. `bytes()`
+returns exactly those bytes in memory order. Only incomplete input returns
+`None`. For unsupported encodings, `assembly()` emits a lossless `.inst.n` or
+`.inst.w` directive with the first halfword first. For example, bytes
+`00 e8 70 47` print as `.inst.w 0xe8004770`. Branch and ADR targets use
+32-bit wrapping address arithmetic.
+
+`Instruction::assembly()` formats the instruction in isolation. To include
+conditions inside IT blocks, create a `thumb::ItState::default()` at each
+new code region and call `state.assembly(&instruction)` in address order.
+
+`Instruction::operation()` extracts a typed `thumb::Operation` without
+allocating. Register numbers follow the architectural numbering. Immediate
+memory offsets count bytes. The supported forms include the following.
+
+- Integer arithmetic, shifted registers, modified immediates, comparisons,
+  bit fields, packing, extensions, long multiplies, selected DSP operations,
+  SDIV and UDIV.
+- Narrow and wide branches, calls, register branches, CBZ/CBNZ, TBB/TBH,
+  breakpoints, UDF, full-system barriers, PRIMASK, APSR, WFE and SEV.
+- Single, paired, multiple, stack and exclusive transfers. The typed
+  operands preserve pre-indexing, post-indexing, writeback and PC loads.
+- Scalar FPv5-D16 register transfers, arithmetic, comparisons, selection,
+  conversions and loads/stores. Registers S0–S31 overlap D0–D15.
+- IT with up to four slots. `Operation::It` carries an `ItState` iterator
+  over the conditions. Consume one slot per instruction including skips.
+  The [interpreter](../keel-thumb-interp/README.md) applies flag suppression
+  and checks control-flow restrictions.
+
+Other encodings return `None` from `operation()`. Some hints, system registers
+and control instructions have formatting only. DSP, system and floating-point
+coverage is partial. The decoder assumes the relevant extensions are present.
+It does not check every architectural constraint or runtime privilege level.
 
 ## x86-64
 

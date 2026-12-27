@@ -1,0 +1,13 @@
+[package]
+name = "keel-thumb-interp"
+description = "Bounded ARMv7E-M Thumb interpreter with scalar FPv5-D16"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+keel-disasm = { path = "../keel-disasm" }
+
+[lints]
+workspace = true

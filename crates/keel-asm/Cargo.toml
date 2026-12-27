@@ -1,6 +1,6 @@
 [package]
 name = "keel-asm"
-description = "Keel AArch64 Mach-O and x86-64 ELF assemblers"
+description = "Keel AArch64, Thumb and x86-64 assemblers"
 version.workspace = true
 edition.workspace = true
 license = "(MIT OR Apache-2.0) AND BSD-3-Clause"
@@ -14,7 +14,7 @@ keel-asm-ir = { path = "../keel-asm-ir" }
 keel-util = { path = "../keel-util" }
 memchr = "2"
 smallvec = "1"
-object = { version = "0.36", default-features = false, features = ["elf"] }
+object = { version = "0.36", default-features = false, features = ["elf", "write_std"] }
 bumpalo = { version = "3", features = ["collections"] }
 
 [dev-dependencies]

@@ -1,6 +1,6 @@
 [package]
 name = "keel-link"
-description = "Native Mach-O and ELF linkers for arm64 macOS, AArch64 Linux and x86-64 Linux"
+description = "Native Mach-O and ELF linkers for arm64 macOS, AArch64 and x86-64 Linux, and bare-metal Thumb"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,7 +8,7 @@ license.workspace = true
 [dependencies]
 keel-object = { path = "../keel-object" }
 keel-util = { path = "../keel-util" }
-object = { version = "0.36", default-features = false, features = ["read", "std"] }
+object = { version = "0.36", default-features = false, features = ["read", "std", "write_std"] }
 miniz_oxide = { version = "0.9.1", default-features = false }
 sha1 = "0.11.0"
 sha2 = "0.11.1"

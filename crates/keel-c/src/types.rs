@@ -1,5 +1,5 @@
 //! C type identities and explicit compilation-local storage queries.
-//! Native targets use LP64; the bounded freestanding Wasm target uses ILP32.
+//! Native targets use LP64; the freestanding Thumb and Wasm targets use ILP32.
 
 use bumpalo::Bump;
 use keel_ir::fxhash::FxHashMap as HashMap;
@@ -18,7 +18,9 @@ impl CDataLayout {
         long_bytes: 8,
         pointer_bytes: 8,
     };
-    pub(crate) const WASM32: Self = Self {
+    #[cfg(test)]
+    pub(crate) const WASM32: Self = Self::ILP32;
+    pub(crate) const ILP32: Self = Self {
         long_bytes: 4,
         pointer_bytes: 4,
     };

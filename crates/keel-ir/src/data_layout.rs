@@ -16,8 +16,11 @@ impl DataLayout {
         pointer_align: 8,
     };
 
-    /// Four-byte pointer storage and alignment for the bounded wasm32 profile.
-    pub const WASM32: Self = Self {
+    /// The wasm32 storage model.
+    pub const WASM32: Self = Self::ILP32;
+
+    /// Four-byte pointer storage shared by Thumb and wasm32.
+    pub const ILP32: Self = Self {
         pointer_bytes: 4,
         pointer_align: 4,
     };
@@ -25,7 +28,7 @@ impl DataLayout {
     /// Memory storage layout only; this does not select a frontend or call ABI.
     pub const fn for_target(target: crate::Target) -> Self {
         match target {
-            crate::Target::Wasm32UnknownUnknown => Self::WASM32,
+            crate::Target::Wasm32UnknownUnknown | crate::Target::Thumbv7emNoneEabi => Self::ILP32,
             crate::Target::Aarch64AppleDarwin
             | crate::Target::X86_64LinuxGnu
             | crate::Target::Aarch64LinuxGnu => Self::NATIVE64,

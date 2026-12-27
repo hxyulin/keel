@@ -1,0 +1,282 @@
+//! Scalar FPv5-D16 with the reset FPSCR mode (round to nearest even, gradual
+//! underflow). Only FPSCR.NZCV is observable. Host IEEE arithmetic determines
+//! NaN payloads. FP arithmetic exception status and traps are outside the model.
+
+use crate::{Bus, Fault, Flags, PC};
+use keel_disasm::thumb::{Float, FloatBinary, FloatReg, FloatUnary};
+use std::cmp::Ordering;
+
+#[derive(Default, Clone, Debug, PartialEq, Eq)]
+pub(super) struct Fpu {
+    words: [u32; 32],
+    nzcv: Flags,
+}
+
+impl Fpu {
+    // Arm DDI 0403E.e, Figure B1-4. Leave the reserved word above FPSCR
+    // untouched. Software is responsible for preserving S16-S31.
+    pub(super) fn save_context(&mut self, addr: u32, bus: &mut impl Bus) -> Result<(), Fault> {
+        let mut saved = [[0; 4]; 17];
+        for (word, value) in saved[..16].iter_mut().zip(&self.words) {
+            *word = value.to_le_bytes();
+        }
+        saved[16] = self.nzcv.bits().to_le_bytes();
+        bus.write(addr, saved.as_flattened())?;
+        // Arm leaves live FPSCR unspecified. Follow the STM32H7 clear in PM0253 §4.7.7.
+        self.nzcv = Flags::default();
+        Ok(())
+    }
+
+    pub(super) fn restore_context(&mut self, addr: u32, bus: &mut impl Bus) -> Result<(), Fault> {
+        let mut saved = [[0; 4]; 17];
+        bus.read(addr, saved.as_flattened_mut())?;
+        for (value, word) in self.words.iter_mut().zip(&saved[..16]) {
+            *value = u32::from_le_bytes(*word);
+        }
+        self.nzcv = Flags::from_apsr(u32::from_le_bytes(saved[16]));
+        Ok(())
+    }
+
+    pub(super) fn execute(
+        &mut self,
+        op: Float,
+        r: &mut [u32; 16],
+        flags: &mut Flags,
+        bus: &mut impl Bus,
+    ) -> Result<(), Fault> {
+        match op {
+            Float::Vmrs => *flags = self.nzcv,
+            Float::Core {
+                to_core,
+                fp,
+                rt,
+                rt2,
+            } => {
+                for (i, reg) in std::iter::once(rt).chain(rt2).enumerate() {
+                    let arm = &mut r[reg as usize];
+                    let word = &mut self.words[fp.word() + i];
+                    if to_core {
+                        *arm = *word;
+                    } else {
+                        *word = *arm;
+                    }
+                }
+            }
+            Float::Transfer {
+                load,
+                rd,
+                rn,
+                offset,
+            } => {
+                let base = if rn == 15 {
+                    r[PC].wrapping_add(4) & !3
+                } else {
+                    r[rn as usize]
+                };
+                let addr = base.wrapping_add_signed(offset.into());
+                self.transfer(load, rd, rd.words(), addr, bus)?;
+            }
+            Float::Multiple {
+                load,
+                rd,
+                rn,
+                words,
+                decrement,
+                writeback,
+            } => {
+                let base = &mut r[rn as usize];
+                let bytes = u32::from(words) * 4;
+                let addr = if decrement {
+                    base.wrapping_sub(bytes)
+                } else {
+                    *base
+                };
+                self.transfer(load, rd, usize::from(words), addr, bus)?;
+                if writeback {
+                    *base = if decrement {
+                        addr
+                    } else {
+                        addr.wrapping_add(bytes)
+                    };
+                }
+            }
+            Float::Immediate { rd, bits_f32 } => self.put(rd, f32::from_bits(bits_f32).into()),
+            Float::Convert { rd, rm } => self.put(rd, self.value(rm)),
+            Float::FromInt { rd, sm, signed } => {
+                let bits = self.words[sm as usize];
+                let value = if signed {
+                    f64::from(bits as i32)
+                } else {
+                    f64::from(bits)
+                };
+                self.put(rd, value);
+            }
+            Float::ToInt {
+                sd,
+                rm,
+                signed,
+                truncate,
+            } => {
+                let value = self.value(rm);
+                let rounded = if truncate {
+                    value
+                } else {
+                    value.round_ties_even()
+                };
+                // Rust casts truncate, saturate overflow and return zero for NaNs.
+                self.words[sd as usize] = if signed {
+                    rounded as i32 as u32
+                } else {
+                    rounded as u32
+                };
+            }
+            Float::Compare { rd, rm, .. } => {
+                // DDI 0403E.e FPCompare. Only VMRS publishes this result to APSR.
+                let relation = self
+                    .value(rd)
+                    .partial_cmp(&rm.map_or(0.0, |reg| self.value(reg)));
+                self.nzcv = Flags {
+                    n: relation == Some(Ordering::Less),
+                    z: relation == Some(Ordering::Equal),
+                    c: relation != Some(Ordering::Less),
+                    v: relation.is_none(),
+                };
+            }
+            Float::Select {
+                condition,
+                rd,
+                rn,
+                rm,
+            } => {
+                let source = if flags.passes(condition) { rn } else { rm };
+                self.copy(rd, source);
+            }
+            Float::Unary { kind, rd, rm } => {
+                // Keep raw bits, including signaling NaNs, for the non-arithmetic operations.
+                self.copy(rd, rm);
+                let hi = rd.word() + rd.words() - 1;
+                match kind {
+                    FloatUnary::Mov => {}
+                    FloatUnary::Abs => self.words[hi] &= 0x7fff_ffff,
+                    FloatUnary::Neg => self.words[hi] ^= 0x8000_0000,
+                    FloatUnary::Sqrt => match rd {
+                        FloatReg::S(_) => self.words[hi] = self.single(rd).sqrt().to_bits(),
+                        FloatReg::D(_) => self.put(rd, self.value(rd).sqrt()),
+                    },
+                }
+            }
+            Float::Binary { kind, rd, rn, rm } => self.binary(kind, rd, rn, rm),
+        }
+        Ok(())
+    }
+
+    fn copy(&mut self, rd: FloatReg, rm: FloatReg) {
+        let start = rm.word();
+        self.words.copy_within(start..start + rm.words(), rd.word());
+    }
+
+    fn single(&self, reg: FloatReg) -> f32 {
+        f32::from_bits(self.words[reg.word()])
+    }
+
+    fn value(&self, reg: FloatReg) -> f64 {
+        match reg {
+            FloatReg::S(_) => self.single(reg).into(),
+            FloatReg::D(_) => {
+                let low = u64::from(self.words[reg.word()]);
+                let high = u64::from(self.words[reg.word() + 1]);
+                f64::from_bits(low | (high << 32))
+            }
+        }
+    }
+
+    fn put(&mut self, reg: FloatReg, value: f64) {
+        let i = reg.word();
+        match reg {
+            FloatReg::S(_) => self.words[i] = (value as f32).to_bits(),
+            FloatReg::D(_) => {
+                self.words[i] = value.to_bits() as u32;
+                self.words[i + 1] = (value.to_bits() >> 32) as u32;
+            }
+        }
+    }
+
+    fn transfer(
+        &mut self,
+        load: bool,
+        rd: FloatReg,
+        count: usize,
+        addr: u32,
+        bus: &mut impl Bus,
+    ) -> Result<(), Fault> {
+        // The Cortex-M7 requires word alignment even for a doubleword VLDR.
+        if !addr.is_multiple_of(4) {
+            return Err(if load {
+                Fault::Read(addr)
+            } else {
+                Fault::Write(addr)
+            });
+        }
+        let mut buffer = [0_u8; 128];
+        let data = &mut buffer[..count * 4];
+        let words = &mut self.words[rd.word()..rd.word() + count];
+        if load {
+            bus.read(addr, data)?;
+            for (word, bytes) in words.iter_mut().zip(data.as_chunks::<4>().0) {
+                *word = u32::from_le_bytes(*bytes);
+            }
+        } else {
+            for (word, bytes) in words.iter().zip(data.as_chunks_mut::<4>().0) {
+                *bytes = word.to_le_bytes();
+            }
+            bus.write(addr, data)?;
+        }
+        Ok(())
+    }
+
+    fn binary(&mut self, kind: FloatBinary, rd: FloatReg, rn: FloatReg, rm: FloatReg) {
+        // Single and double must each round at their own width. VMLA rounds
+        // its product separately, whereas VFMA rounds the full expression once.
+        macro_rules! evaluate {
+            ($read:ident, $type:ty) => {{
+                let (a, x, y) = (self.$read(rd), self.$read(rn), self.$read(rm));
+                match kind {
+                    FloatBinary::Mla => a + x * y,
+                    FloatBinary::Mls => a - x * y,
+                    FloatBinary::Nmls => -a + x * y,
+                    FloatBinary::Nmla => -a - x * y,
+                    FloatBinary::Mul => x * y,
+                    FloatBinary::Nmul => -(x * y),
+                    FloatBinary::Add => x + y,
+                    FloatBinary::Sub => x - y,
+                    FloatBinary::Div => x / y,
+                    FloatBinary::Fma => x.mul_add(y, a),
+                    FloatBinary::Fms => (-x).mul_add(y, a),
+                    FloatBinary::MaxNum | FloatBinary::MinNum => {
+                        // A signaling NaN must propagate even if the other operand is numeric.
+                        let quiet_bit = 1 << (<$type>::MANTISSA_DIGITS - 2);
+                        if x.is_nan() && x.to_bits() & quiet_bit == 0 {
+                            <$type>::from_bits(x.to_bits() | quiet_bit)
+                        } else if y.is_nan() && y.to_bits() & quiet_bit == 0 {
+                            <$type>::from_bits(y.to_bits() | quiet_bit)
+                        } else if kind == FloatBinary::MaxNum {
+                            if x == 0.0 && y == 0.0 {
+                                <$type>::from_bits(x.to_bits() & y.to_bits())
+                            } else {
+                                x.max(y)
+                            }
+                        } else if x == 0.0 && y == 0.0 {
+                            <$type>::from_bits(x.to_bits() | y.to_bits())
+                        } else {
+                            x.min(y)
+                        }
+                    }
+                }
+            }};
+        }
+        match rd {
+            FloatReg::S(_) => self.words[rd.word()] = evaluate!(single, f32).to_bits(),
+            FloatReg::D(_) => self.put(rd, evaluate!(value, f64)),
+        }
+    }
+}

@@ -11,6 +11,7 @@ Start with the [toolchain reference](toolchain.md), the
 - Typed IR, optimization levels, per-function policies, native instruction
   selection and register allocation.
 - x86-64 and AArch64 assembly/disassembly, with generated ISA metadata.
+- [Thumb](targets/thumb/README.md) assembly, ELF32 linking and bounded execution.
 - Native object emission, archives, ELF and Mach-O linking, and bounded GNU
   linker-script support.
 - WebAssembly output within its documented freestanding subset.

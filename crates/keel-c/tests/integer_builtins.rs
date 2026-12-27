@@ -93,7 +93,7 @@ fn builtin_capabilities_and_invalid_calls_match_support() {
             .collect();
         assert_eq!(
             values,
-            if target == Target::Wasm32UnknownUnknown {
+            if target.is_freestanding() {
                 vec!["0"; 6]
             } else {
                 vec!["1"; 6]

@@ -1,10 +1,10 @@
 //! Compiler-owned headers are embedded so installed binaries need no source tree
 //! or Clang resource directory. Native libc comes from the target sysroot;
-//! Wasm admits only the explicitly listed freestanding declaration headers.
+//! Thumb and Wasm admit only the explicitly listed freestanding declaration headers.
 use std::path::Path;
 pub const ROOT: &str = "<keel>/include";
 pub fn get_for_target(name: &Path, target: keel_ir::Target) -> Option<&'static str> {
-    if crate::target::TargetProfile::new(target).is_wasm()
+    if target.is_freestanding()
         && !matches!(
             name.to_str()?,
             "stddef.h"

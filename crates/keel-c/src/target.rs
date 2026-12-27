@@ -13,7 +13,7 @@ pub(crate) struct TargetProfile {
 impl TargetProfile {
     pub(crate) const fn new(target: Target) -> Self {
         let layout = match target {
-            Target::Wasm32UnknownUnknown => CDataLayout::WASM32,
+            Target::Thumbv7emNoneEabi | Target::Wasm32UnknownUnknown => CDataLayout::ILP32,
             Target::Aarch64AppleDarwin | Target::Aarch64LinuxGnu | Target::X86_64LinuxGnu => {
                 CDataLayout::NATIVE_LP64
             }
@@ -30,7 +30,7 @@ impl TargetProfile {
     }
 
     pub(crate) const fn is_native(self) -> bool {
-        !self.is_wasm()
+        !self.target.is_freestanding()
     }
 
     pub(crate) const fn is_x86_64(self) -> bool {
@@ -52,7 +52,7 @@ impl TargetProfile {
         )
     }
 
-    /// Whether this compilation uses the 32-bit ILP32 C data model (Wasm32).
+    /// Whether this compilation uses the 32-bit ILP32 C data model.
     pub(crate) const fn is_ilp32(self) -> bool {
         self.layout.pointer_bytes() == 4
     }
@@ -68,17 +68,18 @@ impl TargetProfile {
 
     /// Whether plain `char` is signed by default on this target.
     pub(crate) const fn default_signed_char(self) -> bool {
-        !self.is_aarch64_linux()
+        !self.default_unsigned_wchar()
     }
 
     /// Whether `wchar_t` is unsigned by default on this target.
     pub(crate) const fn default_unsigned_wchar(self) -> bool {
-        self.is_aarch64_linux()
+        (self.has_native_layout() && self.is_aarch64_linux())
+            || matches!(self.target, Target::Thumbv7emNoneEabi)
     }
 
     /// Whether `long double` shares the 64-bit IEEE `double` representation.
     pub(crate) const fn long_double_is_double(self) -> bool {
-        self.is_darwin()
+        self.is_darwin() || matches!(self.target, Target::Thumbv7emNoneEabi)
     }
 
     /// Whether `__int128` is supported in variadic calls and `va_arg`.
@@ -128,7 +129,7 @@ impl TargetProfile {
 
     /// Minimum alignment for large (>= 16-byte) arrays under this data model.
     pub(crate) const fn large_array_align(self, base_align: u64, size: u64) -> u64 {
-        if self.is_ilp32() && size >= 16 {
+        if self.is_ilp32() && !matches!(self.target, Target::Thumbv7emNoneEabi) && size >= 16 {
             if base_align < 16 { 16 } else { base_align }
         } else {
             base_align

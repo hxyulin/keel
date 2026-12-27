@@ -5,9 +5,9 @@ use keel_ir::Target;
 
 pub fn query(name: &str, argument: &str, target: Target) -> u64 {
     let profile = TargetProfile::new(target);
-    // The bounded Wasm profile conservatively advertises no feature/builtin
+    // The freestanding profiles conservatively advertise no feature/builtin
     // capabilities, even where a portable declaration/layout query parses.
-    if profile.is_wasm() {
+    if target.is_freestanding() {
         return 0;
     }
     let arg = argument

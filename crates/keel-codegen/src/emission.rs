@@ -420,7 +420,9 @@ pub(crate) fn compile_with_executor<'module>(
                 aarch64::Output::Structured(program) => Ok(Output::Program(program)),
             }
         }
-        Target::Wasm32UnknownUnknown => unreachable!("validated native target"),
+        Target::Thumbv7emNoneEabi | Target::Wasm32UnknownUnknown => {
+            unreachable!("validated native target")
+        }
     }
 }
 

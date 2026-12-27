@@ -42,6 +42,7 @@ mod stack_frame;
 mod symbols;
 mod sysv;
 mod text;
+pub mod thumb;
 pub mod tuning;
 mod value_bits;
 mod vector;
@@ -56,6 +57,9 @@ use keel_ir::Module;
 pub use keel_ir::Target;
 
 pub(crate) fn require_native_target(target: Target) -> Result<(), &'static str> {
+    if target == Target::Thumbv7emNoneEabi {
+        return Err("Thumb requires the bounded thumb backend");
+    }
     if target == Target::Wasm32UnknownUnknown {
         return Err(
             "unsupported target wasm32-unknown-unknown: native code generation is unavailable",

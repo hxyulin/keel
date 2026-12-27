@@ -348,7 +348,9 @@ fn target_slot(target: Target) -> (usize, &'static str) {
         Target::Aarch64AppleDarwin => (0, "__error"),
         Target::Aarch64LinuxGnu => (1, "__errno_location"),
         Target::X86_64LinuxGnu => (2, "__errno_location"),
-        Target::Wasm32UnknownUnknown => unreachable!("validated PGO target"),
+        Target::Thumbv7emNoneEabi | Target::Wasm32UnknownUnknown => {
+            unreachable!("validated PGO target")
+        }
     }
 }
 

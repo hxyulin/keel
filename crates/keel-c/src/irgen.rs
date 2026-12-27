@@ -198,7 +198,7 @@ impl<'p> Gen<'p> {
             warn_return_type: false,
             warn_implicit_fallthrough: false,
             warnings: Vec::new(),
-            library_builtins: if p.profile().is_wasm() {
+            library_builtins: if p.target.is_freestanding() {
                 crate::LibraryBuiltins::disabled()
             } else {
                 crate::LibraryBuiltins::hosted()
@@ -617,7 +617,7 @@ impl<'p> Gen<'p> {
         if self.lines {
             self.module.debug_language = Some(Language::C11);
         }
-        // Wasm preflight above rejects every section/linkage/lifecycle attribute,
+        // Freestanding preflight above rejects every section/linkage/lifecycle attribute,
         // including unused definitions. This validator describes native objects.
         if self.p.profile().is_native() {
             keel_ir::section::validate_module(&self.module, self.p.target)

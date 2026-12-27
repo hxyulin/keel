@@ -729,14 +729,15 @@ fn preprocess_to<const TRACK: bool, const TOKENS: bool>(
     artifacts: Option<&mut PreprocessArtifacts>,
     direct: Option<&SyncSender<TokenBatch>>,
 ) -> Result<(String, PreprocessStats), Diagnostic> {
-    if options.target == keel_ir::Target::Wasm32UnknownUnknown && options.sysroot.is_some() {
+    if options.target.is_freestanding() && options.sysroot.is_some() {
         return Err(Diagnostic {
             file: path.into(),
             line: 1,
             col: 1,
-            message:
-                "unsupported target wasm32-unknown-unknown: freestanding C sysroot is unavailable"
-                    .into(),
+            message: format!(
+                "unsupported target {}: freestanding C sysroot is unavailable",
+                options.target.triple()
+            ),
         });
     }
     // Reserve an initial chunk for predefined macros and their tokens.
@@ -1950,7 +1951,7 @@ impl<'a, const TRACK: bool, const TOKENS: bool> Preprocessor<'a, TRACK, TOKENS> 
             return;
         }
         self.search_dirs.push(crate::headers::ROOT.into());
-        if self.options.target == keel_ir::Target::Wasm32UnknownUnknown {
+        if self.options.target.is_freestanding() {
             return;
         }
         // With an explicit root, never consult host system include directories.
@@ -3063,9 +3064,7 @@ impl<'a, const TRACK: bool, const TOKENS: bool> Preprocessor<'a, TRACK, TOKENS> 
     }
     fn search_header(&mut self, name: &str, quoted: bool, next: bool) -> Option<Include> {
         let (path, origin) = self.include_stack.last()?;
-        if self.options.target == keel_ir::Target::Wasm32UnknownUnknown
-            && Path::new(name).is_absolute()
-        {
+        if self.options.target.is_freestanding() && Path::new(name).is_absolute() {
             return None;
         }
         if quoted && !next {
@@ -3099,7 +3098,7 @@ impl<'a, const TRACK: bool, const TOKENS: bool> Preprocessor<'a, TRACK, TOKENS> 
                 None
             } else {
                 if builtin {
-                    if self.options.target == keel_ir::Target::Wasm32UnknownUnknown {
+                    if self.options.target.is_freestanding() {
                         continue;
                     }
                     // On Unix, a relative lookup must walk the compiler directory.

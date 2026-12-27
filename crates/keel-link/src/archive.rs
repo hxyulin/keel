@@ -55,6 +55,9 @@ pub fn materialize_thin(
 /// Metadata is always deterministic (zero timestamp/uid/gid, mode 0644).
 /// Index offsets are 32-bit; archives exceeding that representation are rejected.
 pub fn build(inputs: &[Input<'_>], target: Target) -> Result<Vec<u8>> {
+    if target == Target::Thumbv7emNoneEabi {
+        return Err("Thumb archives are unavailable".into());
+    }
     if target == Target::Wasm32UnknownUnknown {
         return Err(
             "unsupported target wasm32-unknown-unknown: native archives are unavailable".into(),

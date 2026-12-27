@@ -6,5 +6,6 @@ pub mod fxhash;
 pub mod leb128;
 pub mod string_table;
 pub mod target;
+pub mod thumb;
 pub mod workers;
 pub use target::Target;

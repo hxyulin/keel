@@ -55,7 +55,9 @@ fn checked_object(m: &Module, target: Target) -> Vec<u8> {
 }
 fn names(target: Target) -> [&'static str; 4] {
     match target {
-        keel_ir::Target::Wasm32UnknownUnknown => panic!("native-only test target"),
+        keel_ir::Target::Thumbv7emNoneEabi | keel_ir::Target::Wasm32UnknownUnknown => {
+            panic!("native-only test target")
+        }
         Target::Aarch64AppleDarwin => [
             "__TEXT,__custom_code",
             "__DATA,__custom_data",
@@ -182,7 +184,9 @@ fn placement_and_retention_diagnose_before_pruning() {
             );
         }
         let bad_names: &[&str] = match target {
-            keel_ir::Target::Wasm32UnknownUnknown => panic!("native-only test target"),
+            keel_ir::Target::Thumbv7emNoneEabi | keel_ir::Target::Wasm32UnknownUnknown => {
+                panic!("native-only test target")
+            }
             Target::X86_64LinuxGnu | Target::Aarch64LinuxGnu => &[
                 ".init_array",
                 ".hash",
@@ -766,7 +770,9 @@ int main(void) {return kept();}
 // does not insert a hole that a C array iterator could mistake for a record.
 fn registration_sources(target: Target) -> [String; 3] {
     let (section, code, alias) = match target {
-        keel_ir::Target::Wasm32UnknownUnknown => panic!("native-only test target"),
+        keel_ir::Target::Thumbv7emNoneEabi | keel_ir::Target::Wasm32UnknownUnknown => {
+            panic!("native-only test target")
+        }
         Target::X86_64LinuxGnu | Target::Aarch64LinuxGnu => {
             ("registry", "plugin_code", "plugin_one")
         }
@@ -797,7 +803,9 @@ static void uncalled(void) {{
 "#
     );
     let bounds = match target {
-        keel_ir::Target::Wasm32UnknownUnknown => panic!("native-only test target"),
+        keel_ir::Target::Thumbv7emNoneEabi | keel_ir::Target::Wasm32UnknownUnknown => {
+            panic!("native-only test target")
+        }
         Target::X86_64LinuxGnu | Target::Aarch64LinuxGnu => {
             r#"
 extern struct Entry __start_registry[], __stop_registry[];
@@ -1063,7 +1071,9 @@ fn elf_c_registration_contributions_reject_incompatible_cross_tu_storage() {
 
 fn tls_source(target: Target) -> String {
     let (data, zero) = match target {
-        keel_ir::Target::Wasm32UnknownUnknown => panic!("native-only test target"),
+        keel_ir::Target::Thumbv7emNoneEabi | keel_ir::Target::Wasm32UnknownUnknown => {
+            panic!("native-only test target")
+        }
         Target::X86_64LinuxGnu | Target::Aarch64LinuxGnu => (".custom_tls", ".custom_tls_zero"),
         Target::Aarch64AppleDarwin => ("__DATA,__custom_tls", "__DATA,__custom_tzero"),
     };
@@ -1158,7 +1168,9 @@ fn tls_template_sections_identity_alignment_retention_and_roundtrip() {
 fn tls_placement_and_redeclarations_diagnose_before_pruning() {
     for target in Target::NATIVE {
         let invalid = match target {
-            keel_ir::Target::Wasm32UnknownUnknown => panic!("native-only test target"),
+            keel_ir::Target::Thumbv7emNoneEabi | keel_ir::Target::Wasm32UnknownUnknown => {
+                panic!("native-only test target")
+            }
             Target::X86_64LinuxGnu | Target::Aarch64LinuxGnu => vec![
                 ".text",
                 ".data",
@@ -1257,7 +1269,9 @@ fn tls_placement_and_redeclarations_diagnose_before_pruning() {
 fn qualified_tls_keeps_template_storage_with_late_attributes() {
     for target in Target::NATIVE {
         let (data, zero) = match target {
-            keel_ir::Target::Wasm32UnknownUnknown => panic!("native-only test target"),
+            keel_ir::Target::Thumbv7emNoneEabi | keel_ir::Target::Wasm32UnknownUnknown => {
+                panic!("native-only test target")
+            }
             Target::X86_64LinuxGnu | Target::Aarch64LinuxGnu => {
                 (".tdata.qualified", ".tbss.qualified")
             }

@@ -8,7 +8,8 @@ fn recognized_and_native_targets_are_distinct() {
             Target::Aarch64AppleDarwin,
             Target::X86_64LinuxGnu,
             Target::Aarch64LinuxGnu,
-            Target::Wasm32UnknownUnknown
+            Target::Wasm32UnknownUnknown,
+            Target::Thumbv7emNoneEabi,
         ]
     );
     assert_eq!(
@@ -50,6 +51,10 @@ fn recognized_and_native_targets_are_distinct() {
 fn layout_is_explicit_and_host_defaults_stay_native() {
     const WASM: DataLayout = DataLayout::for_target(Target::Wasm32UnknownUnknown);
     assert_eq!(WASM, DataLayout::WASM32);
+    assert_eq!(
+        DataLayout::for_target(Target::Thumbv7emNoneEabi),
+        DataLayout::ILP32
+    );
     assert_eq!((WASM.pointer_bytes(), WASM.pointer_align()), (4, 4));
     for target in Target::NATIVE {
         assert_eq!(DataLayout::for_target(target), DataLayout::NATIVE64);

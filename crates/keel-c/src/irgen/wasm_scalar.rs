@@ -3,12 +3,12 @@ use super::*;
 use crate::ast_visit::{Visitor, walk_expr, walk_stmt};
 
 fn reject(loc: Loc, family: &str) -> Error {
-    Error::new(loc, format!("wasm32 freestanding profile rejects {family}"))
+    Error::new(loc, format!("32-bit freestanding profile rejects {family}"))
 }
 
 fn integer(ty: &Ty) -> bool {
     ty.int_kind()
-        .is_some_and(|k| k.size_with_layout(CDataLayout::WASM32) <= 8)
+        .is_some_and(|k| k.size_with_layout(CDataLayout::ILP32) <= 8)
 }
 
 /// Integers up to 64 bits, `float` and `double`.
@@ -16,7 +16,7 @@ fn arithmetic(ty: &Ty) -> bool {
     integer(ty) || matches!(ty, Ty::Float | Ty::Double)
 }
 
-/// The wasm32 C ABI passes arithmetic values and pointers directly.
+/// Backends can further restrict which scalar types cross a call boundary.
 fn signature(fty: &FuncTy, loc: Loc) -> R<()> {
     if !fty.has_prototype() || fty.variadic {
         return Err(reject(loc, "unprototyped/variadic signatures"));
@@ -190,7 +190,8 @@ impl Gen<'_> {
                         Some(Const::Addr(base, addend)) if matches!(expr.ty, Ty::Ptr(_)) => {
                             let target_size = match base {
                                 Base::Global(id)
-                                    if self.p.globals[id].defined
+                                    if (self.p.globals[id].defined
+                                        || self.p.target == keel_ir::Target::Thumbv7emNoneEabi)
                                         && !matches!(self.p.globals[id].ty, Ty::Func(_)) =>
                                 {
                                     self.types().size(&self.p.globals[id].ty)
@@ -245,14 +246,15 @@ impl Gen<'_> {
                 return Err(reject(Loc::default(), "file-scope compound literals"));
             }
             if let Ty::Func(fty) = g.ty {
-                // An undefined function becomes a Wasm import from `env`.
                 signature(fty, Loc::default())?;
             } else {
-                if !g.defined {
+                if !g.defined && self.p.target != keel_ir::Target::Thumbv7emNoneEabi {
                     return Err(reject(Loc::default(), "external data"));
                 }
                 self.private_storage(&g.ty, &mut Vec::new())?;
-                self.private_data(g)?;
+                if g.defined {
+                    self.private_data(g)?;
+                }
             }
             if g.thread_local
                 || g.returns_twice

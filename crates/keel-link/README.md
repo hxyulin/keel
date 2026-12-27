@@ -1,15 +1,45 @@
 # keel-link
 
-Native linkers that take input bytes and return an executable image: arm64
-Mach-O through `link` in `lib.rs`, and x86-64 and AArch64 Linux ELF through
-`elf::link`. `link_objects` also consumes owned AArch64 Darwin linker/cache units from
+Keel links arm64 Mach-O through `link`, x86-64 and AArch64 Linux ELF through
+`elf::link`, and bare-metal Thumb ELF32 through `thumb::link`.
+`link_objects` also consumes owned AArch64 Darwin linker/cache units from
 keel-asm, moving their payloads without Mach-O encoding or parsing.
-Neither reads the filesystem; the driver reads inputs and installs
-the output. The contracts are in the [Mach-O](../../docs/linking/macho.md),
+The driver reads inputs and installs the output. The linkers work on bytes.
+The contracts are in the [Mach-O](../../docs/linking/macho.md),
 [ELF](../../docs/linking/elf.md), [GNU script](../../docs/linking/gnu-scripts.md)
 and [archive](../../docs/linking/archives.md) references.
 
-## ELF phases
+## Thumb ELF32
+
+`thumb::link(objects, entry, base)` links little-endian Arm EABI5 objects.
+Each input can contribute one `.text`, `.data` and `.bss` section. Code starts
+at `base`, which must satisfy the input code alignments. Every nonempty
+`.text` starts with a `$t` mapping symbol. Alignment padding uses Thumb NOPs.
+The entry names a global Thumb function. The linker retains mapping symbols,
+local and global definitions, and the Thumb state bit in function pointers.
+An explicitly typed import requires a definition of the same type. Untyped
+imports can refer to either code or data.
+
+The first load segment contains read-only executable code. A second, writable
+segment is present when RAM is needed. Initialized data starts at
+`thumb::RAM_BASE` (0x20000000). BSS follows at its required alignment.
+The loader copies `p_filesz` bytes and zeros the remaining memory through
+`p_memsz`. The segment never includes a stack. Alignments up to 64 KiB are
+supported. The code and writable segments must be disjoint.
+
+The supported [Arm ELF relocations](https://github.com/ARM-software/abi-aa/blob/main/aaelf32/aaelf32.rst)
+use REL addends. Direct `BL` calls use `R_ARM_THM_CALL` with an implicit
+addend of -4 and a signed 25-bit displacement. `R_ARM_THM_MOVW_ABS_NC` and
+`R_ARM_THM_MOVT_ABS` patch the address halves in matching instructions.
+`R_ARM_ABS32` resolves a word in `.data`.
+
+The linker rejects unknown ELF section types, including experimental CREL,
+to avoid skipping call relocations. Other relocations, weak symbols, literal
+pools, A32 code, archives, unwind sections and linker scripts are unsupported.
+The caller supplies compatible instruction sets and calling conventions. The
+linker does not merge Arm attributes or generate a reset vector.
+
+## Linux ELF phases
 
 `elf::link_prepared` runs these phases in order, each a named function:
 
@@ -48,3 +78,4 @@ links (`-r`) take `relocatable.rs`.
 | `archive.rs` | Deterministic static archives for both formats |
 | `elf.rs`, `elf/` | ELF linker, with the phases above |
 | `elf_selection.rs` | Ordered archive selection for ELF |
+| `thumb.rs` | Thumb ELF32 layout, call relocation and image writing |

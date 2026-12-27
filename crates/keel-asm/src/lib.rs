@@ -1,10 +1,10 @@
-//! Native AArch64 Mach-O/Linux ELF and x86-64 Linux ELF assemblers.
+//! Native AArch64, Thumb and x86-64 assemblers.
 //!
 //! The root API targets AArch64; [`x86`] assembles Intel and AT&T source and
 //! structured x86 programs, and also writes AArch64 ELF objects through the
-//! shared ELF writer. See the crate README for a module map.
+//! shared ELF writer. [`thumb`] emits Arm ELF32 from a subset of unified Thumb syntax.
 //!
-//! Instruction bit layouts come from Arm's machine-readable specification.
+//! AArch64 instruction bit layouts come from Arm's machine-readable specification.
 //! Syntax, operand transformations, and object layout are implemented here.
 //! DWARF 4 line tables, debug data, and ordinary call-frame directives are
 //! supported, including Darwin exception personality/LSDA references.
@@ -17,6 +17,7 @@ mod fxhash;
 mod generated;
 mod macho;
 mod parser;
+pub mod thumb;
 mod unit;
 pub mod x86;
 
@@ -1262,7 +1263,9 @@ impl ObjectAssembler {
             Target::Aarch64AppleDarwin => ObjectBackend::MachO(ProgramAssembler::new(aarch64)),
             Target::Aarch64LinuxGnu => ObjectBackend::Aarch64Elf(ElfProgramAssembler::new(aarch64)),
             Target::X86_64LinuxGnu => ObjectBackend::X86Elf(x86::ProgramAssembler::new(x86)),
-            Target::Wasm32UnknownUnknown => return Err(unsupported_target(target)),
+            Target::Thumbv7emNoneEabi | Target::Wasm32UnknownUnknown => {
+                return Err(unsupported_target(target));
+            }
         }))
     }
 
@@ -1319,7 +1322,7 @@ impl ObjectAssembler {
 }
 
 /// Assemble source for `target` with default ISA features: Apple or GNU
-/// AArch64 syntax, or Intel syntax for x86-64.
+/// AArch64 syntax, unified syntax for Thumb, or Intel syntax for x86-64.
 ///
 /// # Errors
 /// Returns an assembly error, or an error for a target without a native
@@ -1329,6 +1332,7 @@ pub fn assemble_source_for(target: Target, source: &str) -> Result<Vec<u8>, Erro
         Target::Aarch64AppleDarwin => assemble_object(source),
         Target::Aarch64LinuxGnu => assemble_elf_object(source),
         Target::X86_64LinuxGnu => x86::assemble_object(source),
+        Target::Thumbv7emNoneEabi => thumb::assemble(source),
         Target::Wasm32UnknownUnknown => Err(unsupported_target(target)),
     }
 }
@@ -1336,8 +1340,8 @@ pub fn assemble_source_for(target: Target, source: &str) -> Result<Vec<u8>, Erro
 /// Assemble one structured program for `target` with default ISA features.
 ///
 /// # Errors
-/// Returns an assembly error, or an error for a target without a native
-/// object format (wasm32).
+/// Returns an assembly error, or an error for a target without structured
+/// assembly support (Thumb or wasm32).
 pub fn assemble_program_for(
     target: Target,
     program: &keel_asm_ir::Program,
@@ -1346,6 +1350,6 @@ pub fn assemble_program_for(
         Target::Aarch64AppleDarwin => assemble_program_object(program, TargetFeatures::default()),
         Target::Aarch64LinuxGnu => assemble_elf_program_object(program, TargetFeatures::default()),
         Target::X86_64LinuxGnu => x86::assemble_program_object(program),
-        Target::Wasm32UnknownUnknown => Err(unsupported_target(target)),
+        Target::Thumbv7emNoneEabi | Target::Wasm32UnknownUnknown => Err(unsupported_target(target)),
     }
 }

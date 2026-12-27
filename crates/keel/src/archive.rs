@@ -12,6 +12,9 @@ pub(crate) fn parse(args: &[String]) -> Result<(Target, PathBuf, Vec<String>), S
         match arg.as_str() {
             "--target" => {
                 let parsed = parse_target(args.next().ok_or("--target requires a target triple")?)?;
+                if parsed == Target::Thumbv7emNoneEabi {
+                    return Err("Thumb archives are unavailable".into());
+                }
                 if parsed == Target::Wasm32UnknownUnknown {
                     return Err("unsupported target wasm32-unknown-unknown: native archives are unavailable".into());
                 }

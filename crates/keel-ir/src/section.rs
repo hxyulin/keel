@@ -124,6 +124,9 @@ impl SectionName {
         let name = self.as_str();
         let placement = self.initialized_storage(placement);
         match target {
+            crate::Target::Thumbv7emNoneEabi => {
+                return Err("explicit section placement is unavailable on Thumb");
+            }
             crate::Target::Wasm32UnknownUnknown => {
                 return Err(
                     "unsupported target wasm32-unknown-unknown: native sections are unavailable",
@@ -323,11 +326,11 @@ pub fn validate_module(module: &crate::Module, target: crate::Target) -> Result<
     if !module.assembly.is_empty() && target != crate::Target::X86_64LinuxGnu {
         return Err("module assembly requires the native x86-64 Linux backend".into());
     }
-    if target == crate::Target::Wasm32UnknownUnknown {
-        return Err(
-            "unsupported target wasm32-unknown-unknown: native module sections are unavailable"
-                .into(),
-        );
+    if target.is_freestanding() {
+        return Err(format!(
+            "unsupported target {}: native module sections are unavailable",
+            target.triple()
+        ));
     }
     let mut seen = std::collections::BTreeMap::new();
     let mut check =

@@ -99,6 +99,7 @@ This can select much of the workspace for shared IR or assembler changes.
 | --- | --- |
 | `assembler` | `keel-asm-ir`, `keel-asm` |
 | `decoder` | `keel-disasm` |
+| `thumb-interp` | `keel-thumb-interp` |
 | `linker` | `keel-link` |
 | `object` | `keel-object` |
 | `suite-rust` | `keel-suite` |

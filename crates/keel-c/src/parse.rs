@@ -964,11 +964,7 @@ impl<'a> Parser<'a> {
             warnings: Vec::new(),
             unused_globals: language.unused.track_globals().then(Default::default),
             unused_typedefs: language.unused.local_typedefs.then(Default::default),
-            c_layout: if target == Target::Wasm32UnknownUnknown {
-                CDataLayout::WASM32
-            } else {
-                CDataLayout::NATIVE_LP64
-            },
+            c_layout: crate::target::TargetProfile::new(target).layout,
             va_list_tag: None,
             x86_features: None,
             max_atomic: crate::predefined::max_atomic_size(target, None),
@@ -986,7 +982,7 @@ impl<'a> Parser<'a> {
             .language
             .character_types
             .plain_char_signed
-            .unwrap_or(self.target != Target::Aarch64LinuxGnu);
+            .unwrap_or_else(|| self.profile().default_signed_char());
         Ty::Int(if signed {
             IntKind::Char
         } else {
@@ -997,9 +993,7 @@ impl<'a> Parser<'a> {
     pub(crate) fn wide_char(&self) -> Ty<'a> {
         if self.language.character_types.short_wchar {
             Ty::Int(IntKind::UShort)
-        } else if self.c_layout == CDataLayout::NATIVE_LP64
-            && self.target == Target::Aarch64LinuxGnu
-        {
+        } else if self.profile().default_unsigned_wchar() {
             UINT
         } else {
             INT
@@ -1092,7 +1086,7 @@ impl<'a> Parser<'a> {
     /// the next stack argument, and the save area. Being an array, it
     /// decays to a pointer when passed, and a `va_list` parameter is one.
     fn va_list(&mut self) -> Ty<'a> {
-        if self.profile().is_wasm() {
+        if self.target.is_freestanding() {
             // Declaration-only: do not borrow a native variadic representation.
             return Ty::Opaque(&OpaqueTy {
                 name: "__builtin_va_list",

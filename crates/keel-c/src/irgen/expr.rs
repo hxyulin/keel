@@ -556,6 +556,23 @@ impl<'g, 'p, 'f> FnGen<'g, 'p, 'f> {
                 let (x, y) = (self.val(a)?, self.val(b)?);
                 let x = self.b.ins().convert(ConvertOp::PtrToInt, Type::I64, x);
                 let y = self.b.ins().convert(ConvertOp::PtrToInt, Type::I64, y);
+                if self.g.p.target == keel_ir::Target::Thumbv7emNoneEabi {
+                    // The magnitude in bytes can exceed INT_MAX even when
+                    // the signed distance in elements fits ptrdiff_t.
+                    let x = self.b.ins().trunc(Type::I32, x);
+                    let y = self.b.ins().trunc(Type::I32, y);
+                    let bytes = self.b.ins().isub(x, y);
+                    if *size <= 1 {
+                        return Ok(Some(bytes));
+                    }
+                    let negative = self.b.ins().icmp(IntCC::Ult, x, y);
+                    let reverse = self.b.ins().ineg(bytes);
+                    let magnitude = self.b.ins().select(negative, reverse, bytes);
+                    let stride = self.b.ins().iconst(Type::I32, *size as i32 as i64);
+                    let elements = self.b.ins().udiv(magnitude, stride);
+                    let negated = self.b.ins().ineg(elements);
+                    return Ok(Some(self.b.ins().select(negative, negated, elements)));
+                }
                 let d = self.b.ins().isub(x, y);
                 // The difference is an exact multiple of the size.
                 let difference = if *size <= 1 {

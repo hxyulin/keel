@@ -63,7 +63,7 @@ fn assemble(m: &Module, target: Target) -> Vec<u8> {
             .unwrap();
             asm.finish().unwrap()
         }
-        Target::Wasm32UnknownUnknown => unreachable!(),
+        Target::Thumbv7emNoneEabi | Target::Wasm32UnknownUnknown => unreachable!(),
     };
     assert_eq!(typed, chunked, "typed/chunked {target:?}");
     typed

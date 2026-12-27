@@ -1,10 +1,11 @@
-//! Native little-endian AArch64 decoding from the checked-in Arm inventory.
+//! Native little-endian AArch64, [Thumb](thumb) and [x86-64](x86) disassembly.
 //!
-//! Inventory recognition is separate from assembly formatting and architectural
+//! AArch64 inventory recognition is separate from assembly formatting and architectural
 //! validity. Feature predicates assume all listed features are present. Reserved
 //! operand combinations not expressed by inventory conditions may still match.
 mod format;
 mod generated;
+pub mod thumb;
 pub mod x86;
 
 use std::sync::LazyLock;

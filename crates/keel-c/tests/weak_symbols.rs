@@ -557,7 +557,9 @@ int function(void) { return 1; }
     fs::write(dir.join("truth.c"), src).unwrap();
     for target in Target::NATIVE {
         let triple = match target {
-            keel_ir::Target::Wasm32UnknownUnknown => panic!("native-only test target"),
+            keel_ir::Target::Thumbv7emNoneEabi | keel_ir::Target::Wasm32UnknownUnknown => {
+                panic!("native-only test target")
+            }
             Target::Aarch64AppleDarwin => "arm64-apple-macos11",
             Target::Aarch64LinuxGnu => "aarch64-unknown-linux-gnu",
             Target::X86_64LinuxGnu => "x86_64-unknown-linux-gnu",

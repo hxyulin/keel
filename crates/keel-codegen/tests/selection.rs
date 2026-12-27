@@ -222,7 +222,9 @@ fn duplicate_immediate_operand_keeps_its_register_definition() {
                 return None;
             }
             let initialized = match target {
-                keel_ir::Target::Wasm32UnknownUnknown => panic!("native-only test target"),
+                keel_ir::Target::Thumbv7emNoneEabi | keel_ir::Target::Wasm32UnknownUnknown => {
+                    panic!("native-only test target")
+                }
                 Target::Aarch64AppleDarwin | Target::Aarch64LinuxGnu => {
                     *definition == "movz"
                         && operands.len() == 2

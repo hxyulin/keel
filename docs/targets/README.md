@@ -10,6 +10,7 @@ of them.
 | --- | --- |
 | x86-64 Linux | [Assembly, compiler and system APIs](x86_64/README.md) |
 | AArch64 | [Native toolchain and Linux support](aarch64/README.md), [assembler](aarch64/assembler.md) |
+| ARMv7E-M Thumb | [Freestanding C, assembly, ELF32 linking and execution](thumb/README.md) |
 | WebAssembly | [Freestanding wasm32 commands and limits](wasm/README.md) |
 
 ## Supported families

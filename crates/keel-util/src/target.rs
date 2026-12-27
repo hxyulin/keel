@@ -13,15 +13,18 @@ pub enum Target {
     Aarch64LinuxGnu,
     /// Freestanding wasm32, compiled by `keel-wasm` rather than the native backends.
     Wasm32UnknownUnknown,
+    /// Bare-metal ARMv7E-M with the base AAPCS32 calling convention.
+    Thumbv7emNoneEabi,
 }
 
 impl Target {
     /// All recognized targets, including targets with unavailable public pipelines.
-    pub const ALL: [Target; 4] = [
+    pub const ALL: [Target; 5] = [
         Target::Aarch64AppleDarwin,
         Target::X86_64LinuxGnu,
         Target::Aarch64LinuxGnu,
         Target::Wasm32UnknownUnknown,
+        Target::Thumbv7emNoneEabi,
     ];
 
     /// Targets supported by the native code generators and native C frontend.
@@ -36,6 +39,11 @@ impl Target {
         ("x86_64-linux-gnu", Target::X86_64LinuxGnu),
         ("aarch64-linux-gnu", Target::Aarch64LinuxGnu),
     ];
+
+    /// Whether the target uses the bounded, freestanding C frontend.
+    pub const fn is_freestanding(self) -> bool {
+        matches!(self, Self::Wasm32UnknownUnknown | Self::Thumbv7emNoneEabi)
+    }
 
     /// The machine this program runs on, if keel supports it.
     pub fn host() -> Option<Target> {
@@ -56,6 +64,7 @@ impl Target {
             Target::Aarch64AppleDarwin => "aarch64-apple-darwin",
             Target::X86_64LinuxGnu => "x86_64-unknown-linux-gnu",
             Target::Aarch64LinuxGnu => "aarch64-unknown-linux-gnu",
+            Target::Thumbv7emNoneEabi => "thumbv7em-none-eabi",
             Target::Wasm32UnknownUnknown => "wasm32-unknown-unknown",
         }
     }

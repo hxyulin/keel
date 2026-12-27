@@ -1,4 +1,5 @@
-//! Native executable linkers: arm64 Mach-O (`link`) and x86-64/AArch64 ELF (`elf::link`).
+//! Native executable linkers for arm64 Mach-O ([`link`]), x86-64 and AArch64 Linux ELF
+//! ([`elf::link`]), and bare-metal Thumb ELF32 ([`thumb::link`]).
 //! See docs/linking/macho.md and docs/linking/elf.md.
 //! `link` returns an unsigned executable image. `write_signed` and `link_signed`
 //! produce linker ad-hoc signatures in process on any host and install atomically.
@@ -10,6 +11,7 @@ mod fx;
 mod macho;
 mod parallel;
 pub mod tbd;
+pub mod thumb;
 
 pub use macho::{
     DebugObject, Executable, JitOutput, JitSegment, JitSymbols, Library, LinkArtifacts, LiveImport,

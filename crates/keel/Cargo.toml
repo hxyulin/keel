@@ -31,6 +31,7 @@ keel-jit = { path = "../keel-jit" }
 keel-object = { path = "../keel-object" }
 keel-util = { path = "../keel-util" }
 keel-disasm = { path = "../keel-disasm" }
+keel-thumb-interp = { path = "../keel-thumb-interp" }
 object = { version = "0.36", default-features = false, features = ["read", "std"] }
 
 # The v2 allocator retains fewer anonymous huge pages across compiler workers.
@@ -44,7 +45,7 @@ mimalloc = { version = "0.1.52", optional = true }
 libc = "0.2"
 
 [dev-dependencies]
-object = { version = "0.36", default-features = false, features = ["read", "std"] }
+object = { version = "0.36", default-features = false, features = ["read", "std", "write_std"] }
 keel-test-support = { path = "../keel-test-support" }
 
 [lints]

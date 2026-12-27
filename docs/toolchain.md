@@ -45,7 +45,8 @@ too.
 | `keel opt` | `.keel` IR, one or several | optimized IR |
 | `keel passes` | | list of optimizer passes |
 | `keel asm` | `.s` | object file(s) |
-| `keel disasm` | AArch64 or x86-64 Mach-O/ELF | assembly listing |
+| `keel disasm` | Thumb ELF32, AArch64 or x86-64 Mach-O/ELF | assembly listing |
+| `keel emulate` | [Thumb ELF32 executable](targets/thumb/README.md) | breakpoint and register state |
 | `keel archive` | `.o` | static archive |
 | `keel link` | `.o`, `.a`, `.so` | executable |
 | `keel run` | `.c`, `.i`, `.o`, `.a` (arm64 macOS) | runs the program in process |
@@ -356,6 +357,11 @@ keel cc --target x86_64-unknown-linux-gnu --cpu-level v2 --emit-object hello.c -
 clang hello.o -o hello          # or: keel link --system hello.o -o hello
 ```
 
+**Bare-metal Thumb** (`--target thumbv7em-none-eabi`) accepts freestanding
+integer C and unified assembly. Compile each file separately and supply a
+Thumb entry point. The [Thumb guide](targets/thumb/README.md) shows how to
+link the objects, inspect the ELF and run it with `keel emulate`.
+
 ## Assembler
 
 ```sh
@@ -387,7 +393,17 @@ keel disasm executable -o listing.txt
 The file selects the architecture. The listing includes addresses, original
 bytes and symbol labels. Relocations are not applied or symbolized. AArch64
 uses `.inst` for unsupported formatting. x86 stops at an unknown instruction
-and prints the rest of that section as bytes. See the
+and prints the rest of that section as bytes.
+
+For little-endian Arm ELF32, the CLI decodes Thumb and Thumb-2 in ranges
+marked by `$t` mapping symbols. It displays literal pools (`$d`), A32 code
+(`$a`), unmarked ranges and truncated instructions as bytes. Keep mapping
+symbols when linking firmware. Stripping them removes the distinction between
+code and embedded data.
+
+Thumb listings track conditions across IT blocks. Unsupported complete
+encodings appear as `.inst.n` or `.inst.w` with their original width. The
+disassembler can therefore resume at the next instruction. See the
 [API and limits](../crates/keel-disasm/README.md).
 
 ## Linking and archives

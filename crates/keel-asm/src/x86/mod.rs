@@ -1,7 +1,7 @@
 //! Native x86-64 instruction encoding, relaxation, sizing, and ELF assembly facade.
 //!
-//! Shared ELF section, symbol, DWARF, CFI, and object-writing infrastructure
-//! lives in [`crate::elf`]; this module owns x86-64 encoding/relaxation and
+//! The AArch64 and x86-64 assemblers share ELF object and debug support in
+//! `crate::elf`. This module owns x86-64 encoding and relaxation and
 //! re-exports the x86-64 ELF assembly API for backwards compatibility.
 pub(crate) mod chunk;
 pub(crate) mod encode;

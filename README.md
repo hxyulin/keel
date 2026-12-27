@@ -58,8 +58,9 @@ Each stage is a separate command, so a build can start or stop anywhere:
 | `keel cc` | C | Keel IR, assembly, object or WebAssembly |
 | `keel opt` | Keel IR | Keel IR; `-p gvn,dce` runs chosen passes |
 | `keel compile` | Keel IR | Assembly or object |
-| `keel asm` | AArch64 or x86-64 assembly | Object |
-| `keel disasm` | Object | Assembly |
+| `keel asm` | AArch64, Thumb or x86-64 assembly | Object |
+| `keel disasm` | Object or Thumb executable | Assembly |
+| [`keel emulate`](docs/targets/thumb/README.md) | Thumb ELF32 executable | Breakpoint and register state |
 | `keel archive` | Objects | Static archive |
 | `keel link` | Objects and archives | Executable |
 

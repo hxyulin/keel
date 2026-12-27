@@ -1286,10 +1286,13 @@ impl<'a> Parser<'a> {
                         }
                     },
                     Target::X86_64LinuxGnu | Target::Aarch64LinuxGnu => &text,
-                    Target::Wasm32UnknownUnknown => {
+                    Target::Thumbv7emNoneEabi | Target::Wasm32UnknownUnknown => {
                         return Err(Error::new(
                             self.loc(),
-                            "unsupported target wasm32-unknown-unknown: asm labels are unavailable",
+                            format!(
+                                "unsupported target {}: asm labels are unavailable",
+                                self.target.triple()
+                            ),
                         ));
                     }
                 };
