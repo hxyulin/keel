@@ -130,6 +130,43 @@ impl Fpu {
                     rounded as u32
                 };
             }
+            Float::Fixed {
+                reg,
+                to_fixed: true,
+                signed,
+                bits,
+                fraction,
+            } => {
+                // Scaling is exact. Casts truncate and saturate as in ToInt above.
+                let scaled = self.value(reg) * (1_u64 << fraction) as f64;
+                let value = match (signed, bits) {
+                    (true, 16) => i64::from(scaled as i16) as u64,
+                    (true, _) => i64::from(scaled as i32) as u64,
+                    (false, 16) => u64::from(scaled as u16),
+                    (false, _) => u64::from(scaled as u32),
+                };
+                // The result is extended to the full register, including a D register.
+                self.words[reg.word()] = value as u32;
+                if reg.words() == 2 {
+                    self.words[reg.word() + 1] = (value >> 32) as u32;
+                }
+            }
+            Float::Fixed {
+                reg,
+                to_fixed: false,
+                signed,
+                bits,
+                fraction,
+            } => {
+                let word = self.words[reg.word()];
+                let value = match (signed, bits) {
+                    (true, 16) => f64::from(word as i16),
+                    (true, _) => f64::from(word as i32),
+                    (false, 16) => f64::from(word as u16),
+                    (false, _) => f64::from(word),
+                };
+                self.put(reg, value / (1_u64 << fraction) as f64);
+            }
             Float::Compare { rd, rm, .. } => {
                 // DDI 0403E.e FPCompare. Only VMRS publishes this result to APSR.
                 let relation = self

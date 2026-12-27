@@ -138,6 +138,7 @@ Exception entry and exception return both set the event bit.
 ## Floating point and limits
 
 FPv5-D16 uses round-to-nearest-even arithmetic and gradual underflow.
+Conversions to integers and to 16- or 32-bit fixed point saturate.
 Comparison flags reach the integer flags through VMRS. NaN payloads follow
 host arithmetic. FPSCR exception status, traps and alternate control modes
 are outside this model. Instruction counts do not represent cycle timing.

@@ -112,6 +112,14 @@ pub enum Float {
         signed: bool,
         truncate: bool,
     },
+    /// Convert in place between floating point and a 16- or 32-bit fixed-point value.
+    Fixed {
+        reg: FloatReg,
+        to_fixed: bool,
+        signed: bool,
+        bits: u8,
+        fraction: u8,
+    },
     Unary {
         kind: FloatUnary,
         rd: FloatReg,
@@ -217,6 +225,17 @@ pub(super) fn decode(first: u16, second: u16) -> Option<Float> {
                     rm: index(vm, m)?,
                     signed: vn == 13,
                     truncate: n != 0,
+                });
+            }
+            // Arm DDI 0403E.e §A7.7.226. A 16-bit value with a negative fraction is unpredictable.
+            10 | 11 | 14 | 15 => {
+                let bits = if n == 0 { 16 } else { 32 };
+                return Some(Float::Fixed {
+                    reg: index(vd, d)?,
+                    to_fixed: vn & 4 != 0,
+                    signed: vn & 1 == 0,
+                    bits,
+                    fraction: bits.checked_sub(2 * vm + m)?,
                 });
             }
             _ => {}
@@ -386,6 +405,21 @@ impl Float {
                 let int = if signed { "s32" } else { "u32" };
                 let name = if truncate { "vcvt" } else { "vcvtr" };
                 format!("{name}.{int}.{} s{sd}, {rm}", rm.size())
+            }
+            Self::Fixed {
+                reg,
+                to_fixed,
+                signed,
+                bits,
+                fraction,
+            } => {
+                let fixed = format!("{}{bits}", if signed { 's' } else { 'u' });
+                let (to, from) = if to_fixed {
+                    (fixed.as_str(), reg.size())
+                } else {
+                    (reg.size(), fixed.as_str())
+                };
+                format!("vcvt.{to}.{from} {reg}, {reg}, #{fraction}")
             }
             Self::Convert { rd, rm } => format!("vcvt.{}.{} {rd}, {rm}", rd.size(), rm.size()),
             Self::Compare { rd, rm, signaling } => {

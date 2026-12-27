@@ -87,6 +87,61 @@ fn double_conversions_truncate_or_round_and_saturate() {
 }
 
 #[test]
+fn fixed_point_conversions_truncate_saturate_and_extend_to_the_whole_register() {
+    for (value, expected) in [
+        // s32 with 12 fraction bits, u16 with 15, then s16 with 7 widened to 64 bits.
+        (-1.5_f32, [-6144_i32 as u32, 0, -192_i32 as u32, u32::MAX]),
+        (0.000_4, [1, 13, 0, 0]),
+        (-0.000_4, [-1_i32 as u32, 0, 0, 0]),
+        (1e9, [i32::MAX as u32, 0xffff, 0x7fff, 0]),
+        (
+            f32::NEG_INFINITY,
+            [i32::MIN as u32, 0, 0xffff_8000, u32::MAX],
+        ),
+        (f32::NAN, [0; 4]),
+    ] {
+        let cpu = run(
+            &[
+                0xedd1, 0x7a00, // vldr s15, [r1]
+                0xeeb0, 0x3a67, // vmov.f32 s6, s15
+                0xeeb7, 0x4ae7, // vcvt.f64.f32 d4, s15
+                0xeefe, 0x7aca, // vcvt.s32.f32 s15, s15, #12
+                0xeebf, 0x3a60, // vcvt.u16.f32 s6, s6, #15
+                0xeebe, 0x4b64, // vcvt.s16.f64 d4, d4, #7
+                0xee17, 0x0a90, // vmov r0, s15
+                0xee13, 0x1a10, // vmov r1, s6
+                0xec53, 0x2b14, // vmov r2, r3, d4
+            ],
+            &mut value.to_le_bytes(),
+        );
+        assert_eq!(cpu.registers()[..4], expected, "{value}");
+    }
+}
+
+#[test]
+fn fixed_point_inputs_ignore_the_unused_high_half_and_round_once() {
+    let mut values = [0x00ff_ffff_u32, 0x1234_8000].map(u32::to_le_bytes);
+    let cpu = run(
+        &[
+            0xed91, 0x4b00, // vldr d4, [r1] loads s8 and s9
+            0xeef0, 0x7a64, // vmov.f32 s15, s9
+            0xeef0, 0x3a44, // vmov.f32 s7, s8
+            0xeefa, 0x4a40, // vcvt.f32.s16 s9, s9, #16
+            0xeefb, 0x7a66, // vcvt.f32.u16 s15, s15, #3
+            0xeefa, 0x3ae0, // vcvt.f32.s32 s7, s7, #31
+            0xee14, 0x0a90, // vmov r0, s9
+            0xee17, 0x1a90, // vmov r1, s15
+            0xee13, 0x2a90, // vmov r2, s7
+        ],
+        values.as_flattened_mut(),
+    );
+    assert_eq!(
+        cpu.registers()[..3],
+        [-0.5_f32, 4096.0, 16_777_215.0 / 2_147_483_648.0].map(f32::to_bits)
+    );
+}
+
+#[test]
 fn numeric_min_and_max_distinguish_signed_zero_and_unordered_comparisons() {
     let negative_zero = (-0.0_f32).to_bits();
     let one = 1.0_f32.to_bits();
