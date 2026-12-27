@@ -462,6 +462,40 @@ block1:
 }
 
 #[test]
+fn a_forwarded_pointer_can_write_back_into_the_same_stack_slot() {
+    use keel_ir_interp::{Interpreter, Outcome, Val};
+
+    // The address of the overlapping store is recorded before v3 folds to v1.
+    let source = "func @f(i64) -> i64 {
+ ss0 = stack_slot 16, align 8
+ ss1 = stack_slot 8, align 8
+block0(v0: i64):
+ v1 = stack_addr ss0
+ v2 = stack_addr ss1
+ store notrap v1, v2
+ v3 = load.ptr notrap v2
+ v4 = iconst.i64 4
+ v5 = ptradd v3, v4
+ store notrap v0, v1
+ store notrap v0, v5
+ v6 = load.i64 notrap v1
+ return v6
+}";
+    for passes in [&[][..], &["memory-forward"], &["load-reuse"]] {
+        let mut module = keel_ir::parse(source).unwrap();
+        keel_opt::run_passes(&mut module, passes).unwrap();
+        keel_ir::verify_module(&module).unwrap();
+        let mut interpreter = Interpreter::for_function(&module.functions[0]);
+        let result = interpreter.call("f", &[Val::I64(0x1122_3344_5566_7788)]);
+        assert_eq!(
+            result,
+            Outcome::Return(vec![Val::I64(0x5566_7788_5566_7788)]),
+            "{passes:?}: {module}"
+        );
+    }
+}
+
+#[test]
 fn restrict_only_retains_disjoint_eligible_roots() {
     for (contract, expected) in [
         (" restrict_params(0, 1)", 1),

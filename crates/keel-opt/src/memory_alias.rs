@@ -245,8 +245,15 @@ impl AliasInfo {
         if self.restricted.contains(&a.root) && self.restricted.contains(&b.root) {
             return false;
         }
-        // The roots differ, so these are different slots.
-        slot_containing(func, a, a_bytes).is_none() || slot_containing(func, b, b_bytes).is_none()
+        // Forwarding a pointer load can make two previously distinct roots
+        // resolve to the same slot after the address table was built.
+        match (
+            slot_containing(func, a, a_bytes),
+            slot_containing(func, b, b_bytes),
+        ) {
+            (Some(left), Some(right)) => left == right,
+            _ => true,
+        }
     }
 }
 
