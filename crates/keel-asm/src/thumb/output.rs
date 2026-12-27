@@ -238,13 +238,15 @@ impl<'a> Assembly<'a> {
         };
         if self.vfp_args {
             // Addenda32 §2.2. Tag_File in the aeabi vendor subsection.
+            // Tag_CPU_arch=v7E-M, profile=M, Thumb-2, FPv5-D16, VFP arguments.
+            // Omitting CPU_arch implies pre-v4 and conflicts with GCC Cortex-M7 objects.
             // Both little-endian lengths include their own headers.
             let section = object.add_section(
                 Vec::new(),
                 b".ARM.attributes".to_vec(),
                 object::SectionKind::Elf(elf::SHT_ARM_ATTRIBUTES),
             );
-            object.set_section_data(section, &b"A\x11\0\0\0aeabi\0\x01\x07\0\0\0\x1c\x01"[..], 1);
+            object.set_section_data(section, &b"A\x19\0\0\0aeabi\0\x01\x0f\0\0\0\x06\x0d\x07M\x09\x02\x0a\x08\x1c\x01"[..], 1);
         }
         let [text_align, data_align, bss_align] = self.align;
         if !self.text.is_empty() {
