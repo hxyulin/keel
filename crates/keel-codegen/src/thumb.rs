@@ -1,11 +1,11 @@
-//! Freestanding ARMv7E-M integer lowering with the base AAPCS32 calling convention.
+//! Freestanding ARMv7E-M lowering with base and VFP AAPCS32 calling conventions.
 //!
 //! Each SSA value has a word in the current frame. Only temporary values live
-//! in r0-r3, so a call cannot clobber a value needed by a later instruction.
-//! See Arm IHI 0042, sections 6.1, 6.2 and 6.5.
+//! in r0-r4 and s0-s15, so a call cannot clobber a value needed by a later instruction.
+//! See Arm IHI 0042, sections 6.1, 6.2, 6.5 and 7.1.
 use keel_ir::{
     ArgExt, BinaryOp, BlockCall, CallConv, ConvertOp, DataItem, DataLayout, DataObject, EntityRef,
-    Function, InstData, IntCC, Module, Purpose, Signature, Type, UnaryOp, Value,
+    FloatCC, Function, InstData, IntCC, Module, Purpose, Signature, Type, UnaryOp, Value,
 };
 
 /// Emit unified Thumb assembly from a freestanding ILP32 module.
@@ -14,14 +14,33 @@ use keel_ir::{
 /// Returns a diagnostic for invalid IR, unsupported operations and ABI
 /// boundaries, or frames outside the narrow SP-relative instruction range.
 pub fn compile(module: &Module) -> Result<String, String> {
+    compile_with_abi(module, FloatAbi::Soft)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FloatAbi {
+    /// Base AAPCS32. Software floating-point helpers are unavailable.
+    Soft,
+    /// AAPCS32 VFP variant with scalar FPv5-D16 instructions.
+    Hard,
+}
+
+/// Emit Thumb assembly using the selected calling convention.
+///
+/// # Errors
+/// As for [`compile`], including FP operations unavailable under this ABI.
+pub fn compile_with_abi(module: &Module, abi: FloatAbi) -> Result<String, String> {
     keel_ir::verify_module_with_layout(module, DataLayout::ILP32)
         .map_err(|e| format!("Thumb IR verification failed: {e:?}"))?;
     if !module.assembly.is_empty() || module.x86_target_feature_request().is_some() {
         return Err("unsupported Thumb module assembly or target features".into());
     }
     let mut lines = vec![".syntax unified".into(), ".thumb".into()];
+    if abi == FloatAbi::Hard {
+        lines.push(".eabi_attribute 28, 1".into());
+    }
     for decl in &module.decls {
-        signature(&decl.name, &decl.sig)?;
+        signature(&decl.name, &decl.sig, abi)?;
     }
     for data in &module.data {
         emit_data(&mut lines, data)?;
@@ -30,11 +49,14 @@ pub fn compile(module: &Module) -> Result<String, String> {
         lines.push(".text".into());
     }
     for (index, f) in module.functions.iter().enumerate() {
-        signature(&f.name, &f.sig)?;
+        signature(&f.name, &f.sig, abi)?;
+        if abi == FloatAbi::Soft && f.value_types().any(|ty| ty == Type::F32) {
+            return Err(format!("Thumb f32 in {} requires -mfloat-abi=hard", f.name));
+        }
         if f.weak_odr || f.attrs.weak || f.hidden || f.personality.is_some() {
             return Err(format!("unsupported Thumb linkage for {}", f.name));
         }
-        let mut function = Emitter::new(f, index, &mut lines)?;
+        let mut function = Emitter::new(f, index, &mut lines, abi)?;
         function
             .emit()
             .map_err(|e| format!("Thumb function {}: {e}", f.name))?;
@@ -43,22 +65,22 @@ pub fn compile(module: &Module) -> Result<String, String> {
     Ok(lines.join("\n"))
 }
 
-fn signature(name: &str, sig: &Signature) -> Result<(), String> {
+fn signature(name: &str, sig: &Signature, abi: FloatAbi) -> Result<(), String> {
     if sig.cc != CallConv::C
         || sig.variadic
         || sig.returns_twice
-        || sig.params.len() > 8
+        || (abi == FloatAbi::Soft && sig.params.len() > 8)
         || sig.returns.len() > 1
         || sig.params.iter().chain(&sig.returns).any(|p| {
-            !matches!(
+            (p.ty == Type::F32 && abi == FloatAbi::Soft) || !matches!(
                 (p.ty, p.ext),
-                (Type::I32 | Type::Ptr, ArgExt::None)
+                (Type::I32 | Type::Ptr | Type::F32, ArgExt::None)
                     | (Type::I8 | Type::I16, ArgExt::Sext | ArgExt::Uext)
             ) || p.purpose != Purpose::Normal
         })
     {
         return Err(format!(
-            "unsupported Thumb signature for {name}: expected up to eight word arguments and a word or void result"
+            "unsupported Thumb signature for {name}: {abi:?} ABI, expected scalar words (f32 requires -mfloat-abi=hard), got {sig:?}"
         ));
     }
     Ok(())
@@ -129,6 +151,30 @@ fn emit_bytes(lines: &mut Vec<String>, bytes: &[u8]) {
     }
 }
 
+enum Location {
+    Core(usize),
+    Single(usize),
+    Stack(usize),
+}
+
+// AAPCS32 §7.1.2.1. Core and VFP registers exhaust independently.
+// Both classes spill into one argument area in source order.
+fn arguments(sig: &Signature) -> impl Iterator<Item = Location> + '_ {
+    let (mut core, mut single, mut stack) = (0, 0, 0);
+    sig.params.iter().map(move |p| {
+        if p.ty == Type::F32 && single < 16 {
+            single += 1;
+            Location::Single(single - 1)
+        } else if p.ty != Type::F32 && core < 4 {
+            core += 1;
+            Location::Core(core - 1)
+        } else {
+            stack += 4;
+            Location::Stack(stack - 4)
+        }
+    })
+}
+
 struct Emitter<'a> {
     f: &'a Function,
     index: usize,
@@ -140,11 +186,11 @@ struct Emitter<'a> {
 }
 
 impl<'a> Emitter<'a> {
-    fn new(f: &'a Function, index: usize, lines: &'a mut Vec<String>) -> Result<Self, String> {
+    fn new(f: &'a Function, index: usize, lines: &'a mut Vec<String>, abi: FloatAbi) -> Result<Self, String> {
         let mut outgoing = 0;
         for (_, callee) in f.callees() {
-            signature(&callee.name, &callee.sig)?;
-            outgoing = outgoing.max(callee.sig.params.len().saturating_sub(4));
+            signature(&callee.name, &callee.sig, abi)?;
+            outgoing = outgoing.max(arguments(&callee.sig).filter(|loc| matches!(loc, Location::Stack(_))).count());
         }
         let values = outgoing * 4;
         let copies = values + 4 * f.num_values();
@@ -200,6 +246,18 @@ impl<'a> Emitter<'a> {
         self.op(format!("str r{reg}, [sp, #{}]", self.offset(value)));
     }
 
+    // DDI 0403, VLDR/VSTR T2. D holds the low bit of Sd, imm8 counts words.
+    fn fp_slot(&mut self, load: bool, reg: usize, value: Value) {
+        let offset = self.offset(value);
+        let (base, op) = if load { (0xed9d_0a00, "vldr") } else { (0xed8d_0a00, "vstr") };
+        let bits = base | ((reg & 1) << 22) | ((reg >> 1) << 12) | (offset >> 2);
+        self.op(format!(".inst.w 0x{bits:08x} @ {op} s{reg}, [sp, #{offset}]"));
+    }
+
+    fn fp_result(&mut self) {
+        self.op(".inst.w 0xee100a10 @ vmov r0, s0");
+    }
+
     fn edge(&mut self, edge: &BlockCall) {
         // Snapshot every source before writing any destination. Loop backedges
         // can swap block parameters or carry the same value into several slots.
@@ -226,15 +284,20 @@ impl<'a> Emitter<'a> {
             self.op(format!("sub sp, #{}", self.frame));
         }
         let entry = f.entry_block().ok_or("missing entry")?;
-        for (i, &v) in f.block_params(entry).iter().enumerate() {
-            if i < 4 {
-                self.narrow(i, f.value_type(v));
-                self.save(i, v);
-            } else {
-                self.op(format!("ldr r0, [sp, #{}]", self.frame + 8 + (i - 4) * 4));
-                self.narrow(0, f.value_type(v));
-                self.save(0, v);
-            }
+        for (loc, &v) in arguments(&f.sig).zip(f.block_params(entry)) {
+            let reg = match loc {
+                Location::Single(s) => {
+                    self.fp_slot(false, s, v);
+                    continue;
+                }
+                Location::Core(r) => r,
+                Location::Stack(offset) => {
+                    self.op(format!("ldr r4, [sp, #{}]", self.frame + 8 + offset));
+                    4
+                }
+            };
+            self.narrow(reg, f.value_type(v));
+            self.save(reg, v);
         }
         for block in f.blocks() {
             self.lines.push(format!(".Lthumb_{}_{block}:", self.index));
@@ -244,7 +307,7 @@ impl<'a> Emitter<'a> {
                 if let Some(&result) = results.first() {
                     match f.value_type(result) {
                         ty @ (Type::I8 | Type::I16) => self.narrow(0, ty),
-                        Type::I32 | Type::Ptr | Type::I64 => {}
+                        Type::I32 | Type::Ptr | Type::I64 | Type::F32 => {}
                         ty => return Err(format!("unsupported Thumb result {ty}")),
                     }
                     self.save(0, result);
@@ -261,11 +324,7 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    fn instruction(&mut self, data: &InstData, id: usize) -> Result<(), String> {
-        let f = self.f;
-        match data {
-            InstData::Iconst { imm, .. } => {
-                let n = *imm as u32;
+    fn constant(&mut self, n: u32) {
                 if n <= 255 {
                     self.op(format!("movs r0, #{n}"));
                 } else {
@@ -275,6 +334,18 @@ impl<'a> Emitter<'a> {
                     }
                 }
             }
+
+    fn boolean(&mut self, yes: &str, no: &str) {
+        self.op(format!("ite {yes}"));
+        self.op(format!("mov{yes} r0, #1"));
+        self.op(format!("mov{no} r0, #0"));
+    }
+
+    fn instruction(&mut self, data: &InstData, id: usize) -> Result<(), String> {
+        let f = self.f;
+        match data {
+            InstData::Iconst { imm, .. } => self.constant(*imm as u32),
+            InstData::Fconst { ty: Type::F32, bits } => self.constant(*bits as u32),
             InstData::SymbolAddr { symbol } => {
                 let name = f.symbol_name(*symbol);
                 self.op(format!("movw r0, #:lower16:{name}"));
@@ -297,6 +368,45 @@ impl<'a> Emitter<'a> {
                 self.load(0, *value);
                 self.load(1, *addr);
                 self.op(format!("str{} r0, [r1]", suffix(f.value_type(*value))?));
+            }
+            InstData::Binary { op, args: [a, b] } if f.value_type(*a) == Type::F32 => {
+                self.fp_slot(true, 0, *a);
+                self.fp_slot(true, 1, *b);
+                self.op(match op {
+                    BinaryOp::Fadd => ".inst.w 0xee300a20 @ vadd.f32 s0, s0, s1",
+                    BinaryOp::Fsub => ".inst.w 0xee300a60 @ vsub.f32 s0, s0, s1",
+                    BinaryOp::Fmul => ".inst.w 0xee200a20 @ vmul.f32 s0, s0, s1",
+                    BinaryOp::Fdiv => ".inst.w 0xee800a20 @ vdiv.f32 s0, s0, s1",
+                    _ => return Err(format!("unsupported Thumb f32 operation {op}")),
+                });
+                self.fp_result();
+            }
+            InstData::Unary { op, arg } if f.value_type(*arg) == Type::F32 => {
+                self.fp_slot(true, 0, *arg);
+                self.op(match op {
+                    UnaryOp::Fneg => ".inst.w 0xeeb10a40 @ vneg.f32 s0, s0",
+                    UnaryOp::Fabs => ".inst.w 0xeeb00ac0 @ vabs.f32 s0, s0",
+                    UnaryOp::Fsqrt => ".inst.w 0xeeb10ac0 @ vsqrt.f32 s0, s0",
+                    _ => return Err(format!("unsupported Thumb f32 operation {op}")),
+                });
+                self.fp_result();
+            }
+            InstData::Convert { op, arg, ty } if matches!((f.value_type(*arg), *ty),
+                (Type::I32, Type::F32) | (Type::F32, Type::I32)) => {
+                if *op == ConvertOp::Bitcast {
+                    self.load(0, *arg);
+                } else {
+                    self.fp_slot(true, 0, *arg);
+                    // VCVT truncates toward zero, saturates overflow and returns zero for NaN.
+                    self.op(match op {
+                        ConvertOp::Fptosi => ".inst.w 0xeebd0ac0 @ vcvt.s32.f32 s0, s0",
+                        ConvertOp::Fptoui => ".inst.w 0xeebc0ac0 @ vcvt.u32.f32 s0, s0",
+                        ConvertOp::Sitofp => ".inst.w 0xeeb80ac0 @ vcvt.f32.s32 s0, s0",
+                        ConvertOp::Uitofp => ".inst.w 0xeeb80a40 @ vcvt.f32.u32 s0, s0",
+                        _ => return Err(format!("unsupported Thumb conversion {op}")),
+                    });
+                    self.fp_result();
+                }
             }
             InstData::Binary { op, args: [a, b] } => {
                 self.load(0, *a);
@@ -372,11 +482,25 @@ impl<'a> Emitter<'a> {
                     self.sign_extend(1, f.value_type(*b))?;
                 }
                 self.op("cmp r0, r1");
-                let yes = condition(*cond);
-                let no = condition(cond.inverted());
-                self.op(format!("ite {yes}"));
-                self.op(format!("mov{yes} r0, #1"));
-                self.op(format!("mov{no} r0, #0"));
+                self.boolean(condition(*cond), condition(cond.inverted()));
+            }
+            InstData::Fcmp { cond, args: [a, b] } if f.value_type(*a) == Type::F32 => {
+                self.fp_slot(true, 0, *a);
+                self.fp_slot(true, 1, *b);
+                self.op(".inst.w 0xeeb40a60 @ vcmp.f32 s0, s1");
+                self.op(".inst.w 0xeef1fa10 @ vmrs APSR_nzcv, FPSCR");
+                // Unordered sets C and V. Signed LT/LE would accept NaNs.
+                let (yes, no) = match cond {
+                    FloatCC::Eq => ("eq", "ne"),
+                    FloatCC::Ne => ("ne", "eq"),
+                    FloatCC::Lt => ("lo", "hs"),
+                    FloatCC::Le => ("ls", "hi"),
+                    FloatCC::Gt => ("gt", "le"),
+                    FloatCC::Ge => ("ge", "lt"),
+                    FloatCC::Ord => ("vc", "vs"),
+                    FloatCC::Uno => ("vs", "vc"),
+                };
+                self.boolean(yes, no);
             }
             InstData::Select { args: [test, a, b] } => {
                 self.word(*test)?;
@@ -389,20 +513,27 @@ impl<'a> Emitter<'a> {
             }
             InstData::Call { func, args } => {
                 let callee = f.callee(*func);
-                for (i, &arg) in args.iter().enumerate().skip(4) {
-                    self.load(0, arg);
-                    if callee.sig.params[i].ext == ArgExt::Sext {
-                        self.sign_extend(0, f.value_type(arg))?;
+                for ((loc, param), &arg) in arguments(&callee.sig).zip(&callee.sig.params).zip(args) {
+                    let reg = match loc {
+                        Location::Single(s) => {
+                            self.fp_slot(true, s, arg);
+                            continue;
+                        }
+                        Location::Core(r) => r,
+                        Location::Stack(_) => 4,
+                    };
+                    self.load(reg, arg);
+                    if param.ext == ArgExt::Sext {
+                        self.sign_extend(reg, f.value_type(arg))?;
                     }
-                    self.op(format!("str r0, [sp, #{}]", 4 * (i - 4)));
-                }
-                for (i, &arg) in args.iter().take(4).enumerate() {
-                    self.load(i, arg);
-                    if callee.sig.params[i].ext == ArgExt::Sext {
-                        self.sign_extend(i, f.value_type(arg))?;
+                    if let Location::Stack(offset) = loc {
+                        self.op(format!("str r4, [sp, #{offset}]"));
                     }
                 }
                 self.op(format!("bl {}", callee.name));
+                if callee.sig.returns.first().is_some_and(|p| p.ty == Type::F32) {
+                    self.fp_result();
+                }
             }
             InstData::Jump { dest } => self.edge(dest),
             InstData::Brif { cond, dests } => {
@@ -417,7 +548,11 @@ impl<'a> Emitter<'a> {
             }
             InstData::Return { args } => {
                 if let Some(&result) = args.first() {
-                    self.load(0, result);
+                    if f.value_type(result) == Type::F32 {
+                        self.fp_slot(true, 0, result);
+                    } else {
+                        self.load(0, result);
+                    }
                     if f.sig.returns[0].ext == ArgExt::Sext {
                         self.sign_extend(0, f.value_type(result))?;
                     }
@@ -457,7 +592,7 @@ fn suffix(ty: Type) -> Result<&'static str, String> {
     match ty {
         Type::I8 => Ok("b"),
         Type::I16 => Ok("h"),
-        Type::I32 | Type::Ptr => Ok(""),
+        Type::I32 | Type::Ptr | Type::F32 => Ok(""),
         _ => Err(format!("unsupported Thumb memory access {ty}")),
     }
 }

@@ -23,7 +23,7 @@ pub(super) fn validate_options(
         match flag {
             "--target" | "-o" | "-I" | "-isystem" | "-D" | "-U" | "-std" | "-ffreestanding"
             | "-fno-builtin" | "-E" | "-dM" | "-S" | "-c" | "--emit-object" | "--emit-ir"
-            | "-nostdinc" => (),
+            | "-mfloat-abi=soft" | "-mfloat-abi=hard" | "-nostdinc" => (),
             "-O" if opts.optimization_level == Some(super::optimization::Level::O0) => (),
             _ => return Err(format!("unsupported Thumb C option `{flag}`")),
         }
@@ -36,7 +36,7 @@ pub(super) fn compile_c(opts: &Options, input: &str) -> Result<(), String> {
     if opts.emit_ir {
         return super::write_output(opts, &module.to_string());
     }
-    let assembly = keel_codegen::thumb::compile(&module).map_err(|e| format!("{input}: {e}"))?;
+    let assembly = keel_codegen::thumb::compile_with_abi(&module, opts.thumb_float_abi.unwrap_or(keel_codegen::thumb::FloatAbi::Soft)).map_err(|e| format!("{input}: {e}"))?;
     if !opts.emit_object {
         return super::write_output(opts, &assembly);
     }

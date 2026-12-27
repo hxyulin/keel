@@ -86,14 +86,14 @@ const USAGE: &str = "usage:
   keel archive [--target <triple>] -o <output.a> <member.o>...
   keel profile merge -o <output> <profile>...
   keel compile|cc [-fprofile-generate[=dir] | -fprofile-use=file] <input>
-  keel cc --target thumbv7em-none-eabi [-S|-c|--emit-ir] input.c [-o output]
+  keel cc --target thumbv7em-none-eabi [-mfloat-abi=soft|hard] [-S|-c|--emit-ir] input.c [-o output]
   keel cc|compile --target wasm32-unknown-unknown --emit-wasm [--export name]... <input> -o <output.wasm>
   Wasm memory: --wasm-memory-pages 1 --wasm-data-floor 1024 --wasm-stack-bottom 32768 --wasm-stack-top 65536
   Wasm: --wasm-opt basic opts into the bounded profile; no native optimization/debug flags.
   keel passes
 
   Native compilation targets the host unless --target is given.
-  cc, asm and link also accept --target thumbv7em-none-eabi (freestanding integer C, EABI5).
+  cc, asm and link also accept --target thumbv7em-none-eabi (freestanding C, EABI5).
   --target also accepts aarch64-unknown-linux-gnu (Linux AAPCS64/ELF) and the aliases x86_64-linux-gnu and aarch64-linux-gnu.
   --mode speed uses direct emission where supported and fast fallback, with no optional IR optimization.
   --mode no-opt (default), balanced and full select -O0, -O2 and -O3.
@@ -193,6 +193,7 @@ enum CLinkIntent {
 /// Command-line flags shared by the subcommands.
 #[derive(Clone, Default)]
 struct Options {
+    thumb_float_abi: Option<keel_codegen::thumb::FloatAbi>,
     input: Option<String>,
     /// Further inputs in command-line order.
     more_inputs: Vec<String>,
@@ -717,6 +718,10 @@ fn parse_options_with(
             "-fprofile-generate" | "-fprofile-use" if codegen => {
                 opts.profile
                     .set(flag, raw.split_once('=').map(|(_, value)| value))?;
+            }
+            "-mfloat-abi=hard" | "-mfloat-abi=soft" if c_compilation => {
+                use keel_codegen::thumb::FloatAbi;
+                opts.thumb_float_abi = Some(if flag == "-mfloat-abi=hard" { FloatAbi::Hard } else { FloatAbi::Soft });
             }
             "-c" if c_compilation => opts.compile_only = true,
             "-S" if c_compilation => assembly_only = true,
@@ -1424,6 +1429,9 @@ fn parse_options_with(
     ) && opts.link_intent == Some(CLinkIntent::Shared)
     {
         return Err("static code model requires a statically linked executable image".into());
+    }
+    if opts.thumb_float_abi.is_some() && opts.target != Some(Target::Thumbv7emNoneEabi) {
+        return Err("-mfloat-abi requires a Thumb target".into());
     }
     wasm::validate_options(&opts, &supplied)?;
     if opts.target == Some(Target::Thumbv7emNoneEabi) {

@@ -416,3 +416,16 @@ fn a_loop_can_swap_live_values_and_write_to_a_bss_only_object() {
     );
     expect_result(&dir, 97);
 }
+
+#[test]
+fn hard_float_is_an_explicit_thumb_c_option() {
+    let dir = TempDir::new("thumb-f32");
+    fs::write(dir.join("a.c"), "float twice(float a) { return a+a; }").unwrap();
+    let args = ["cc", "--target", TARGET, "-c", "a.c", "-o", "a.o"];
+    assert!(invoke(&dir, &args).unwrap_err().contains("Thumb"));
+    let mut hard = args.to_vec();
+    hard.push("-mfloat-abi=hard");
+    invoke(&dir, &hard).unwrap();
+    let bytes = fs::read(dir.join("a.o")).unwrap();
+    assert!(object::File::parse(&*bytes).unwrap().section_by_name(".ARM.attributes").is_some());
+}

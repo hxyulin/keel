@@ -15,7 +15,7 @@ fn word_calls_reserve_an_aligned_outgoing_area_and_restore_the_frame() {
     .unwrap();
     let asm = compile(&module).unwrap();
     assert!(asm.contains("sub sp, #16"));
-    assert!(asm.contains("str r0, [sp, #0]"));
+    assert!(asm.contains("str r4, [sp, #0]"));
     assert!(asm.contains("add sp, #16"));
     let bytes = keel_asm::assemble_source_for(keel_ir::Target::Thumbv7emNoneEabi, &asm).unwrap();
     let object = object::File::parse(bytes.as_slice()).unwrap();
