@@ -34,6 +34,9 @@ pub(super) fn wide(first: u16, second: u16) -> Option<Operation> {
                 halfword: second & 16 != 0,
             }
         }
+        (0xf3ef, _) if second & 0xf0ff == 0x8005 => Operation::MrsIpsr {
+            rd: general_index((second >> 8) & 15)?,
+        },
         (0xf3ef, _) if second & 0xf0ef == 0x8000 => Operation::Mrs {
             rd: general_index((second >> 8) & 15)?,
             primask: second & 16 != 0,

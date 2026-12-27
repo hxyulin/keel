@@ -214,8 +214,16 @@ fn wide_transfers_distinguish_literal_indexed_stack_and_exclusive_forms() {
 
 #[test]
 fn system_registers_and_table_branches_validate_reserved_fields() {
+    assert_eq!(
+        decode_pair(0xf3ef, 0x8505).operation(),
+        Some(Operation::MrsIpsr { rd: 5 })
+    );
+    for invalid in [0x8d05, 0x8f05] {
+        assert_eq!(decode_pair(0xf3ef, invalid).operation(), None);
+    }
     check_wide(&[
         (0xf3ef, 0x8510, "mrs r5, primask"),
+        (0xf3ef, 0x8505, "mrs r5, ipsr"),
         (0xf385, 0x8810, "msr primask, r5"),
         (0xf3ef, 0x8900, "mrs r9, apsr"),
         (0xf389, 0x8800, "msr apsr_nzcvq, r9"),

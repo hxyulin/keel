@@ -493,3 +493,93 @@ fn a_lazy_frame_matches_the_armv7_m_stack_layout_and_restores_all_sixteen_words(
     assert!(cpu.enter_irq(28, 0x2001, &mut ram).unwrap());
     assert_eq!(ram.0[428..432], 0x210a_0200u32.to_le_bytes());
 }
+
+#[test]
+fn mrs_ipsr_distinguishes_thread_mode_and_the_largest_external_irq() {
+    let mut cpu = Cpu::new(1).unwrap();
+    let mut ram = Ram([0; 64]);
+    cpu.set_sp(64).unwrap();
+    let ipsr = [0xef, 0xf3, 0x05, 0x81]; // mrs r1, ipsr
+    step(&mut cpu, 0x21ff);
+    cpu.step(&ipsr).unwrap();
+    assert_eq!(cpu.registers()[1], 0);
+    assert!(cpu.enter_irq(239, 0x101, &mut ram).unwrap());
+    cpu.step(&ipsr).unwrap();
+    assert_eq!(cpu.registers()[1], 255);
+    cpu.step_with_bus(&[0x70, 0x47], &mut ram).unwrap();
+    assert_eq!(cpu.registers()[1], 0);
+}
+
+#[test]
+fn nested_system_and_external_handlers_save_the_architectural_exception_number() {
+    use keel_thumb_interp::SystemException::{PendSv, SysTick};
+    let mut cpu = Cpu::new(0x101).unwrap();
+    let mut ram = Ram([0; 128]);
+    cpu.set_sp(128).unwrap();
+    let thread = *cpu.registers();
+    assert!(
+        cpu.preempt_system_exception(PendSv, 0x201, &mut ram)
+            .unwrap()
+    );
+    assert_eq!(cpu.ipsr(), 14);
+    assert_eq!(cpu.active_irq(), None);
+    assert!(!cpu.enter_irq(11, 0x301, &mut ram).unwrap());
+    assert!(
+        cpu.preempt_system_exception(SysTick, 0x301, &mut ram)
+            .unwrap()
+    );
+    assert_eq!(cpu.registers()[14], 0xffff_fff1);
+    assert_eq!(&ram.0[92..96], &0x0100_000eu32.to_le_bytes());
+    cpu.step(&[0xef, 0xf3, 0x05, 0x80]).unwrap();
+    assert_eq!(cpu.registers()[0], 15);
+    assert!(cpu.preempt_irq(11, 0x401, &mut ram).unwrap());
+    assert_eq!(&ram.0[60..64], &0x0100_000fu32.to_le_bytes());
+    assert_eq!(cpu.ipsr(), 27);
+    assert_eq!(cpu.active_irq(), Some(11));
+    for source in [SysTick, PendSv] {
+        assert!(
+            !cpu.preempt_system_exception(source, 0x501, &mut ram)
+                .unwrap()
+        );
+    }
+    let before = cpu.clone();
+    ram.0[60] = 31;
+    assert_eq!(
+        cpu.step_with_bus(&[0x70, 0x47], &mut ram),
+        Err(Fault::InvalidFrame(32))
+    );
+    assert_eq!(cpu, before);
+    ram.0[60] = 15;
+    for number in [15, 14, 0] {
+        cpu.step_with_bus(&[0x70, 0x47], &mut ram).unwrap();
+        assert_eq!(cpu.ipsr(), number);
+    }
+    assert_eq!(cpu.registers(), &thread);
+}
+
+#[test]
+fn masked_or_failed_systick_entry_preserves_the_interrupted_context() {
+    use keel_thumb_interp::SystemException::SysTick;
+    let mut cpu = Cpu::new(1).unwrap();
+    let mut ram = Ram([0; 32]);
+    cpu.set_sp(64).unwrap();
+    step(&mut cpu, 0xb672);
+    let masked = cpu.clone();
+    assert!(
+        !cpu.preempt_system_exception(SysTick, 0x101, &mut ram)
+            .unwrap()
+    );
+    assert_eq!(cpu, masked);
+    step(&mut cpu, 0xb662);
+    let thread = cpu.clone();
+    assert_eq!(
+        cpu.preempt_system_exception(SysTick, 0x101, &mut ram),
+        Err(Fault::Write(32))
+    );
+    assert_eq!(
+        cpu.preempt_system_exception(SysTick, 0x100, &mut ram),
+        Err(Fault::InvalidTarget(0x100))
+    );
+    assert_eq!(cpu, thread);
+    assert_eq!(ram.0, [0; 32]);
+}

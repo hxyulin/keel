@@ -213,6 +213,8 @@ pub enum Operation {
     TableBranch { rn: u8, rm: u8, halfword: bool },
     /// Change PRIMASK.
     Cps { disable: bool },
+    /// Read the current architectural exception number.
+    MrsIpsr { rd: u8 },
     /// Read PRIMASK or APSR.
     Mrs { rd: u8, primask: bool },
     /// Write PRIMASK or APSR.NZCVQ.
@@ -329,6 +331,7 @@ impl Operation {
                 }
             }
             Self::Cps { disable } => if disable { "cpsid i" } else { "cpsie i" }.into(),
+            Self::MrsIpsr { rd } => format!("mrs {}, ipsr", register(rd)),
             Self::Mrs { rd, primask } => {
                 let src = if primask { "primask" } else { "apsr" };
                 format!("mrs {}, {src}", register(rd))

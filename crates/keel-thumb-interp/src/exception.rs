@@ -10,13 +10,20 @@ const THUMB: u32 = 1 << 24;
 const PADDING: u32 = 1 << 9;
 const SAVED: [usize; 7] = [0, 1, 2, 3, 12, LR, PC];
 
-fn exception_number(irq: Option<u16>) -> u32 {
-    irq.map_or(0, |irq| 16 + u32::from(irq))
+/// Configurable system handlers supported by the interpreter.
+/// Discriminants are architectural exception numbers (PM0253 Rev 6 §2.4.2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u16)]
+pub enum SystemException {
+    /// Deferred system service.
+    PendSv = 14,
+    /// System timer interrupt.
+    SysTick = 15,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Handler {
-    irq: u16,
+    number: u16,
     extended: bool,
 }
 
@@ -40,14 +47,20 @@ impl Handler {
 }
 
 impl Cpu {
-    /// The currently executing external interrupt, or None in Thread mode.
-    pub fn active_irq(&self) -> Option<u16> {
-        self.active_irqs.last().map(|h| h.irq)
+    /// Architectural IPSR value, zero in Thread mode.
+    pub fn ipsr(&self) -> u16 {
+        self.handlers.last().map_or(0, |h| h.number)
     }
 
-    /// True for the current handler and any handlers it has preempted.
+    /// The currently executing external interrupt. Returns None in Thread mode
+    /// and in a system handler. Use [`Self::ipsr`] to distinguish those cases.
+    pub fn active_irq(&self) -> Option<u16> {
+        self.ipsr().checked_sub(16)
+    }
+
+    /// True for the current external handler and any external handlers it has preempted.
     pub fn irq_active(&self, irq: u16) -> bool {
-        self.active_irqs.iter().any(|h| h.irq == irq)
+        irq < 240 && self.handlers.iter().any(|h| h.number == irq + 16)
     }
 
     /// Whether the current context uses the FPU (CONTROL.FPCA).
@@ -70,7 +83,7 @@ impl Cpu {
     /// # Errors
     /// An invalid IRQ, invalid vector or inaccessible stack leaves the CPU unchanged.
     pub fn enter_irq(&mut self, irq: u16, handler: u32, bus: &mut impl Bus) -> Result<bool, Fault> {
-        if self.active_irq().is_some() {
+        if !self.handlers.is_empty() {
             return Ok(false);
         }
         self.preempt_irq(irq, handler, bus)
@@ -89,24 +102,42 @@ impl Cpu {
         handler: u32,
         bus: &mut impl Bus,
     ) -> Result<bool, Fault> {
-        if self.interrupts_masked() || self.irq_active(irq) {
-            return Ok(false);
-        }
         if irq >= 240 {
             return Err(Fault::InvalidIrq(irq));
         }
-        let interrupted = self.active_irq();
+        self.preempt(irq + 16, handler, bus)
+    }
+
+    /// Enter a configurable system exception after the board has checked priority.
+    /// Returns false if masked or already active. Keep the request pending in that case.
+    ///
+    /// # Errors
+    /// An invalid vector or inaccessible stack leaves the CPU unchanged.
+    pub fn preempt_system_exception(
+        &mut self,
+        exception: SystemException,
+        handler: u32,
+        bus: &mut impl Bus,
+    ) -> Result<bool, Fault> {
+        self.preempt(exception as u16, handler, bus)
+    }
+
+    fn preempt(&mut self, number: u16, handler: u32, bus: &mut impl Bus) -> Result<bool, Fault> {
+        if self.interrupts_masked() || self.handlers.iter().any(|h| h.number == number) {
+            return Ok(false);
+        }
+        let interrupted = self.handlers.last().map(|h| h.number);
         let pc = thumb_address(handler)?;
         let sp = self.regs[SP];
         let active = Handler {
-            irq,
+            number,
             extended: self.fp_context_active(),
         };
         let frame = sp.wrapping_sub(active.frame_size()) & !7;
         let it = u32::from(self.it.bits());
         let xpsr = self.apsr()
             | THUMB
-            | exception_number(interrupted)
+            | u32::from(interrupted.unwrap_or(0))
             | ((it & 3) << 25)
             | ((it & 0xfc) << 8)
             | if sp & 4 != 0 { PADDING } else { 0 };
@@ -122,7 +153,7 @@ impl Cpu {
         if active.extended {
             self.fp_context = FpContext::Lazy(frame.wrapping_add(32));
         }
-        self.active_irqs.push(active);
+        self.handlers.push(active);
         self.it = ItState::default();
         self.sleeping = false;
         self.event = true; // Armv7-M ExceptionTaken sets the local event register.
@@ -133,10 +164,10 @@ impl Cpu {
     pub(super) fn exception_return(&mut self, next: u32, bus: &mut impl Bus) -> Result<(), Fault> {
         // Only the directly interrupted context may resume. Reject forged EXC_RETURN
         // and stacked IPSR values before committing any restored state.
-        let Some((&active, ancestors)) = self.active_irqs.split_last() else {
+        let Some((&active, ancestors)) = self.handlers.split_last() else {
             return Err(Fault::InvalidTarget(next | 1));
         };
-        let parent = ancestors.last().map(|h| h.irq);
+        let parent = ancestors.last().map(|h| h.number);
         if next != active.return_address(parent) & !1 {
             return Err(Fault::InvalidTarget(next | 1));
         }
@@ -146,7 +177,7 @@ impl Cpu {
         let words = bytes.as_chunks::<4>().0;
         let xpsr = u32::from_le_bytes(words[7]);
         let pc = u32::from_le_bytes(words[6]);
-        if xpsr & (THUMB | IPSR) != (THUMB | exception_number(parent)) || pc & 1 != 0 {
+        if xpsr & (THUMB | IPSR) != (THUMB | u32::from(parent.unwrap_or(0))) || pc & 1 != 0 {
             return Err(Fault::InvalidFrame(frame));
         }
         let bits = ((xpsr >> 25) & 3) | ((xpsr >> 8) & 0xfc);
@@ -172,7 +203,7 @@ impl Cpu {
         self.q = xpsr & (1 << 27) != 0;
         self.ge = ((xpsr >> 16) & 15) as u8;
         self.it = it;
-        self.active_irqs.pop();
+        self.handlers.pop();
         self.event = true;
         self.exclusive = None;
         Ok(())

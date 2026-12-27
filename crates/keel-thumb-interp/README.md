@@ -65,13 +65,20 @@ Barriers assume synchronous transactions and uncached instruction fetch.
 address. It accepts requests only in Thread mode. For nesting, the board
 selects an enabled, pending IRQ whose preemption priority outranks the
 current handler, then calls `preempt_irq`. This also works in Thread mode.
-Both APIs return false when PRIMASK blocks entry or the requested IRQ
-is already active. Leave that request pending. `active_irq()` identifies
-the running handler. `irq_active(irq)` also covers interrupted handlers.
+`preempt_system_exception` accepts `SystemException::PendSv` and
+`SystemException::SysTick` after the same priority check. Entry returns
+false when PRIMASK blocks the request or that exception is already active.
+The board keeps the request pending in either case.
+
+`ipsr()` and guest `MRS Rd, IPSR` report zero for Thread mode, 14 for PendSV,
+15 for SysTick and 16 plus the IRQ number for external interrupts.
+`active_irq()` only identifies an executing external interrupt.
+`irq_active(irq)` also covers interrupted external handlers.
+See [ST PM0253 Rev 6 §§2.2, 2.4 and 3.12.6][pm0253].
 
 MSP frames preserve R0–R3, R12, LR, PC and xPSR, including IT state,
 APSR.NZCVQ and GE, stack alignment and the interrupted exception number.
-BX, POP or LDR into PC can return from an IRQ. The core checks the frame
+BX, POP or LDR into PC can return from a handler. The core checks the frame
 type, return mode and saved IPSR before restoring registers. PRIMASK
 remains live across a return.
 See [ST PM0253 rev. 6 §2.4.7, Table 20][pm0253].

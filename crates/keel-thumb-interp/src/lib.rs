@@ -10,6 +10,7 @@ mod float;
 mod memory;
 mod transfer;
 
+pub use exception::SystemException;
 pub use memory::Bus;
 
 use keel_disasm::thumb::{Binary, Condition, ItState, Offset, Operation, decode};
@@ -208,7 +209,7 @@ pub struct Cpu {
     regs: [u32; 16],
     flags: Flags,
     it: ItState,
-    active_irqs: Vec<exception::Handler>,
+    handlers: Vec<exception::Handler>,
     fp_context: FpContext,
     q: bool,
     ge: u8,
@@ -231,7 +232,7 @@ impl Cpu {
             regs,
             flags: Flags::default(),
             it: ItState::default(),
-            active_irqs: Vec::new(),
+            handlers: Vec::new(),
             fp_context: FpContext::Inactive,
             q: false,
             ge: 0,
@@ -356,8 +357,9 @@ impl Cpu {
             }
         }
         // POP can change registers before a bad exception frame is detected.
-        let saved = (loads_pc && !self.active_irqs.is_empty()).then_some(self.regs);
+        let saved = (loads_pc && !self.handlers.is_empty()).then_some(self.regs);
         let apsr = self.apsr();
+        let ipsr = self.ipsr();
         let mut flags = self.flags;
         let r = &mut self.regs;
         match op {
@@ -482,6 +484,7 @@ impl Cpu {
                 next = next.wrapping_add(2 * u32::from(u16::from_le_bytes(entry)));
             }
             Operation::Cps { disable } => self.primask = disable,
+            Operation::MrsIpsr { rd } => r[rd as usize] = u32::from(ipsr),
             Operation::Mrs { rd, primask } => {
                 r[rd as usize] = if primask {
                     u32::from(self.primask)
