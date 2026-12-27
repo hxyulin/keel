@@ -39,6 +39,7 @@ Data labels denote objects and retain their byte offsets. Undefined symbols
 keep their declared `.type` with a zero value. Source accepts
 named labels, `@` or `//` comments and semicolons between statements.
 
+- `.eabi_attribute 28, 1` sets `Tag_ABI_VFP_args` to request the VFP calling convention.
 - In `.data`, use `.byte` or `.word` for integers. A four-byte-aligned
   `.word name` emits `R_ARM_ABS32`. Add a signed 32-bit byte offset with
   `.word name+4` or `.word name-8`. Use `.zero` or `.space` in `.data` and

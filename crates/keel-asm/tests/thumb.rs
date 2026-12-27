@@ -584,3 +584,14 @@ fn numeric_prefixes_do_not_introduce_signed_digits_or_another_addend() {
     assert!(assemble("movs r0, #0x+10").is_err());
     assemble("movs r0, #+10; .data; .word +10").unwrap();
 }
+
+#[test]
+fn only_hard_float_objects_request_vfp_arguments() {
+    let bytes = assemble(".eabi_attribute 28, 1\nbx lr").unwrap();
+    let file = object::File::parse(&*bytes).unwrap();
+    let attrs = file.section_by_name(".ARM.attributes").unwrap();
+    assert_eq!(attrs.kind(), object::SectionKind::Elf(object::elf::SHT_ARM_ATTRIBUTES));
+    assert_eq!(attrs.data().unwrap(), b"A\x11\0\0\0aeabi\0\x01\x07\0\0\0\x1c\x01");
+    let bytes = assemble("bx lr").unwrap();
+    assert!(object::File::parse(&*bytes).unwrap().section_by_name(".ARM.attributes").is_none());
+}

@@ -115,6 +115,7 @@ impl<'a> Assembly<'a> {
         match (op, args) {
             (".text", [""]) => self.area = Area::Text,
             (".thumb", [""]) => {}
+            (".eabi_attribute", ["28", "1"]) => self.vfp_args = true,
             (".syntax", [mode]) if mode.eq_ignore_ascii_case("unified") => {}
             (".data" | ".bss", [""]) if self.thumb_func.is_none() => {
                 self.area = if op == ".data" { Area::Data } else { Area::Bss };
@@ -235,6 +236,16 @@ impl<'a> Assembly<'a> {
             abi_version: 0,
             e_flags: elf::EF_ARM_EABI_VER5,
         };
+        if self.vfp_args {
+            // Addenda32 §2.2. Tag_File in the aeabi vendor subsection.
+            // Both little-endian lengths include their own headers.
+            let section = object.add_section(
+                Vec::new(),
+                b".ARM.attributes".to_vec(),
+                object::SectionKind::Elf(elf::SHT_ARM_ATTRIBUTES),
+            );
+            object.set_section_data(section, &b"A\x11\0\0\0aeabi\0\x01\x07\0\0\0\x1c\x01"[..], 1);
+        }
         let [text_align, data_align, bss_align] = self.align;
         if !self.text.is_empty() {
             self.symbols.insert(

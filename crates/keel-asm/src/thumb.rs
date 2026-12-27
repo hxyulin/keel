@@ -66,6 +66,7 @@ struct Assembly<'a> {
     symbols: BTreeMap<&'a str, Label>,
     branches: Vec<Branch<'a>>,
     thumb_func: Option<usize>,
+    vfp_args: bool,
 }
 
 struct Branch<'a> {
