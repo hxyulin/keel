@@ -1,6 +1,6 @@
 # Thumb C and ELF32
 
-Keel compiles freestanding integer C for `thumbv7em-none-eabi`. It can assemble
+Keel compiles freestanding C for `thumbv7em-none-eabi`. It can assemble
 unified Thumb source, link Arm ELF32 objects, disassemble the image and run it
 to a breakpoint. The commands below use only the Keel binary.
 
@@ -69,8 +69,8 @@ It does not search a host SDK or provide a C runtime.
 
 The [Thumb backend](../../../crates/keel-codegen/src/thumb.rs) implements a
 subset of the [base AAPCS32](https://github.com/ARM-software/abi-aa/blob/main/aapcs32/aapcs32.rst).
-Functions can take up to eight integer or pointer arguments, each at most
-32 bits. The first four use r0–r3. Later arguments occupy consecutive words
+By default (`-mfloat-abi=soft`), functions take up to eight integer or pointer
+arguments, each at most 32 bits. The first four use r0–r3. Later arguments occupy consecutive words
 at the caller's SP. The result uses r0 or is void. Narrow integer arguments
 and results extend to 32 bits according to their signedness. SP stays
 eight-byte aligned across calls.
@@ -85,11 +85,52 @@ arguments, plus eight bytes for saved registers. Branches must fit the
 [assembler's supported encodings](../../../crates/keel-asm/README.md#thumb-elf32).
 
 Use the default compilation mode or `-O0`. The Thumb backend rejects
-unsupported operations, including floating-point computation, wide integer
+unsupported operations, including double precision, vectors, wide integer
 calls, indirect calls, variadic calls, aggregate arguments and inline
 assembly. A successful preprocessor or IR dump alone does not establish that
 the module can be emitted. The standalone `compile` and `opt` commands do
 not accept the Thumb target.
+
+## Single precision on Cortex-M7
+
+Enable the AAPCS32 VFP variant for each translation unit that uses `float`.
+For example, save this filter as `filter.c`.
+
+```c
+float step(float *previous, float input, float gain) {
+    *previous += gain * (input - *previous);
+    return *previous;
+}
+```
+
+```sh
+keel cc --target thumbv7em-none-eabi -mfloat-abi=hard -c filter.c -o filter.o
+```
+
+The Rust API selects the same mode with `thumb::compile_with_abi(module, FloatAbi::Hard)`.
+`thumb::compile` keeps the base ABI. Soft mode has no floating-point runtime helpers.
+
+- The first 16 float arguments use S0–S15. Integer and pointer arguments
+  independently use r0–r3. Overflow arguments share consecutive stack words
+  in source order. Float results use S0. Keel leaves S16–S31 untouched.
+  The 504-byte frame limit includes spill slots and outgoing stack arguments.
+- Use `f` suffixes on literals to avoid promotion to `double`. Keel supports
+  f32 constants, memory operations, arithmetic, negation, comparisons, selection,
+  `__builtin_fabsf` and `__builtin_sqrtf`. Multiply and add round separately.
+  Unordered comparisons are false except for `!=` and the IR predicate `uno`.
+  Conversions to signed or unsigned 32-bit integers truncate toward zero,
+  saturate on overflow and give zero for NaN.
+- Assembly uses annotated `.inst.w` encodings. Objects identify v7E-M,
+  Thumb-2, FPv5-D16 and `Tag_ABI_VFP_args=1`. Use matching GCC options
+  `-mcpu=cortex-m7 -mthumb -mfpu=fpv5-d16 -mfloat-abi=hard` and disable
+  contraction with `-ffp-contract=off` for bitwise comparisons. Keel's
+  linker does not check or merge ABI attributes. Use the GNU linker for
+  GCC output containing literal pools.
+- The target assumes FPU access, round-to-nearest-even and gradual underflow.
+  Firmware startup must enable the FPU before executing FP instructions.
+
+With `arm-none-eabi-gcc` on PATH, run the PID and mixed-call comparisons with
+`cargo test -p keel --test thumb -- --ignored`.
 
 ## Linking and execution
 
@@ -120,4 +161,4 @@ hardware timing. Instruction counts cannot establish real-time deadlines.
 
 For firmware tests, use the [interpreter bus API](../../../crates/keel-thumb-interp/README.md#embedding-a-board)
 to supply the memory map, interrupts and device behavior. Its decoder accepts
-more instructions than the C backend emits, including scalar FPv5-D16.
+more instructions than the C backend emits, including double precision.
