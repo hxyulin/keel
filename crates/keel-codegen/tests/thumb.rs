@@ -64,3 +64,28 @@ fn unsupported_signatures_and_oversized_frames_are_rejected_before_assembly() {
     let error = compile(&keel_ir::parse(&source).unwrap()).unwrap_err();
     assert!(error.contains("exceeds 504 bytes"), "{error}");
 }
+
+#[test]
+fn hard_float_rejects_wider_types_and_respects_the_last_frame_word() {
+    use keel_codegen::thumb::{FloatAbi, compile_with_abi};
+    for ty in ["f64", "f32x4"] {
+        let module = keel_ir::parse(&format!("decl @wide({ty}) -> {ty} cc(c)")).unwrap();
+        let error = compile_with_abi(&module, FloatAbi::Hard).unwrap_err();
+        assert!(error.contains("signature"), "{error}");
+    }
+    let mut source = String::from("func @full(f32) -> f32 cc(c) {\nblock0(v0: f32):\n");
+    for n in 1..=126 {
+        source.push_str(&format!(" v{n} = fneg v{}\n",n-1));
+        if n >= 125 {
+            let module = keel_ir::parse(&format!("{source} return v{n}\n}}")).unwrap();
+            let result = compile_with_abi(&module, FloatAbi::Hard);
+            if n == 125 {
+                let asm = result.unwrap();
+                assert!(asm.contains("vldr s0, [sp, #500]"));
+                keel_asm::thumb::assemble(&asm).unwrap();
+            } else {
+                assert!(result.unwrap_err().contains("exceeds 504 bytes"));
+            }
+        }
+    }
+}
