@@ -74,6 +74,12 @@ pub(super) fn operation(op: u16, pc: u32) -> Option<Operation> {
         }
         0x4400..=0x46ff => {
             let (d, m) = high_register_fields(op);
+            if op & 0x300 == 0x200 && d == 15 {
+                return Some(Operation::Mov {
+                    rd: 15,
+                    rm: general_index(m)?,
+                });
+            }
             if d == 15 || m == 15 {
                 return None;
             }

@@ -308,6 +308,8 @@ fn typed_operations_distinguish_register_roles_widths_and_immediates() {
         (0x4408, 0, Operation::Add { rd: 0, rm: 1 }),
         (0x46a6, 0, Operation::Mov { rd: 14, rm: 4 }),
         (0x4674, 0, Operation::Mov { rd: 4, rm: 14 }),
+        (0x4687, 0, Operation::Mov { rd: 15, rm: 0 }),
+        (0x46af, 0, Operation::Mov { rd: 15, rm: 5 }),
         (0x4770, 0, Operation::Bx { rm: 14 }),
         (0xbeee, 0, Operation::Bkpt { imm: 238 }),
         (0xbf00, 0, Operation::Nop),
@@ -420,7 +422,7 @@ fn typed_branches_use_the_architectural_pc_and_preserve_all_conditions() {
 #[test]
 fn unsupported_execution_encodings_stay_untyped_even_when_formatted() {
     for word in [
-        0x4478_u16, 0x4678, 0x4687, 0x4768, 0x4771, 0x4778, 0xbfec, 0xbff8, 0xbf10, 0xdf00,
+        0x4478_u16, 0x4678, 0x46ff, 0x4768, 0x4771, 0x4778, 0xbfec, 0xbff8, 0xbf10, 0xdf00,
     ] {
         let inst = decode(&word.to_le_bytes(), 0).unwrap();
         assert_eq!(inst.operation(), None, "{word:04x}");

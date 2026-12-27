@@ -171,7 +171,7 @@ pub enum Operation {
     Udiv { rd: u8, rn: u8, rm: u8 },
     /// Add Rm to Rd without updating flags.
     Add { rd: u8, rm: u8 },
-    /// Copy Rm into Rd without updating flags.
+    /// Copy Rm into Rd without updating flags. Rd = PC is a simple Thumb branch.
     Mov { rd: u8, rm: u8 },
     /// Write a zero-extended 16-bit immediate into Rd.
     Movw { rd: u8, imm: u16 },

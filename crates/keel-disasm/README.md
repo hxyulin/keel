@@ -71,8 +71,9 @@ memory offsets count bytes. The supported forms include the following.
 - Integer arithmetic, shifted registers, modified immediates, comparisons,
   bit fields, packing, extensions, long multiplies, selected DSP operations,
   SDIV and UDIV.
-- Narrow and wide branches, calls, register branches, CBZ/CBNZ, TBB/TBH,
-  breakpoints, UDF, full-system barriers, PRIMASK, APSR, WFE and SEV.
+- Narrow and wide branches, calls, register branches including MOV to PC,
+  CBZ/CBNZ, TBB/TBH, breakpoints, UDF, full-system barriers, PRIMASK, APSR,
+  WFE and SEV.
 - Single, paired, multiple, stack and exclusive transfers. The typed
   operands preserve pre-indexing, post-indexing, writeback and PC loads.
 - Scalar FPv5-D16 register transfers, arithmetic, comparisons, selection,

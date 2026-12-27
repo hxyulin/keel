@@ -333,6 +333,7 @@ impl Cpu {
                 || matches!(
                     op,
                     Operation::Branch { .. }
+                        | Operation::Mov { rd: 15, .. }
                         | Operation::Bl { .. }
                         | Operation::Blx { .. }
                         | Operation::TableBranch { .. }
@@ -404,6 +405,9 @@ impl Cpu {
             Operation::Add { rd, rm } => {
                 r[rd as usize] = r[rd as usize].wrapping_add(r[rm as usize]);
             }
+            // DDI 0403E.e, MOV (register) T1 uses ALUWritePC. A simple branch
+            // discards bit zero and cannot perform exception return.
+            Operation::Mov { rd: 15, rm } => next = r[rm as usize] & !1,
             Operation::Mov { rd, rm } => r[rd as usize] = r[rm as usize],
             Operation::Movw { rd, imm } => r[rd as usize] = imm.into(),
             Operation::Movt { rd, imm } => {

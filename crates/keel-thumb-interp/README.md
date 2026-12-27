@@ -36,6 +36,10 @@ The interpreter rejects nested IT, branches with their own condition inside
 IT, and transfers to PC before the last slot. It requires a supported encoding
 even in skipped slots. BKPT always stops, as specified by §A7.7.17.
 
+The narrow `MOV PC, Rm` takes R0–R12 or LR as a target. It clears bit zero
+and branches in Thumb state. Only an interworking branch or a PC load
+can perform exception return (Arm DDI 0403E.e, ALUWritePC and BXWritePC).
+
 A breakpoint leaves the PC at the instruction and counts toward the budget.
 An instruction that faults leaves the PC and IT state at that instruction.
 The FP access check can already have saved a context, cleared the live

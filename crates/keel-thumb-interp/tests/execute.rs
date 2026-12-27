@@ -344,6 +344,7 @@ fn it_checks_control_flow_before_predication_and_allows_last_slot_branches() {
         (0xbf08, 0xd000),
         (0xbf04, 0xe000),
         (0xbf04, 0x4770),
+        (0xbf04, 0x46af),
         (0xbf04, 0xbd00),
     ] {
         let mut cpu = Cpu::new(1).unwrap();

@@ -583,3 +583,34 @@ fn masked_or_failed_systick_entry_preserves_the_interrupted_context() {
     assert_eq!(cpu, thread);
     assert_eq!(ram.0, [0; 32]);
 }
+
+#[test]
+fn mov_to_pc_branches_in_thumb_state_without_linking_or_exchanging() {
+    for target in [0x1a, 0x1b] {
+        let mut cpu = Cpu::new(1).unwrap();
+        step(&mut cpu, 0x2500 | target); // movs r5,#target
+        let flags = cpu.flags();
+        step(&mut cpu, 0x46af); // mov pc,r5
+        assert_eq!(cpu.pc(), 0x1a);
+        assert_eq!(cpu.flags(), flags);
+        assert_eq!(cpu.registers()[14], 0);
+        step(&mut cpu, 0xbf08); // it eq (skipped)
+        step(&mut cpu, 0x46af);
+        assert_eq!(cpu.pc(), 0x1e);
+        step(&mut cpu, 0xbf18); // it ne
+        step(&mut cpu, 0x46af);
+        assert_eq!(cpu.pc(), 0x1a);
+    }
+}
+
+#[test]
+fn mov_to_pc_does_not_treat_lr_as_an_exception_return_token() {
+    let mut cpu = Cpu::new(1).unwrap();
+    let mut ram = Ram([0; 128]);
+    cpu.set_sp(128).unwrap();
+    assert!(cpu.enter_irq(1, 5, &mut ram).unwrap());
+    step(&mut cpu, 0x46f7); // mov pc,lr
+    assert_eq!(cpu.pc(), 0xffff_fff8);
+    assert_eq!(cpu.active_irq(), Some(1));
+    assert_eq!(cpu.registers()[13], 96);
+}
