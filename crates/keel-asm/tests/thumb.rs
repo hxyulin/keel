@@ -590,8 +590,19 @@ fn only_hard_float_objects_request_vfp_arguments() {
     let bytes = assemble(".eabi_attribute 28, 1\nbx lr").unwrap();
     let file = object::File::parse(&*bytes).unwrap();
     let attrs = file.section_by_name(".ARM.attributes").unwrap();
-    assert_eq!(attrs.kind(), object::SectionKind::Elf(object::elf::SHT_ARM_ATTRIBUTES));
-    assert_eq!(attrs.data().unwrap(), b"A\x19\0\0\0aeabi\0\x01\x0f\0\0\0\x06\x0d\x07M\x09\x02\x0a\x08\x1c\x01");
+    assert_eq!(
+        attrs.kind(),
+        object::SectionKind::Elf(object::elf::SHT_ARM_ATTRIBUTES)
+    );
+    assert_eq!(
+        attrs.data().unwrap(),
+        b"A\x19\0\0\0aeabi\0\x01\x0f\0\0\0\x06\x0d\x07M\x09\x02\x0a\x08\x1c\x01"
+    );
     let bytes = assemble("bx lr").unwrap();
-    assert!(object::File::parse(&*bytes).unwrap().section_by_name(".ARM.attributes").is_none());
+    assert!(
+        object::File::parse(&*bytes)
+            .unwrap()
+            .section_by_name(".ARM.attributes")
+            .is_none()
+    );
 }

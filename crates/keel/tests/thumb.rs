@@ -420,26 +420,37 @@ fn a_loop_can_swap_live_values_and_write_to_a_bss_only_object() {
 #[test]
 fn hard_float_is_an_explicit_thumb_c_option() {
     let dir = TempDir::new("thumb-f32");
-    fs::write(dir.join("a.c"), r#"
+    fs::write(
+        dir.join("a.c"),
+        r#"
         #if defined(__SOFTFP__) || defined(__ARM_PCS) || !defined(__ARM_PCS_VFP) || !(__ARM_FP & 4)
         #error expected Thumb hard float
         #endif
         float magnitude(float a) { return __builtin_sqrtf(__builtin_fabsf(a)); }
         int run(void) { return (int)magnitude(-4.0f); }
-    "#).unwrap();
+    "#,
+    )
+    .unwrap();
     let args = ["cc", "--target", TARGET, "-c", "a.c", "-o", "a.o"];
-    assert!(invoke(&dir, &args).unwrap_err().contains("expected Thumb hard float"));
+    assert!(
+        invoke(&dir, &args)
+            .unwrap_err()
+            .contains("expected Thumb hard float")
+    );
     let mut hard = args.to_vec();
     hard.push("-mfloat-abi=hard");
     invoke(&dir, &hard).unwrap();
     let bytes = fs::read(dir.join("a.o")).unwrap();
+    let file = object::File::parse(&*bytes).unwrap();
+    assert!(file.section_by_name(".ARM.attributes").is_some());
     let start = keel_asm::thumb::assemble(".global _start\n_start: bl run\n bkpt #0").unwrap();
-    let image = keel_link::thumb::link(&[&start,&bytes],"_start",0x0800_0000).unwrap();
-    fs::write(dir.join("out"),image).unwrap();
-    expect_result(&dir,2);
+    let image = keel_link::thumb::link(&[&start, &bytes], "_start", 0x0800_0000).unwrap();
+    fs::write(dir.join("out"), image).unwrap();
+    expect_result(&dir, 2);
 }
 
-// Keep four words above SP for inputs and persistent PID state.
+// Above SP are two inputs, two persistent PID state words and a pattern for
+// the GNU entry stub to load into S16–S31 and store back after the call.
 fn run_step(code: &[u8], input: [u32; 2], state: &mut [u32; 2]) -> u32 {
     const BASE: u32 = 0x0800_0000;
     const RAM: u32 = 0x2000_0000;
@@ -449,14 +460,19 @@ fn run_step(code: &[u8], input: [u32; 2], state: &mut [u32; 2]) -> u32 {
         *byte = i as u8 + 1;
     }
     cpu.set_sp(RAM + 2048).unwrap();
-    for (slot, word) in ram[2048..].chunks_exact_mut(4).zip(input.iter().chain(state.iter())) {
+    for (slot, word) in ram[2048..2064]
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(input.iter().chain(state.iter()))
+    {
         slot.copy_from_slice(&word.to_le_bytes());
     }
     let stop = cpu.run_with_ram(BASE, code, RAM, &mut ram, 2000).unwrap();
     assert_eq!(stop.imm, 0);
     assert_eq!(cpu.registers()[13], RAM + 2048);
-    for (word, slot) in state.iter_mut().zip(ram[2056..].chunks_exact(4)) {
-        *word = u32::from_le_bytes(slot.try_into().unwrap());
+    for (word, slot) in state.iter_mut().zip(ram[2056..2064].as_chunks::<4>().0) {
+        *word = u32::from_le_bytes(*slot);
     }
     for (i, &byte) in ram[2064..].iter().enumerate() {
         assert_eq!(byte, i as u8 + 1, "s{} was clobbered", 16 + i / 4);
@@ -466,93 +482,157 @@ fn run_step(code: &[u8], input: [u32; 2], state: &mut [u32; 2]) -> u32 {
 
 fn ir_step(body: &str) -> Vec<u8> {
     use keel_codegen::thumb::{FloatAbi, compile_with_abi};
-    let source = format!("func @step(i32, i32) -> i32 cc(c) {{
+    let source = format!(
+        "func @step(i32, i32) -> i32 cc(c) {{
         block0(v0: i32, v1: i32):
             v2 = bitcast.f32 v0
             v3 = bitcast.f32 v1
             {body}
-        }}");
+        }}"
+    );
     let module = keel_ir::parse(&source).unwrap();
     let asm = compile_with_abi(&module, FloatAbi::Hard).unwrap();
     let obj = keel_asm::thumb::assemble(&format!(
         "ldr r0, [sp, #0]\nldr r1, [sp, #4]\nbl step\nbkpt #0\n{asm}"
-    )).unwrap();
-    object::File::parse(&*obj).unwrap().section_by_name(".text").unwrap().data().unwrap().to_vec()
+    ))
+    .unwrap();
+    object::File::parse(&*obj)
+        .unwrap()
+        .section_by_name(".text")
+        .unwrap()
+        .data()
+        .unwrap()
+        .to_vec()
 }
 
 #[test]
 fn thumb_f32_matches_host_bits_and_unordered_predicates() {
     let values = [
-        0, 0x8000_0000, 1, 0x8000_0001, 0x007f_ffff, 0x0080_0000,
-        0x3f80_0000, 0x3f80_0001, 0x3f7f_fffe, 0x3380_0000, 0xbfc0_0000, 0x3fc0_0000,
-        0x4eff_ffff, 0x4f00_0000, 0xcf00_0000, 0xcf00_0001, 0x4f7f_ffff,
-        0x4f80_0000, 0x7f7f_ffff, 0x7f80_0000, 0xff80_0000, 0x7fc0_1234,
-        0x7f80_0001, 0x0100_0001, 0x0100_0003, 0x7fff_ffff, 0xffff_ffff,
+        0,
+        0x8000_0000,
+        1,
+        0x8000_0001,
+        0x007f_ffff,
+        0x0080_0000,
+        0x3f80_0000,
+        0x3f80_0001,
+        0x3f7f_fffe,
+        0x3380_0000,
+        0xbfc0_0000,
+        0x3fc0_0000,
+        0x4eff_ffff,
+        0x4f00_0000,
+        0xcf00_0000,
+        0xcf00_0001,
+        0x4f7f_ffff,
+        0x4f80_0000,
+        0x7f7f_ffff,
+        0x7f80_0000,
+        0xff80_0000,
+        0x7fc0_1234,
+        0x7f80_0001,
+        0x0100_0001,
+        0x0100_0003,
+        0x7fff_ffff,
+        0xffff_ffff,
     ];
     type Case<T> = (&'static str, fn(f32, f32) -> T);
     let floats: &[Case<f32>] = &[
-        ("fadd v2, v3", |a,b| a+b),
-        ("fsub v2, v3", |a,b| a-b),
-        ("fmul v2, v3", |a,b| a*b),
-        ("fdiv v2, v3", |a,b| a/b),
-        ("fneg v2", |a,_| -a),
-        ("fabs v2", |a,_| a.abs()),
-        ("fsqrt v2", |a,_| a.sqrt()),
-        ("sitofp.f32 v0", |a,_| a.to_bits() as i32 as f32),
-        ("uitofp.f32 v0", |a,_| a.to_bits() as f32),
-        ("select v0, v2, v3", |a,b| if a.to_bits()!=0 { a } else { b }),
-        ("fadd v5, v6", |a,b| a*b-1.0),
+        ("fadd v2, v3", |a, b| a + b),
+        ("fsub v2, v3", |a, b| a - b),
+        ("fmul v2, v3", |a, b| a * b),
+        ("fdiv v2, v3", |a, b| a / b),
+        ("fneg v2", |a, _| -a),
+        ("fabs v2", |a, _| a.abs()),
+        ("fsqrt v2", |a, _| a.sqrt()),
+        ("sitofp.f32 v0", |a, _| a.to_bits() as i32 as f32),
+        ("uitofp.f32 v0", |a, _| a.to_bits() as f32),
+        (
+            "select v0, v2, v3",
+            |a, b| if a.to_bits() != 0 { a } else { b },
+        ),
     ];
     for &(expr, host) in floats {
-        let prefix = if expr == "fadd v5, v6" {
-            "v5 = fmul v2, v3\n v6 = fconst.f32 -1.0"
-        } else { "" };
-        let code = ir_step(&format!("{prefix}\n v4 = {expr}\n v7 = bitcast.i32 v4\n return v7"));
+        let code = ir_step(&format!("v4 = {expr}\n v7 = bitcast.i32 v4\n return v7"));
         for x in values {
             for y in values {
-                let expected = host(f32::from_bits(x),f32::from_bits(y));
-                let got = run_step(&code,[x,y],&mut [0;2]);
+                let expected = host(f32::from_bits(x), f32::from_bits(y));
+                let got = run_step(&code, [x, y], &mut [0; 2]);
                 if expected.is_nan() {
-                    assert!(f32::from_bits(got).is_nan(),"{expr} {x:x} {y:x}");
+                    assert!(f32::from_bits(got).is_nan(), "{expr} {x:x} {y:x}");
                 } else {
-                    assert_eq!(got,expected.to_bits(),"{expr} {x:x} {y:x}");
+                    assert_eq!(got, expected.to_bits(), "{expr} {x:x} {y:x}");
                 }
             }
         }
     }
+    // The exact product is just below one and rounds to one before subtraction.
+    let code = ir_step(
+        "v4 = fmul v2, v3\n v5 = fconst.f32 -1.0\n v6 = fadd v4, v5\n v7 = bitcast.i32 v6\n return v7",
+    );
+    assert_eq!(run_step(&code, [0x3f80_0001, 0x3f7f_fffe], &mut [0; 2]), 0);
     let integers: &[Case<u32>] = &[
-        ("fptosi.i32 v2", |a,_| a as i32 as u32),
-        ("fptoui.i32 v2", |a,_| a as u32),
-        ("fcmp.eq v2, v3", |a,b| u32::from(a==b)),
-        ("fcmp.ne v2, v3", |a,b| u32::from(a!=b)),
-        ("fcmp.lt v2, v3", |a,b| u32::from(a<b)),
-        ("fcmp.le v2, v3", |a,b| u32::from(a<=b)),
-        ("fcmp.gt v2, v3", |a,b| u32::from(a>b)),
-        ("fcmp.ge v2, v3", |a,b| u32::from(a>=b)),
-        ("fcmp.ord v2, v3", |a,b| u32::from(a.partial_cmp(&b).is_some())),
-        ("fcmp.uno v2, v3", |a,b| u32::from(a.partial_cmp(&b).is_none())),
+        ("fptosi.i32 v2", |a, _| a as i32 as u32),
+        ("fptoui.i32 v2", |a, _| a as u32),
+        ("fcmp.eq v2, v3", |a, b| u32::from(a == b)),
+        ("fcmp.ne v2, v3", |a, b| u32::from(a != b)),
+        ("fcmp.lt v2, v3", |a, b| u32::from(a < b)),
+        ("fcmp.le v2, v3", |a, b| u32::from(a <= b)),
+        ("fcmp.gt v2, v3", |a, b| u32::from(a > b)),
+        ("fcmp.ge v2, v3", |a, b| u32::from(a >= b)),
+        ("fcmp.ord v2, v3", |a, b| {
+            u32::from(a.partial_cmp(&b).is_some())
+        }),
+        ("fcmp.uno v2, v3", |a, b| {
+            u32::from(a.partial_cmp(&b).is_none())
+        }),
     ];
     for &(expr, host) in integers {
-        let tail = if expr.starts_with("fcmp") { "v5 = uext.i32 v4\n return v5" } else { "return v4" };
+        let tail = if expr.starts_with("fcmp") {
+            "v5 = uext.i32 v4\n return v5"
+        } else {
+            "return v4"
+        };
         let code = ir_step(&format!("v4 = {expr}\n {tail}"));
         for x in values {
             for y in values {
-                let expected = host(f32::from_bits(x),f32::from_bits(y));
-                assert_eq!(run_step(&code,[x,y],&mut [0;2]),expected,"{expr} {x:x} {y:x}");
+                let expected = host(f32::from_bits(x), f32::from_bits(y));
+                assert_eq!(
+                    run_step(&code, [x, y], &mut [0; 2]),
+                    expected,
+                    "{expr} {x:x} {y:x}"
+                );
             }
         }
     }
 }
 
 fn arm_gcc(dir: &TempDir, args: &[&str]) {
-    let output = Command::new("arm-none-eabi-gcc").current_dir(dir.path())
-        .args(["-mcpu=cortex-m7","-mthumb","-mfpu=fpv5-d16","-mfloat-abi=hard","-ffp-contract=off","-O2"])
-        .args(args).output().unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let output = Command::new("arm-none-eabi-gcc")
+        .current_dir(dir.path())
+        .args([
+            "-mcpu=cortex-m7",
+            "-mthumb",
+            "-mfpu=fpv5-d16",
+            "-mfloat-abi=hard",
+            "-ffp-contract=off",
+            "-O2",
+        ])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 fn gcc_image(dir: &TempDir, entry: &str, objects: &[&str]) -> Vec<u8> {
-    fs::write(dir.join("start.s"), format!(r#"
+    fs::write(
+        dir.join("start.s"),
+        format!(
+            r#"
         .syntax unified
         .thumb
         .global _start
@@ -568,25 +648,54 @@ fn gcc_image(dir: &TempDir, entry: &str, objects: &[&str]) -> Vec<u8> {
             vstmia r1, {{s16-s31}}
             vmov r0, s0
             bkpt #0
-    "#)).unwrap();
-    let mut args = vec!["-nostdlib","-Ttext=0x08000000","-o","image.elf","start.s"];
+    "#
+        ),
+    )
+    .unwrap();
+    let mut args = vec![
+        "-nostdlib",
+        "-Ttext=0x08000000",
+        "-o",
+        "image.elf",
+        "start.s",
+    ];
     args.extend_from_slice(objects);
-    arm_gcc(dir,&args);
+    arm_gcc(dir, &args);
     let bytes = fs::read(dir.join("image.elf")).unwrap();
     let image = object::File::parse(&*bytes).unwrap();
-    assert_eq!(image.entry(),0x0800_0001);
-    image.section_by_name(".text").unwrap().data().unwrap().to_vec()
+    assert_eq!(image.entry(), 0x0800_0001);
+    image
+        .section_by_name(".text")
+        .unwrap()
+        .data()
+        .unwrap()
+        .to_vec()
 }
 
 fn keel_hard_object(dir: &TempDir, source: &str) {
-    invoke(dir,&["cc","--target",TARGET,"-mfloat-abi=hard","-c",source,"-o","keel.o"]).unwrap();
+    invoke(
+        dir,
+        &[
+            "cc",
+            "--target",
+            TARGET,
+            "-mfloat-abi=hard",
+            "-c",
+            source,
+            "-o",
+            "keel.o",
+        ],
+    )
+    .unwrap();
 }
 
 #[test]
 #[ignore = "requires arm-none-eabi-gcc on PATH"]
 fn thumb_pid_matches_arm_gcc_through_saturation_and_recovery() {
     let dir = TempDir::new("thumb-pid");
-    fs::write(dir.join("pid.c"),r#"
+    fs::write(
+        dir.join("pid.c"),
+        r#"
         float pid(float *state, float target, float measured) {
             float error = target - measured;
             float next = state[0] + 0.0125f * error;
@@ -597,23 +706,29 @@ fn thumb_pid_matches_arm_gcc_through_saturation_and_recovery() {
             state[0] = next;
             return raw;
         }
-    "#).unwrap();
-    keel_hard_object(&dir,"pid.c");
-    arm_gcc(&dir,&["-c","pid.c","-o","gcc.o"]);
-    let keel = gcc_image(&dir,"pid",&["keel.o"]);
-    let gcc = gcc_image(&dir,"pid",&["gcc.o"]);
-    let (mut actual,mut reference) = ([0;2],[0;2]);
-    let mut seen = [false;3];
+    "#,
+    )
+    .unwrap();
+    keel_hard_object(&dir, "pid.c");
+    arm_gcc(&dir, &["-c", "pid.c", "-o", "gcc.o"]);
+    let keel = gcc_image(&dir, "pid", &["keel.o"]);
+    let gcc = gcc_image(&dir, "pid", &["gcc.o"]);
+    let (mut actual, mut reference) = ([0; 2], [0; 2]);
+    let mut seen = [false; 3];
     for i in 0..4096 {
-        let target = [5.0_f32,0.5,-5.0,-0.25][i/64%4];
-        let measured = ((i*113%257) as f32 - 128.0)/97.0;
+        let target = [5.0_f32, 0.5, -5.0, -0.25][i / 64 % 4];
+        let measured = ((i * 113 % 257) as f32 - 128.0) / 97.0;
         let input = [target.to_bits(), measured.to_bits()];
-        let want = run_step(&gcc,input,&mut reference);
-        let got = run_step(&keel,input,&mut actual);
-        assert_eq!((got,actual),(want,reference),"step {i}");
-        seen[match f32::from_bits(want) { 3.0 => 0, -3.0 => 1, _ => 2 }] = true;
+        let want = run_step(&gcc, input, &mut reference);
+        let got = run_step(&keel, input, &mut actual);
+        assert_eq!((got, actual), (want, reference), "step {i}");
+        seen[match f32::from_bits(want) {
+            3.0 => 0,
+            -3.0 => 1,
+            _ => 2,
+        }] = true;
     }
-    assert!(seen.into_iter().all(|hit|hit));
+    assert!(seen.into_iter().all(|hit| hit));
 }
 
 #[test]
@@ -623,7 +738,10 @@ fn thumb_mixed_arguments_cross_both_compiler_boundaries() {
     let params = "int a, float f0, int b, int c, int d, int e, float f1, float f2,
         float f3, float f4, float f5, float f6, float f7, float f8, float f9, float f10,
         float f11, float f12, float f13, float f14, float f15, float f16, int z";
-    fs::write(dir.join("caller.c"),format!(r#"
+    fs::write(
+        dir.join("caller.c"),
+        format!(
+            r#"
         float bridge({params});
         float start(float *state, float x, float y) {{
             return x + bridge(1,x,2,3,4,5,1.f,2.f,3.f,4.f,5.f,6.f,7.f,8.f,9.f,
@@ -634,26 +752,37 @@ fn thumb_mixed_arguments_cross_both_compiler_boundaries() {
                 + 5.f*f4 + 6.f*f5 + 7.f*f6 + 8.f*f7 + 9.f*f8 + 10.f*f9 + 11.f*f10
                 + 12.f*f11 + 13.f*f12 + 14.f*f13 + 15.f*f14 + 16.f*f15 + 17.f*f16;
         }}
-    "#)).unwrap();
-    fs::write(dir.join("bridge.c"),format!(r#"
+    "#
+        ),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("bridge.c"),
+        format!(
+            r#"
         float leaf({params});
         float bridge({params}) {{
             return f15 + leaf(z,f16,e,d,c,b,f15,f14,f13,f12,f11,f10,f9,f8,f7,f6,
                 f5,f4,f3,f2,f1,f0,a);
         }}
-    "#)).unwrap();
-    keel_hard_object(&dir,"caller.c");
-    arm_gcc(&dir,&["-c","bridge.c","-o","gcc.o"]);
-    let code = gcc_image(&dir,"start",&["keel.o","gcc.o"]);
-    let got = run_step(&code,[0.25_f32.to_bits(),1.5_f32.to_bits()],&mut [0;2]);
-    let ints = [7,5,4,3,2,1];
-    let floats = [16.0,1.5,14.0,13.0,12.0,11.0,10.0,9.0,8.0,7.0,6.0,5.0,4.0,3.0,2.0,1.0,0.25];
+    "#
+        ),
+    )
+    .unwrap();
+    keel_hard_object(&dir, "caller.c");
+    arm_gcc(&dir, &["-c", "bridge.c", "-o", "gcc.o"]);
+    let code = gcc_image(&dir, "start", &["keel.o", "gcc.o"]);
+    let got = run_step(&code, [0.25_f32.to_bits(), 1.5_f32.to_bits()], &mut [0; 2]);
+    let ints = [7, 5, 4, 3, 2, 1];
+    let floats = [
+        16.0, 1.5, 14.0, 13.0, 12.0, 11.0, 10.0, 9.0, 8.0, 7.0, 6.0, 5.0, 4.0, 3.0, 2.0, 1.0, 0.25,
+    ];
     let mut expected = 0.25 + 1.5;
     for (i, x) in ints.into_iter().enumerate() {
-        expected += (i+1) as f32 * x as f32;
+        expected += (i + 1) as f32 * x as f32;
     }
     for (i, x) in floats.into_iter().enumerate() {
-        expected += (i+1) as f32 * x;
+        expected += (i + 1) as f32 * x;
     }
-    assert_eq!(f32::from_bits(got),expected);
+    assert_eq!(f32::from_bits(got), expected);
 }

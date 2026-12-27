@@ -71,17 +71,29 @@ fn signature(name: &str, sig: &Signature, abi: FloatAbi) -> Result<(), String> {
         || sig.returns_twice
         || (abi == FloatAbi::Soft && sig.params.len() > 8)
         || sig.returns.len() > 1
-        || sig.params.iter().chain(&sig.returns).any(|p| {
-            (p.ty == Type::F32 && abi == FloatAbi::Soft) || !matches!(
+    {
+        return Err(format!(
+            "unsupported Thumb signature for {name} under the {abi:?} ABI"
+        ));
+    }
+    for p in sig.params.iter().chain(&sig.returns) {
+        if p.ty == Type::F32 && abi == FloatAbi::Soft {
+            return Err(format!(
+                "Thumb signature for {name} uses f32, which requires -mfloat-abi=hard"
+            ));
+        }
+        if p.purpose != Purpose::Normal
+            || !matches!(
                 (p.ty, p.ext),
                 (Type::I32 | Type::Ptr | Type::F32, ArgExt::None)
                     | (Type::I8 | Type::I16, ArgExt::Sext | ArgExt::Uext)
-            ) || p.purpose != Purpose::Normal
-        })
-    {
-        return Err(format!(
-            "unsupported Thumb signature for {name}: {abi:?} ABI, expected scalar words (f32 requires -mfloat-abi=hard), got {sig:?}"
-        ));
+            )
+        {
+            return Err(format!(
+                "unsupported Thumb signature for {name}: {} ({:?}, {:?})",
+                p.ty, p.ext, p.purpose
+            ));
+        }
     }
     Ok(())
 }
@@ -186,11 +198,20 @@ struct Emitter<'a> {
 }
 
 impl<'a> Emitter<'a> {
-    fn new(f: &'a Function, index: usize, lines: &'a mut Vec<String>, abi: FloatAbi) -> Result<Self, String> {
+    fn new(
+        f: &'a Function,
+        index: usize,
+        lines: &'a mut Vec<String>,
+        abi: FloatAbi,
+    ) -> Result<Self, String> {
         let mut outgoing = 0;
         for (_, callee) in f.callees() {
             signature(&callee.name, &callee.sig, abi)?;
-            outgoing = outgoing.max(arguments(&callee.sig).filter(|loc| matches!(loc, Location::Stack(_))).count());
+            outgoing = outgoing.max(
+                arguments(&callee.sig)
+                    .filter(|loc| matches!(loc, Location::Stack(_)))
+                    .count(),
+            );
         }
         let values = outgoing * 4;
         let copies = values + 4 * f.num_values();
@@ -249,9 +270,15 @@ impl<'a> Emitter<'a> {
     // DDI 0403, VLDR/VSTR T2. D holds the low bit of Sd, imm8 counts words.
     fn fp_slot(&mut self, load: bool, reg: usize, value: Value) {
         let offset = self.offset(value);
-        let (base, op) = if load { (0xed9d_0a00, "vldr") } else { (0xed8d_0a00, "vstr") };
+        let (base, op) = if load {
+            (0xed9d_0a00, "vldr")
+        } else {
+            (0xed8d_0a00, "vstr")
+        };
         let bits = base | ((reg & 1) << 22) | ((reg >> 1) << 12) | (offset >> 2);
-        self.op(format!(".inst.w 0x{bits:08x} @ {op} s{reg}, [sp, #{offset}]"));
+        self.op(format!(
+            ".inst.w 0x{bits:08x} @ {op} s{reg}, [sp, #{offset}]"
+        ));
     }
 
     fn fp_result(&mut self) {
@@ -325,15 +352,15 @@ impl<'a> Emitter<'a> {
     }
 
     fn constant(&mut self, n: u32) {
-                if n <= 255 {
-                    self.op(format!("movs r0, #{n}"));
-                } else {
-                    self.op(format!("movw r0, #{}", n as u16));
-                    if n >> 16 != 0 {
-                        self.op(format!("movt r0, #{}", n >> 16));
-                    }
-                }
+        if n <= 255 {
+            self.op(format!("movs r0, #{n}"));
+        } else {
+            self.op(format!("movw r0, #{}", n as u16));
+            if n >> 16 != 0 {
+                self.op(format!("movt r0, #{}", n >> 16));
             }
+        }
+    }
 
     fn boolean(&mut self, yes: &str, no: &str) {
         self.op(format!("ite {yes}"));
@@ -345,7 +372,10 @@ impl<'a> Emitter<'a> {
         let f = self.f;
         match data {
             InstData::Iconst { imm, .. } => self.constant(*imm as u32),
-            InstData::Fconst { ty: Type::F32, bits } => self.constant(*bits as u32),
+            InstData::Fconst {
+                ty: Type::F32,
+                bits,
+            } => self.constant(*bits as u32),
             InstData::SymbolAddr { symbol } => {
                 let name = f.symbol_name(*symbol);
                 self.op(format!("movw r0, #:lower16:{name}"));
@@ -391,8 +421,12 @@ impl<'a> Emitter<'a> {
                 });
                 self.fp_result();
             }
-            InstData::Convert { op, arg, ty } if matches!((f.value_type(*arg), *ty),
-                (Type::I32, Type::F32) | (Type::F32, Type::I32)) => {
+            InstData::Convert { op, arg, ty }
+                if matches!(
+                    (f.value_type(*arg), *ty),
+                    (Type::I32, Type::F32) | (Type::F32, Type::I32)
+                ) =>
+            {
                 if *op == ConvertOp::Bitcast {
                     self.load(0, *arg);
                 } else {
@@ -513,7 +547,8 @@ impl<'a> Emitter<'a> {
             }
             InstData::Call { func, args } => {
                 let callee = f.callee(*func);
-                for ((loc, param), &arg) in arguments(&callee.sig).zip(&callee.sig.params).zip(args) {
+                for ((loc, param), &arg) in arguments(&callee.sig).zip(&callee.sig.params).zip(args)
+                {
                     let reg = match loc {
                         Location::Single(s) => {
                             self.fp_slot(true, s, arg);
@@ -531,7 +566,12 @@ impl<'a> Emitter<'a> {
                     }
                 }
                 self.op(format!("bl {}", callee.name));
-                if callee.sig.returns.first().is_some_and(|p| p.ty == Type::F32) {
+                if callee
+                    .sig
+                    .returns
+                    .first()
+                    .is_some_and(|p| p.ty == Type::F32)
+                {
                     self.fp_result();
                 }
             }

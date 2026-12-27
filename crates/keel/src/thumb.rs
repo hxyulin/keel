@@ -36,7 +36,12 @@ pub(super) fn compile_c(opts: &Options, input: &str) -> Result<(), String> {
     if opts.emit_ir {
         return super::write_output(opts, &module.to_string());
     }
-    let assembly = keel_codegen::thumb::compile_with_abi(&module, opts.thumb_float_abi.unwrap_or(keel_codegen::thumb::FloatAbi::Soft)).map_err(|e| format!("{input}: {e}"))?;
+    let assembly = keel_codegen::thumb::compile_with_abi(
+        &module,
+        opts.thumb_float_abi
+            .unwrap_or(keel_codegen::thumb::FloatAbi::Soft),
+    )
+    .map_err(|e| format!("{input}: {e}"))?;
     if !opts.emit_object {
         return super::write_output(opts, &assembly);
     }

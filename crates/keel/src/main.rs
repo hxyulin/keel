@@ -730,7 +730,11 @@ fn parse_options_with(
             }
             "-mfloat-abi=hard" | "-mfloat-abi=soft" if c_compilation => {
                 use keel_codegen::thumb::FloatAbi;
-                opts.thumb_float_abi = Some(if flag == "-mfloat-abi=hard" { FloatAbi::Hard } else { FloatAbi::Soft });
+                opts.thumb_float_abi = Some(if flag == "-mfloat-abi=hard" {
+                    FloatAbi::Hard
+                } else {
+                    FloatAbi::Soft
+                });
             }
             "-c" if c_compilation => opts.compile_only = true,
             "-S" if c_compilation => assembly_only = true,

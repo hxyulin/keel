@@ -75,7 +75,7 @@ fn hard_float_rejects_wider_types_and_respects_the_last_frame_word() {
     }
     let mut source = String::from("func @full(f32) -> f32 cc(c) {\nblock0(v0: f32):\n");
     for n in 1..=126 {
-        source.push_str(&format!(" v{n} = fneg v{}\n",n-1));
+        source.push_str(&format!(" v{n} = fneg v{}\n", n - 1));
         if n >= 125 {
             let module = keel_ir::parse(&format!("{source} return v{n}\n}}")).unwrap();
             let result = compile_with_abi(&module, FloatAbi::Hard);
