@@ -73,7 +73,7 @@ pub fn compile(
         )
         .map_err(|e| diagnostic(&files, e))?;
     crate::apply_function_binding(&mut module, opts.target, crate::FunctionBinding::default());
-    crate::finalize_inline_asm(&mut module, &parser, None, None)
+    crate::finalize_inline_asm(&mut module, &parser, None, None, false)
         .map_err(|message| diagnostic(&files, crate::Error::new(crate::Loc::default(), message)))?;
     let irgen_ms = start.elapsed().as_secs_f64() * 1000.;
     let start = Instant::now();
