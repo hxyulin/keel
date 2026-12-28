@@ -333,26 +333,42 @@ impl Fpu {
     fn binary(&mut self, kind: FloatBinary, rd: FloatReg, rn: FloatReg, rm: FloatReg) {
         // Single and double must each round at their own width. VMLA rounds
         // its product separately, whereas VFMA rounds the full expression once.
+        // ARMv7-M FPNeg flips the sign bit even on NaNs (DDI 0403E.e §§A7.7.240, A7.7.245),
+        // and FPAdd propagates an existing NaN operand unchanged via FPProcessNaNs.
         macro_rules! evaluate {
-            ($read:ident, $type:ty) => {{
+            ($read:ident, $type:ty, $sign:expr) => {{
+                let quiet_bit = 1 << (<$type>::MANTISSA_DIGITS - 2);
+                let neg = |v: $type| <$type>::from_bits(v.to_bits() ^ $sign);
+                let fp_add = |lhs: $type, rhs: $type| -> $type {
+                    if lhs.is_nan() && lhs.to_bits() & quiet_bit == 0 {
+                        <$type>::from_bits(lhs.to_bits() | quiet_bit)
+                    } else if rhs.is_nan() && rhs.to_bits() & quiet_bit == 0 {
+                        <$type>::from_bits(rhs.to_bits() | quiet_bit)
+                    } else if lhs.is_nan() {
+                        lhs
+                    } else if rhs.is_nan() {
+                        rhs
+                    } else {
+                        lhs + rhs
+                    }
+                };
                 let (a, x, y) = (self.$read(rd), self.$read(rn), self.$read(rm));
                 match kind {
-                    FloatBinary::Mla => a + x * y,
-                    FloatBinary::Mls => a - x * y,
-                    FloatBinary::Nmls => -a + x * y,
-                    FloatBinary::Nmla => -a - x * y,
+                    FloatBinary::Mla => fp_add(a, x * y),
+                    FloatBinary::Mls => fp_add(a, neg(x * y)),
+                    FloatBinary::Nmls => fp_add(neg(a), x * y),
+                    FloatBinary::Nmla => fp_add(neg(a), neg(x * y)),
                     FloatBinary::Mul => x * y,
-                    FloatBinary::Nmul => -(x * y),
-                    FloatBinary::Add => x + y,
+                    FloatBinary::Nmul => neg(x * y),
+                    FloatBinary::Add => fp_add(x, y),
                     FloatBinary::Sub => x - y,
                     FloatBinary::Div => x / y,
                     FloatBinary::Fma => x.mul_add(y, a),
-                    FloatBinary::Fms => (-x).mul_add(y, a),
-                    FloatBinary::Fnma => (-x).mul_add(y, -a),
-                    FloatBinary::Fnms => x.mul_add(y, -a),
+                    FloatBinary::Fms => neg(x).mul_add(y, a),
+                    FloatBinary::Fnma => neg(x).mul_add(y, neg(a)),
+                    FloatBinary::Fnms => x.mul_add(y, neg(a)),
                     FloatBinary::MaxNum | FloatBinary::MinNum => {
                         // A signaling NaN must propagate even if the other operand is numeric.
-                        let quiet_bit = 1 << (<$type>::MANTISSA_DIGITS - 2);
                         if x.is_nan() && x.to_bits() & quiet_bit == 0 {
                             <$type>::from_bits(x.to_bits() | quiet_bit)
                         } else if y.is_nan() && y.to_bits() & quiet_bit == 0 {
@@ -377,8 +393,10 @@ impl Fpu {
             }};
         }
         match rd {
-            FloatReg::S(_) => self.words[rd.word()] = evaluate!(single, f32).to_bits(),
-            FloatReg::D(_) => self.put(rd, evaluate!(value, f64)),
+            FloatReg::S(_) => {
+                self.words[rd.word()] = evaluate!(single, f32, 0x8000_0000_u32).to_bits()
+            }
+            FloatReg::D(_) => self.put(rd, evaluate!(value, f64, 0x8000_0000_0000_0000_u64)),
         }
     }
 }

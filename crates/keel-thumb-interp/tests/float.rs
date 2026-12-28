@@ -502,3 +502,27 @@ fn core_pairs_round_trip_two_adjacent_s_registers_across_a_double_register_bound
     );
     assert_eq!(cpu.registers()[2..6], [18, 52, 0, 18]);
 }
+
+#[test]
+fn vmls_and_vnmla_flip_the_sign_bit_of_a_nan_product() {
+    // ARM DDI 0403E.e §§A7.7.240, A7.7.245 (confirmed on STM32H723VG silicon):
+    // VMLS/VNMLA apply FPNeg to the product before FPAdd, flipping bit 31 of +qNaN to -qNaN.
+    let mut data = [0.0_f32.to_bits(), 1.5_f32.to_bits(), 0x7fc0_0000_u32]
+        .map(u32::to_le_bytes)
+        .concat();
+    let cpu = run(
+        &[
+            0xed91, 0x0a00, // vldr s0, [r1, #0] (+0.0)
+            0xed91, 0x1a01, // vldr s2, [r1, #4] (1.5)
+            0xed91, 0x2a02, // vldr s4, [r1, #8] (+qNaN = 0x7fc0_0000)
+            0xee01, 0x0a42, // vmls.f32 s0, s2, s4 -> 0xffc0_0000
+            0xee10, 0x2a10, // vmov r2, s0
+            0xed91, 0x0a00, // vldr s0, [r1, #0] (+0.0)
+            0xee11, 0x0a42, // vnmla.f32 s0, s2, s4 -> 0xffc0_0000
+            0xee10, 0x3a10, // vmov r3, s0
+        ],
+        &mut data,
+    );
+    assert_eq!(cpu.registers()[2], 0xffc0_0000);
+    assert_eq!(cpu.registers()[3], 0xffc0_0000);
+}
