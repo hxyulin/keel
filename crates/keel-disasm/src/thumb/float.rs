@@ -67,8 +67,45 @@ pub enum FloatBinary {
     Div,
     Fma,
     Fms,
+    Fnma,
+    Fnms,
     MaxNum,
     MinNum,
+}
+
+/// Rounding encodings for VRINT and directed VCVT.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FloatRound {
+    Away,
+    Nearest,
+    PlusInfinity,
+    MinusInfinity,
+    Zero,
+    Current,
+    CurrentExact,
+}
+
+impl FloatRound {
+    fn directed(bits: u8) -> Self {
+        [
+            Self::Away,
+            Self::Nearest,
+            Self::PlusInfinity,
+            Self::MinusInfinity,
+        ][usize::from(bits & 3)]
+    }
+
+    fn suffix(self) -> char {
+        match self {
+            Self::Away => 'a',
+            Self::Nearest => 'n',
+            Self::PlusInfinity => 'p',
+            Self::MinusInfinity => 'm',
+            Self::Zero => 'z',
+            Self::Current => 'r',
+            Self::CurrentExact => 'x',
+        }
+    }
 }
 
 /// Decoded FPv5-D16 operations. Core and integer operands use register indices.
@@ -76,6 +113,8 @@ pub enum FloatBinary {
 pub enum Float {
     /// Copy the last floating-point comparison flags to APSR.NZCV.
     Vmrs,
+    /// Transfer the FPSCR to or from a core register.
+    Status { to_core: bool, rt: u8 },
     /// A bitwise transfer between a core register or pair and an S or D register.
     Core {
         to_core: bool,
@@ -111,6 +150,17 @@ pub enum Float {
         rm: FloatReg,
         signed: bool,
         truncate: bool,
+    },
+    DirectedToInt {
+        sd: u8,
+        rm: FloatReg,
+        signed: bool,
+        mode: FloatRound,
+    },
+    Round {
+        rd: FloatReg,
+        rm: FloatReg,
+        mode: FloatRound,
     },
     /// Convert in place between floating point and a 16- or 32-bit fixed-point value.
     Fixed {
@@ -164,16 +214,34 @@ pub(super) fn decode(first: u16, second: u16) -> Option<Float> {
             rt2: None,
         });
     }
-    if (first, second) == (0xeef1, 0xfa10) {
-        return Some(Float::Vmrs);
+    if matches!(first, 0xeee1 | 0xeef1) && second & 0x0fff == 0x0a10 {
+        return if load && vd == 15 {
+            Some(Float::Vmrs)
+        } else {
+            Some(Float::Status {
+                to_core: load,
+                rt: general_index(vd.into())?,
+            })
+        };
     }
-    if first & 0xffe0 == 0xec40 && second & 0x0ff0 == 0x0b10 {
+    if first & 0xffe0 == 0xec40 && matches!(second & 0x0fd0, 0x0a10 | 0x0b10) {
+        let fp = if second & 0x100 == 0 {
+            let start = 2 * vm + m;
+            if start == 31 {
+                return None;
+            }
+            S(start)
+        } else if m == 0 {
+            D(vm)
+        } else {
+            return None;
+        };
         if load && vd == vn {
             return None;
         }
         return Some(Float::Core {
             to_core: load,
-            fp: D(vm),
+            fp,
             rt: general_index(vd.into())?,
             rt2: Some(general_index(vn.into())?),
         });
@@ -241,6 +309,26 @@ pub(super) fn decode(first: u16, second: u16) -> Option<Float> {
             _ => {}
         }
     }
+    if op == 0xfeb0 && vn >= 8 && second & 0x50 == 0x40 {
+        let rm = index(vm, m)?;
+        let mode = FloatRound::directed(vn);
+        return if vn >= 12 {
+            Some(Float::DirectedToInt {
+                sd: 2 * vd + d,
+                rm,
+                signed: n != 0,
+                mode,
+            })
+        } else if n == 0 {
+            Some(Float::Round {
+                rd: index(vd, d)?,
+                rm,
+                mode,
+            })
+        } else {
+            None
+        };
+    }
     let rd = index(vd, d)?;
     if first & 0xff20 == 0xed00 {
         if !load && vn == 15 {
@@ -288,6 +376,15 @@ pub(super) fn decode(first: u16, second: u16) -> Option<Float> {
             (0, 1) => FloatUnary::Abs,
             (1, 0) => FloatUnary::Neg,
             (1, 1) => FloatUnary::Sqrt,
+            (6 | 7, _) => {
+                let mode = match (vn, n) {
+                    (6, 0) => FloatRound::Current,
+                    (6, _) => FloatRound::Zero,
+                    (7, 0) => FloatRound::CurrentExact,
+                    _ => return None,
+                };
+                return Some(Float::Round { rd, rm, mode });
+            }
             (4 | 5, _) => {
                 if vn == 5 && rm.word() != 0 {
                     return None;
@@ -313,6 +410,8 @@ pub(super) fn decode(first: u16, second: u16) -> Option<Float> {
         (0xee30, 0) => FloatBinary::Add,
         (0xee30, _) => FloatBinary::Sub,
         (0xee80, 0) => FloatBinary::Div,
+        (0xee90, 0) => FloatBinary::Fnms,
+        (0xee90, _) => FloatBinary::Fnma,
         (0xeea0, 0) => FloatBinary::Fma,
         (0xeea0, _) => FloatBinary::Fms,
         (0xfe00 | 0xfe10 | 0xfe20 | 0xfe30, 0) => {
@@ -333,9 +432,37 @@ pub(super) fn decode(first: u16, second: u16) -> Option<Float> {
 }
 
 impl Float {
+    /// Whether this floating-point encoding may appear in an IT block.
+    pub fn allowed_in_it(self) -> bool {
+        !matches!(
+            self,
+            Self::Select { .. }
+                | Self::DirectedToInt { .. }
+                | Self::Binary {
+                    kind: FloatBinary::MaxNum | FloatBinary::MinNum,
+                    ..
+                }
+                | Self::Round {
+                    mode: FloatRound::Away
+                        | FloatRound::Nearest
+                        | FloatRound::PlusInfinity
+                        | FloatRound::MinusInfinity,
+                    ..
+                }
+        )
+    }
+
     pub(super) fn assembly(self) -> String {
         match self {
             Self::Vmrs => "vmrs apsr_nzcv, fpscr".into(),
+            Self::Status { to_core, rt } => {
+                let rt = reg(rt.into());
+                if to_core {
+                    format!("vmrs {rt}, fpscr")
+                } else {
+                    format!("vmsr fpscr, {rt}")
+                }
+            }
             Self::Core {
                 to_core,
                 fp,
@@ -347,6 +474,10 @@ impl Float {
                     core.push_str(", ");
                     core.push_str(reg(rt2.into()));
                 }
+                let fp = match (fp, rt2) {
+                    (FloatReg::S(s), Some(_)) => format!("s{s}, s{}", s + 1),
+                    _ => fp.to_string(),
+                };
                 if to_core {
                     format!("vmov {core}, {fp}")
                 } else {
@@ -406,6 +537,18 @@ impl Float {
                 let name = if truncate { "vcvt" } else { "vcvtr" };
                 format!("{name}.{int}.{} s{sd}, {rm}", rm.size())
             }
+            Self::Round { rd, rm, mode } => {
+                format!("vrint{}.{} {rd}, {rm}", mode.suffix(), rd.size())
+            }
+            Self::DirectedToInt {
+                sd,
+                rm,
+                signed,
+                mode,
+            } => {
+                let int = if signed { "s32" } else { "u32" };
+                format!("vcvt{}.{int}.{} s{sd}, {rm}", mode.suffix(), rm.size())
+            }
             Self::Fixed {
                 reg,
                 to_fixed,
@@ -455,6 +598,8 @@ impl Float {
                     FloatBinary::Div => "vdiv",
                     FloatBinary::Fma => "vfma",
                     FloatBinary::Fms => "vfms",
+                    FloatBinary::Fnma => "vfnma",
+                    FloatBinary::Fnms => "vfnms",
                     FloatBinary::MaxNum => "vmaxnm",
                     FloatBinary::MinNum => "vminnm",
                 };

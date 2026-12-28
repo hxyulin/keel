@@ -1,4 +1,4 @@
-use super::{Condition, Operation, data, general, general_index, hint, target};
+use super::{Condition, Operation, data, general_index, hint, target};
 
 pub(super) fn operation(first: u16, second: u16, pc: u32) -> Option<Operation> {
     match first {
@@ -35,46 +35,10 @@ pub(super) fn operation(first: u16, second: u16, pc: u32) -> Option<Operation> {
 
 pub(super) fn other_assembly(first: u16, second: u16, _pc: u32) -> Option<String> {
     match first {
-        0xf3ef if second & 0xf000 == 0x8000 => {
-            let rd = general((second >> 8) & 15)?;
-            Some(format!(
-                "mrs {rd}, {}",
-                special_register(second & 255, false)?
-            ))
-        }
-        0xf380..=0xf38f if second & 0xff00 == 0x8800 => {
-            let rn = general(first & 15)?;
-            Some(format!(
-                "msr {}, {rn}",
-                special_register(second & 255, true)?
-            ))
-        }
         0xf3af if second & 0xfff0 == 0x8000 => Some(format!("{}.w", hint(second & 15)?)),
         0xf3bf if second & 0xff00 == 0x8f00 => barrier(second),
         _ => None,
     }
-}
-
-// Arm DDI 0403E.e §B5.2. Only the default MSR mask (0b10) is handled.
-fn special_register(sysm: u16, write: bool) -> Option<&'static str> {
-    Some(match sysm {
-        0 if write => "apsr_nzcvq",
-        0 => "apsr",
-        1 if !write => "iapsr",
-        2 if !write => "eapsr",
-        3 if !write => "xpsr",
-        5 if !write => "ipsr",
-        6 if !write => "epsr",
-        7 if !write => "iepsr",
-        8 => "msp",
-        9 => "psp",
-        16 => "primask",
-        17 => "basepri",
-        18 => "basepri_max",
-        19 => "faultmask",
-        20 => "control",
-        _ => return None,
-    })
 }
 
 fn barrier(second: u16) -> Option<String> {

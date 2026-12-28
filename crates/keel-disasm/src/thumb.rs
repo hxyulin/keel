@@ -16,7 +16,8 @@ mod transfer;
 mod wide;
 
 pub use alu::Alu;
-pub use float::{Float, FloatBinary, FloatReg, FloatUnary};
+pub use control::SpecialRegister;
+pub use float::{Float, FloatBinary, FloatReg, FloatRound, FloatUnary};
 pub use it::ItState;
 pub use operation::{Binary, Condition, Offset, Operation, Transfer};
 pub use transfer::{Access, Index};
@@ -128,10 +129,6 @@ fn reg(index: u16) -> &'static str {
 // Register fields that disallow both SP and PC still admit LR.
 fn general_index(index: u16) -> Option<u8> {
     matches!(index, 0..=12 | 14).then_some(index as u8)
-}
-
-fn general(index: u16) -> Option<&'static str> {
-    general_index(index).map(|i| reg(u16::from(i)))
 }
 
 fn registers(mask: u16) -> String {

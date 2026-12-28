@@ -69,24 +69,27 @@ allocating. Register numbers follow the architectural numbering. Immediate
 memory offsets count bytes. The supported forms include the following.
 
 - Integer arithmetic, shifted registers, modified immediates, comparisons,
-  bit fields, packing, extensions, long multiplies, selected DSP operations,
-  SDIV and UDIV.
+  bit fields, packing, extensions, SDIV and UDIV. DSP coverage includes scalar
+  saturation, 8- and 16-bit parallel arithmetic, byte selection and differences,
+  and signed halfword, dual, long and high-word multiply forms.
 - Narrow and wide branches, calls, register branches including MOV to PC,
-  CBZ/CBNZ, TBB/TBH, breakpoints, UDF, full-system barriers, PRIMASK, APSR,
-  WFE and SEV.
-- Single, paired, multiple, stack and exclusive transfers. The typed
-  operands preserve pre-indexing, post-indexing, writeback and PC loads.
+  CBZ/CBNZ, TBB/TBH, breakpoints, UDF, full-system barriers, and WFE and SEV.
+  MRS and MSR cover xPSR aliases, MSP, PSP, PRIMASK, BASEPRI, FAULTMASK and CONTROL.
+- Single, paired, multiple, stack, unprivileged and exclusive transfers,
+  and PLD and PLI hints. The typed operands preserve pre-indexing,
+  post-indexing, writeback and PC loads.
 - Scalar FPv5-D16 register transfers, arithmetic, comparisons, selection,
-  conversions and loads/stores. Registers S0–S31 overlap D0–D15.
+  fused accumulation, numeric min/max, directed rounding and conversions,
+  and loads/stores. Registers S0–S31 overlap D0–D15.
 - IT with up to four slots. `Operation::It` carries an `ItState` iterator
   over the conditions. Consume one slot per instruction including skips.
   The [interpreter](../keel-thumb-interp/README.md) applies flag suppression
   and checks control-flow restrictions.
 
-Other encodings return `None` from `operation()`. Some hints, system registers
-and control instructions have formatting only. DSP, system and floating-point
-coverage is partial. The decoder assumes the relevant extensions are present.
-It does not check every architectural constraint or runtime privilege level.
+Other encodings return `None` from `operation()`. YIELD, WFI, SVC and
+non-default barrier options have formatting only. The decoder assumes the
+relevant extensions are present. Architectural constraints and runtime
+privilege can also affect whether a decoded instruction is valid.
 
 ## x86-64
 

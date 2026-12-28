@@ -58,6 +58,16 @@ pub(super) fn execute(
                 put(r, rn, base);
             }
         }
+        Access::Preload { .. } => {}
+        Access::Unprivileged {
+            kind,
+            rt,
+            rn,
+            offset,
+        } => {
+            let addr = r[rn as usize].wrapping_add(u32::from(offset));
+            single(kind, addr, &mut r[rt as usize], bus)?;
+        }
         Access::Pair {
             load,
             rt,
@@ -109,16 +119,16 @@ pub(super) fn execute(
             bytes,
         } => {
             let addr = r[rn as usize].wrapping_add(offset.into());
-            aligned(addr, bytes.into(), status.is_none())?;
             let key = (addr, bytes as usize);
             if let Some(rd) = status {
-                let success = *exclusive == Some(key);
+                let success = exclusive.take() == Some(key);
+                aligned(addr, bytes.into(), false)?;
                 if success {
                     bus.write(addr, &r[rt as usize].to_le_bytes()[..bytes as usize])?;
                 }
-                *exclusive = None;
                 r[rd as usize] = u32::from(!success);
             } else {
+                aligned(addr, bytes.into(), true)?;
                 let mut word = [0; 4];
                 bus.read(addr, &mut word[..bytes as usize])?;
                 r[rt as usize] = u32::from_le_bytes(word);

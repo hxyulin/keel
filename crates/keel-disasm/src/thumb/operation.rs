@@ -1,6 +1,6 @@
 //! Typed operations shared by instruction formatting and execution.
 
-use super::{Access, Alu, Encoding, Float, ItState, memory, reg, registers};
+use super::{Access, Alu, Encoding, Float, ItState, SpecialRegister, memory, reg, registers};
 
 /// A branch predicate or the unconditional predicate allowed in an IT block.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -142,41 +142,100 @@ pub enum Operation {
     /// Scalar FPv5-D16 and floating-point register transfers.
     Float(Float),
     /// Move the zero-extended immediate into Rd and update N and Z.
-    Movs { rd: u8, imm: u8 },
+    Movs {
+        rd: u8,
+        imm: u8,
+    },
     /// Add the immediate to Rd and update NZCV.
-    Adds { rd: u8, imm: u8 },
+    Adds {
+        rd: u8,
+        imm: u8,
+    },
     /// Subtract the immediate from Rd and update NZCV.
-    Subs { rd: u8, imm: u8 },
+    Subs {
+        rd: u8,
+        imm: u8,
+    },
     /// Set NZCV from Rn minus the immediate.
-    Cmp { rn: u8, imm: u8 },
+    Cmp {
+        rn: u8,
+        imm: u8,
+    },
     /// Compare Rn with Rm.
-    CmpReg { rn: u8, rm: u8 },
+    CmpReg {
+        rn: u8,
+        rm: u8,
+    },
     /// Combine Rd and Rm and write the result to Rd.
-    Binary { kind: Binary, rd: u8, rm: u8 },
+    Binary {
+        kind: Binary,
+        rd: u8,
+        rm: u8,
+    },
     /// Sign extend the low byte.
-    Sxtb { rd: u8, rm: u8 },
+    Sxtb {
+        rd: u8,
+        rm: u8,
+    },
     /// Sign extend the low halfword.
-    Sxth { rd: u8, rm: u8 },
+    Sxth {
+        rd: u8,
+        rm: u8,
+    },
     /// Zero extend the low byte.
-    Uxtb { rd: u8, rm: u8 },
+    Uxtb {
+        rd: u8,
+        rm: u8,
+    },
     /// Zero extend the low halfword.
-    Uxth { rd: u8, rm: u8 },
+    Uxth {
+        rd: u8,
+        rm: u8,
+    },
     /// Add Rn and Rm into Rd and update NZCV.
-    AddReg { rd: u8, rn: u8, rm: u8 },
+    AddReg {
+        rd: u8,
+        rn: u8,
+        rm: u8,
+    },
     /// Subtract Rm from Rn into Rd and update NZCV.
-    SubReg { rd: u8, rn: u8, rm: u8 },
+    SubReg {
+        rd: u8,
+        rn: u8,
+        rm: u8,
+    },
     /// Divide signed Rn by Rm, truncating toward zero without updating flags.
-    Sdiv { rd: u8, rn: u8, rm: u8 },
+    Sdiv {
+        rd: u8,
+        rn: u8,
+        rm: u8,
+    },
     /// Divide unsigned Rn by Rm without updating flags.
-    Udiv { rd: u8, rn: u8, rm: u8 },
+    Udiv {
+        rd: u8,
+        rn: u8,
+        rm: u8,
+    },
     /// Add Rm to Rd without updating flags.
-    Add { rd: u8, rm: u8 },
+    Add {
+        rd: u8,
+        rm: u8,
+    },
     /// Copy Rm into Rd without updating flags. Rd = PC is a simple Thumb branch.
-    Mov { rd: u8, rm: u8 },
+    Mov {
+        rd: u8,
+        rm: u8,
+    },
     /// Write a zero-extended 16-bit immediate into Rd.
-    Movw { rd: u8, imm: u16 },
+    Movw {
+        rd: u8,
+        imm: u16,
+    },
     /// Replace the upper halfword of Rd.
-    Movt { rd: u8, imm: u16 },
+    Movt {
+        rd: u8,
+        imm: u16,
+    },
     /// Read or write Rt at Rn plus offset. Rn=15 means Align(PC+4, 4).
     Transfer {
         kind: Transfer,
@@ -185,15 +244,27 @@ pub enum Operation {
         offset: Offset,
     },
     /// Write the resolved PC-relative address to Rd.
-    Adr { rd: u8, target: u32 },
+    Adr {
+        rd: u8,
+        target: u32,
+    },
     /// Add an unsigned byte displacement to SP and store the result in Rd.
-    AddSp { rd: u8, imm: u16 },
+    AddSp {
+        rd: u8,
+        imm: u16,
+    },
     /// Subtract a byte count from SP.
-    SubSp { imm: u16 },
+    SubSp {
+        imm: u16,
+    },
     /// Full descending stack save. Bit 14 selects LR.
-    Push { mask: u16 },
+    Push {
+        mask: u16,
+    },
     /// Full descending stack restore. Bit 15 selects PC.
-    Pop { mask: u16 },
+    Pop {
+        mask: u16,
+    },
     /// Begin an IT block using the encoded condition sequence.
     It(ItState),
     /// Branch unconditionally when the condition is absent.
@@ -202,23 +273,62 @@ pub enum Operation {
         target: u32,
     },
     /// Branch and link.
-    Bl { target: u32 },
+    Bl {
+        target: u32,
+    },
     /// Branch to Rm, including its instruction-set state bit.
-    Bx { rm: u8 },
+    Bx {
+        rm: u8,
+    },
     /// Branch to a Thumb address and save the return address in LR.
-    Blx { rm: u8 },
+    Blx {
+        rm: u8,
+    },
     /// Branch when Rn is zero (CBZ) or nonzero (CBNZ).
-    CompareBranch { rn: u8, nonzero: bool, target: u32 },
+    CompareBranch {
+        rn: u8,
+        nonzero: bool,
+        target: u32,
+    },
     /// Branch via an unsigned byte or halfword offset from a jump table.
-    TableBranch { rn: u8, rm: u8, halfword: bool },
+    TableBranch {
+        rn: u8,
+        rm: u8,
+        halfword: bool,
+    },
     /// Change PRIMASK.
-    Cps { disable: bool },
+    Cps {
+        disable: bool,
+    },
+    /// Change FAULTMASK and optionally PRIMASK.
+    CpsFault {
+        disable: bool,
+        primask: bool,
+    },
     /// Read the current architectural exception number.
-    MrsIpsr { rd: u8 },
+    MrsIpsr {
+        rd: u8,
+    },
     /// Read PRIMASK or APSR.
-    Mrs { rd: u8, primask: bool },
+    Mrs {
+        rd: u8,
+        primask: bool,
+    },
     /// Write PRIMASK or APSR.NZCVQ.
-    Msr { rn: u8, primask: bool },
+    Msr {
+        rn: u8,
+        primask: bool,
+    },
+    MrsSpecial {
+        rd: u8,
+        reg: SpecialRegister,
+    },
+    /// APSR mask bit zero selects GE and bit one selects NZCVQ.
+    MsrSpecial {
+        rn: u8,
+        reg: SpecialRegister,
+        mask: u8,
+    },
     /// Invalidate the local exclusive monitor.
     Clrex,
     /// Data synchronization barrier, full system.
@@ -232,9 +342,13 @@ pub enum Operation {
     /// Wait for an event.
     Wfe,
     /// Deliberately undefined instruction.
-    Udf { imm: u8 },
+    Udf {
+        imm: u8,
+    },
     /// Breakpoint with the encoded comment.
-    Bkpt { imm: u8 },
+    Bkpt {
+        imm: u8,
+    },
     /// No operation.
     Nop,
 }
@@ -247,7 +361,7 @@ impl Operation {
             Encoding::Wide(_) => ".w",
         };
         match self {
-            Self::Alu(op) => op.assembly(),
+            Self::Alu(op) => op.assembly(encoding),
             Self::Access(op) => op.assembly(),
             Self::Float(op) => op.assembly(),
             Self::Movs { rd, imm } => format!("movs {}, #{imm}", register(rd)),
@@ -331,6 +445,11 @@ impl Operation {
                 }
             }
             Self::Cps { disable } => if disable { "cpsid i" } else { "cpsie i" }.into(),
+            Self::CpsFault { disable, primask } => {
+                let op = if disable { "cpsid" } else { "cpsie" };
+                let masks = if primask { "if" } else { "f" };
+                format!("{op} {masks}")
+            }
             Self::MrsIpsr { rd } => format!("mrs {}, ipsr", register(rd)),
             Self::Mrs { rd, primask } => {
                 let src = if primask { "primask" } else { "apsr" };
@@ -339,6 +458,19 @@ impl Operation {
             Self::Msr { rn, primask } => {
                 let dst = if primask { "primask" } else { "apsr_nzcvq" };
                 format!("msr {dst}, {}", register(rn))
+            }
+            Self::MrsSpecial { rd, reg } => format!("mrs {}, {}", register(rd), reg.name()),
+            Self::MsrSpecial { rn, reg, mask } => {
+                let suffix = if reg.includes_apsr() {
+                    match mask {
+                        1 => "_g",
+                        2 => "_nzcvq",
+                        _ => "_nzcvqg",
+                    }
+                } else {
+                    ""
+                };
+                format!("msr {}{suffix}, {}", reg.name(), register(rn))
             }
             Self::Clrex => "clrex".into(),
             Self::Dsb => "dsb sy".into(),

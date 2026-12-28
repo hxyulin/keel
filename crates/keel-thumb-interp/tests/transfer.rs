@@ -172,3 +172,118 @@ fn loads_into_pc_require_a_valid_thumb_address_and_the_last_it_slot() {
     assert_eq!(cpu.pc(), 8);
     assert_eq!(cpu.registers()[0], BASE + 4);
 }
+
+#[test]
+fn unprivileged_transfers_have_no_writeback_and_route_to_the_unprivileged_bus() {
+    struct Protected([u8; 8]);
+
+    impl keel_thumb_interp::Bus for Protected {
+        fn read(&mut self, addr: u32, _: &mut [u8]) -> Result<(), Fault> {
+            Err(Fault::Read(addr))
+        }
+        fn write(&mut self, addr: u32, _: &[u8]) -> Result<(), Fault> {
+            Err(Fault::Write(addr))
+        }
+        fn read_unprivileged(&mut self, addr: u32, data: &mut [u8]) -> Result<(), Fault> {
+            let start = addr as usize;
+            data.copy_from_slice(
+                self.0
+                    .get(start..start + data.len())
+                    .ok_or(Fault::Read(addr))?,
+            );
+            Ok(())
+        }
+        fn write_unprivileged(&mut self, addr: u32, data: &[u8]) -> Result<(), Fault> {
+            let start = addr as usize;
+            self.0
+                .get_mut(start..start + data.len())
+                .ok_or(Fault::Write(addr))?
+                .copy_from_slice(data);
+            Ok(())
+        }
+    }
+
+    let mut cpu = Cpu::new(1).unwrap();
+    let mut bus = Protected([0; 8]);
+    cpu.step(&encode(&[0x2180])).unwrap(); // movs r1, #128
+    for (first, second) in [
+        (0xf840, 0x1e00), // strt r1, [r0]
+        (0xf820, 0x1e04), // strht r1, [r0,#4]
+        (0xf800, 0x1e05), // strbt r1, [r0,#5]
+    ] {
+        assert_eq!(
+            cpu.step_with_bus(&encode(&[first, second]), &mut bus),
+            Ok(None)
+        );
+    }
+    assert_eq!(bus.0, [128, 0, 0, 0, 128, 128, 0, 0]);
+    for (first, second, expected) in [
+        (0xf850, 0x2e00, 128),         // ldrt r2, [r0]
+        (0xf810, 0x2e04, 128),         // ldrbt r2, [r0,#4]
+        (0xf830, 0x2e04, 0x8080),      // ldrht r2, [r0,#4]
+        (0xf910, 0x2e04, 0xffff_ff80), // ldrsbt r2, [r0,#4]
+        (0xf930, 0x2e04, 0xffff_8080), // ldrsht r2, [r0,#4]
+    ] {
+        assert_eq!(
+            cpu.step_with_bus(&encode(&[first, second]), &mut bus),
+            Ok(None)
+        );
+        assert_eq!(cpu.registers()[2], expected);
+        assert_eq!(cpu.registers()[0], 0);
+    }
+    assert_eq!(
+        cpu.step_with_bus(&encode(&[0x6802]), &mut bus),
+        Err(Fault::Read(0))
+    );
+    cpu.step(&encode(&[0x2301])).unwrap(); // movs r3, #1
+    cpu.step(&encode(&[0xf383, 0x8814])).unwrap(); // msr control, r3
+    assert_eq!(cpu.step_with_bus(&encode(&[0x6802]), &mut bus), Ok(None));
+    assert_eq!(cpu.registers()[2], 128);
+}
+
+#[test]
+fn preload_hints_on_unmapped_addresses_retire_without_touching_memory() {
+    let mut cpu = Cpu::new(1).unwrap();
+    for words in [
+        [0xf890, 0xf01c], // pld [r0,#28]
+        [0xf910, 0xfc1c], // pli [r0,#-28]
+        [0xf810, 0xf021], // pld [r0,r1,lsl #2]
+        [0xf99f, 0xf01c], // pli [pc,#28]
+    ] {
+        let pc = cpu.pc();
+        let flags = cpu.flags();
+        assert_eq!(cpu.step(&encode(&words)), Ok(None));
+        assert_eq!(cpu.pc(), pc + 4);
+        assert_eq!(cpu.flags(), flags);
+    }
+}
+
+#[test]
+fn a_faulting_strex_consumes_the_reservation_without_writing_its_status() {
+    struct WriteFault;
+
+    impl keel_thumb_interp::Bus for WriteFault {
+        fn read(&mut self, _: u32, data: &mut [u8]) -> Result<(), Fault> {
+            data.fill(0);
+            Ok(())
+        }
+        fn write(&mut self, addr: u32, _: &[u8]) -> Result<(), Fault> {
+            Err(Fault::Write(addr))
+        }
+    }
+
+    let mut cpu = Cpu::new(1).unwrap();
+    cpu.step(&encode(&[0x230a])).unwrap();
+    cpu.step_with_bus(&encode(&[0xe850, 0x2f00]), &mut WriteFault)
+        .unwrap();
+    let strex = encode(&[0xe840, 0x1300]);
+    let pc = cpu.pc();
+    assert_eq!(
+        cpu.step_with_bus(&strex, &mut WriteFault),
+        Err(Fault::Write(0))
+    );
+    assert_eq!(cpu.registers()[3], 10);
+    assert_eq!(cpu.pc(), pc);
+    assert_eq!(cpu.step_with_bus(&strex, &mut WriteFault), Ok(None));
+    assert_eq!(cpu.registers()[3], 1);
+}

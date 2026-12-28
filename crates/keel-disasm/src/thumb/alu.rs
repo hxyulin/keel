@@ -1,6 +1,6 @@
 //! Thumb data processing shared by the disassembler and interpreter.
 
-use super::reg;
+use super::{Encoding, reg};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Arithmetic {
@@ -126,6 +126,44 @@ pub enum Saturating {
     Uqsub16,
 }
 
+/// A scalar signed saturating operation. The doubled operand is Rm.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScalarSaturating {
+    Qadd,
+    Qdadd,
+    Qsub,
+    Qdsub,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ParallelMode {
+    Signed,
+    SignedSaturating,
+    SignedHalving,
+    Unsigned,
+    UnsignedSaturating,
+    UnsignedHalving,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ParallelOp {
+    Add8,
+    Add16,
+    /// Add the high lane and subtract the low lane, exchanging Rm's lanes.
+    Asx,
+    /// Subtract the high lane and add the low lane, exchanging Rm's lanes.
+    Sax,
+    Sub8,
+    Sub16,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DspMultiply {
+    WordHalf { top: bool },
+    Dual { subtract: bool, exchange: bool },
+    High { subtract: bool, round: bool },
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LongMultiply {
     Smull,
@@ -133,6 +171,8 @@ pub enum LongMultiply {
     Smlal,
     Umlal,
     Umaal,
+    SignedHalf { top_n: bool, top_m: bool },
+    Dual { subtract: bool, exchange: bool },
 }
 
 /// Decoded data processing. All register numbers are architectural indices.
@@ -210,6 +250,47 @@ pub enum Alu {
         rn: u8,
         rm: u8,
     },
+    ScalarSaturating {
+        kind: ScalarSaturating,
+        rd: u8,
+        rn: u8,
+        rm: u8,
+    },
+    Parallel {
+        mode: ParallelMode,
+        kind: ParallelOp,
+        rd: u8,
+        rn: u8,
+        rm: u8,
+    },
+    /// Signed input, optionally shifted, clamped to the specified integer range.
+    Clamp {
+        rd: u8,
+        rn: u8,
+        signed: bool,
+        bits: u8,
+        halfwords: bool,
+        shift: Shift,
+        amount: u8,
+    },
+    SelectBytes {
+        rd: u8,
+        rn: u8,
+        rm: u8,
+    },
+    AbsoluteDifferences {
+        rd: u8,
+        rn: u8,
+        rm: u8,
+        ra: Option<u8>,
+    },
+    DspMultiply {
+        kind: DspMultiply,
+        rd: u8,
+        rn: u8,
+        rm: u8,
+        ra: Option<u8>,
+    },
     Multiply {
         rd: u8,
         rn: u8,
@@ -250,7 +331,7 @@ fn name(index: u8) -> &'static str {
 }
 
 impl Alu {
-    pub(super) fn assembly(self) -> String {
+    pub(super) fn assembly(self, encoding: Encoding) -> String {
         match self {
             Self::Data {
                 kind,
@@ -327,7 +408,10 @@ impl Alu {
                     Unary::Rbit => "rbit",
                     Unary::Clz => "clz",
                 };
-                format!("{op} {}, {}", name(rd), name(rm))
+                let wide = matches!(encoding, Encoding::Wide(_))
+                    && matches!(kind, Unary::Rev | Unary::Rev16 | Unary::Revsh);
+                let suffix = if wide { ".w" } else { "" };
+                format!("{op}{suffix} {}, {}", name(rd), name(rm))
             }
             Self::Extend {
                 kind,
@@ -361,6 +445,90 @@ impl Alu {
                     Saturating::Uqsub16 => "uqsub16",
                 };
                 format!("{op} {}, {}, {}", name(rd), name(rn), name(rm))
+            }
+            Self::ScalarSaturating { kind, rd, rn, rm } => {
+                let op = match kind {
+                    ScalarSaturating::Qadd => "qadd",
+                    ScalarSaturating::Qdadd => "qdadd",
+                    ScalarSaturating::Qsub => "qsub",
+                    ScalarSaturating::Qdsub => "qdsub",
+                };
+                three_registers(op, rd, rn, rm)
+            }
+            Self::Parallel {
+                mode,
+                kind,
+                rd,
+                rn,
+                rm,
+            } => {
+                let prefix = match mode {
+                    ParallelMode::Signed => "s",
+                    ParallelMode::SignedSaturating => "q",
+                    ParallelMode::SignedHalving => "sh",
+                    ParallelMode::Unsigned => "u",
+                    ParallelMode::UnsignedSaturating => "uq",
+                    ParallelMode::UnsignedHalving => "uh",
+                };
+                let suffix = match kind {
+                    ParallelOp::Add8 => "add8",
+                    ParallelOp::Add16 => "add16",
+                    ParallelOp::Asx => "asx",
+                    ParallelOp::Sax => "sax",
+                    ParallelOp::Sub8 => "sub8",
+                    ParallelOp::Sub16 => "sub16",
+                };
+                three_registers(&format!("{prefix}{suffix}"), rd, rn, rm)
+            }
+            Self::Clamp {
+                rd,
+                rn,
+                signed,
+                bits,
+                halfwords,
+                shift,
+                amount,
+            } => {
+                let prefix = if signed { "s" } else { "u" };
+                let lanes = if halfwords { "16" } else { "" };
+                let mut text = format!("{prefix}sat{lanes} {}, #{bits}, {}", name(rd), name(rn));
+                if amount != 0 {
+                    text.push_str(&format!(", {} #{amount}", shift.mnemonic()));
+                }
+                text
+            }
+            Self::SelectBytes { rd, rn, rm } => three_registers("sel", rd, rn, rm),
+            Self::AbsoluteDifferences { rd, rn, rm, ra } => {
+                let op = if ra.is_some() { "usada8" } else { "usad8" };
+                with_accumulator(three_registers(op, rd, rn, rm), ra)
+            }
+            Self::DspMultiply {
+                kind,
+                rd,
+                rn,
+                rm,
+                ra,
+            } => {
+                let op = match kind {
+                    DspMultiply::WordHalf { top } => {
+                        let prefix = if ra.is_some() { "smlaw" } else { "smulw" };
+                        format!("{prefix}{}", half_suffix(top))
+                    }
+                    DspMultiply::Dual { subtract, exchange } => {
+                        let prefix = match (ra.is_some(), subtract) {
+                            (false, false) => "smuad",
+                            (false, true) => "smusd",
+                            (true, false) => "smlad",
+                            (true, true) => "smlsd",
+                        };
+                        format!("{prefix}{}", if exchange { "x" } else { "" })
+                    }
+                    DspMultiply::High { subtract, round } => {
+                        let prefix = if subtract { "smmls" } else { "smmla" };
+                        format!("{prefix}{}", if round { "r" } else { "" })
+                    }
+                };
+                with_accumulator(three_registers(&op, rd, rn, rm), ra)
             }
             Self::Multiply { rd, rn, rm, ra } => match ra {
                 None => format!("mul {}, {}, {}", name(rd), name(rn), name(rm)),
@@ -407,6 +575,28 @@ impl Alu {
                     LongMultiply::Smlal => "smlal",
                     LongMultiply::Umlal => "umlal",
                     LongMultiply::Umaal => "umaal",
+                    LongMultiply::SignedHalf { top_n, top_m } => {
+                        return format!(
+                            "smlal{}{} {}, {}, {}, {}",
+                            half_suffix(top_n),
+                            half_suffix(top_m),
+                            name(lo),
+                            name(hi),
+                            name(rn),
+                            name(rm)
+                        );
+                    }
+                    LongMultiply::Dual { subtract, exchange } => {
+                        let op = if subtract { "smlsld" } else { "smlald" };
+                        let suffix = if exchange { "x" } else { "" };
+                        return format!(
+                            "{op}{suffix} {}, {}, {}, {}",
+                            name(lo),
+                            name(hi),
+                            name(rn),
+                            name(rm)
+                        );
+                    }
                 };
                 format!(
                     "{op} {}, {}, {}, {}",
@@ -418,6 +608,22 @@ impl Alu {
             }
         }
     }
+}
+
+fn three_registers(op: &str, rd: u8, rn: u8, rm: u8) -> String {
+    format!("{op} {}, {}, {}", name(rd), name(rn), name(rm))
+}
+
+fn with_accumulator(mut assembly: String, ra: Option<u8>) -> String {
+    if let Some(ra) = ra {
+        assembly.push_str(", ");
+        assembly.push_str(name(ra));
+    }
+    assembly
+}
+
+fn half_suffix(top: bool) -> &'static str {
+    if top { "t" } else { "b" }
 }
 
 fn arithmetic(

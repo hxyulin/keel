@@ -1,15 +1,16 @@
 //! Scalar FPv5-D16 with the reset FPSCR mode (round to nearest even, gradual
-//! underflow). Only FPSCR.NZCV is observable. Host IEEE arithmetic determines
+//! underflow). FPSCR.NZCV and conversion rounding are modeled. Host IEEE arithmetic determines
 //! NaN payloads. FP arithmetic exception status and traps are outside the model.
 
 use crate::{Bus, Fault, Flags, PC};
-use keel_disasm::thumb::{Float, FloatBinary, FloatReg, FloatUnary};
+use keel_disasm::thumb::{Float, FloatBinary, FloatReg, FloatRound, FloatUnary};
 use std::cmp::Ordering;
 
 #[derive(Default, Clone, Debug, PartialEq, Eq)]
 pub(super) struct Fpu {
     words: [u32; 32],
     nzcv: Flags,
+    rounding: u8,
 }
 
 impl Fpu {
@@ -20,10 +21,10 @@ impl Fpu {
         for (word, value) in saved[..16].iter_mut().zip(&self.words) {
             *word = value.to_le_bytes();
         }
-        saved[16] = self.nzcv.bits().to_le_bytes();
+        saved[16] = self.status().to_le_bytes();
         bus.write(addr, saved.as_flattened())?;
         // Arm leaves live FPSCR unspecified. Follow the STM32H7 clear in PM0253 §4.7.7.
-        self.nzcv = Flags::default();
+        self.set_status(0);
         Ok(())
     }
 
@@ -33,7 +34,7 @@ impl Fpu {
         for (value, word) in self.words.iter_mut().zip(&saved[..16]) {
             *value = u32::from_le_bytes(*word);
         }
-        self.nzcv = Flags::from_apsr(u32::from_le_bytes(saved[16]));
+        self.set_status(u32::from_le_bytes(saved[16]));
         Ok(())
     }
 
@@ -46,6 +47,14 @@ impl Fpu {
     ) -> Result<(), Fault> {
         match op {
             Float::Vmrs => *flags = self.nzcv,
+            Float::Status { to_core, rt } => {
+                let core = &mut r[rt as usize];
+                if to_core {
+                    *core = self.status();
+                } else {
+                    self.set_status(*core);
+                }
+            }
             Float::Core {
                 to_core,
                 fp,
@@ -117,18 +126,29 @@ impl Fpu {
                 signed,
                 truncate,
             } => {
+                let mode = if truncate {
+                    FloatRound::Zero
+                } else {
+                    FloatRound::Current
+                };
+                self.convert_to_int(sd, rm, signed, mode);
+            }
+            Float::DirectedToInt {
+                sd,
+                rm,
+                signed,
+                mode,
+            } => self.convert_to_int(sd, rm, signed, mode),
+            Float::Round { rd, rm, mode } => {
                 let value = self.value(rm);
-                let rounded = if truncate {
-                    value
+                if value.is_nan() {
+                    self.copy(rd, rm);
+                    let last = rd.word() + rd.words() - 1;
+                    let quiet_bit = if rd.words() == 1 { 22 } else { 19 };
+                    self.words[last] |= 1 << quiet_bit;
                 } else {
-                    value.round_ties_even()
-                };
-                // Rust casts truncate, saturate overflow and return zero for NaNs.
-                self.words[sd as usize] = if signed {
-                    rounded as i32 as u32
-                } else {
-                    rounded as u32
-                };
+                    self.put(rd, self.round(value, mode));
+                }
             }
             Float::Fixed {
                 reg,
@@ -205,6 +225,45 @@ impl Fpu {
             Float::Binary { kind, rd, rn, rm } => self.binary(kind, rd, rn, rm),
         }
         Ok(())
+    }
+
+    fn status(&self) -> u32 {
+        self.nzcv.bits() | (u32::from(self.rounding) << 22)
+    }
+
+    fn set_status(&mut self, status: u32) {
+        self.nzcv = Flags::from_apsr(status);
+        self.rounding = ((status >> 22) & 3) as u8;
+    }
+
+    fn round(&self, value: f64, mode: FloatRound) -> f64 {
+        let mode = match mode {
+            FloatRound::Current | FloatRound::CurrentExact => [
+                FloatRound::Nearest,
+                FloatRound::PlusInfinity,
+                FloatRound::MinusInfinity,
+                FloatRound::Zero,
+            ][usize::from(self.rounding)],
+            _ => mode,
+        };
+        match mode {
+            FloatRound::Away => value.round(),
+            FloatRound::Nearest => value.round_ties_even(),
+            FloatRound::PlusInfinity => value.ceil(),
+            FloatRound::MinusInfinity => value.floor(),
+            FloatRound::Zero => value.trunc(),
+            FloatRound::Current | FloatRound::CurrentExact => unreachable!(),
+        }
+    }
+
+    fn convert_to_int(&mut self, sd: u8, rm: FloatReg, signed: bool, mode: FloatRound) {
+        let rounded = self.round(self.value(rm), mode);
+        // Rust casts truncate, saturate overflow and return zero for NaNs.
+        self.words[sd as usize] = if signed {
+            rounded as i32 as u32
+        } else {
+            rounded as u32
+        };
     }
 
     fn copy(&mut self, rd: FloatReg, rm: FloatReg) {
@@ -289,6 +348,8 @@ impl Fpu {
                     FloatBinary::Div => x / y,
                     FloatBinary::Fma => x.mul_add(y, a),
                     FloatBinary::Fms => (-x).mul_add(y, a),
+                    FloatBinary::Fnma => (-x).mul_add(y, -a),
+                    FloatBinary::Fnms => x.mul_add(y, -a),
                     FloatBinary::MaxNum | FloatBinary::MinNum => {
                         // A signaling NaN must propagate even if the other operand is numeric.
                         let quiet_bit = 1 << (<$type>::MANTISSA_DIGITS - 2);
@@ -296,6 +357,10 @@ impl Fpu {
                             <$type>::from_bits(x.to_bits() | quiet_bit)
                         } else if y.is_nan() && y.to_bits() & quiet_bit == 0 {
                             <$type>::from_bits(y.to_bits() | quiet_bit)
+                        } else if y.is_nan() {
+                            x
+                        } else if x.is_nan() {
+                            y
                         } else if kind == FloatBinary::MaxNum {
                             if x == 0.0 && y == 0.0 {
                                 <$type>::from_bits(x.to_bits() & y.to_bits())

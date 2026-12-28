@@ -13,6 +13,39 @@ pub trait Bus {
 
     /// Write the entire slice, or return a fault before modifying the destination.
     fn write(&mut self, addr: u32, data: &[u8]) -> Result<(), Fault>;
+
+    /// Read using unprivileged permissions. The default uses the same address map.
+    fn read_unprivileged(&mut self, addr: u32, data: &mut [u8]) -> Result<(), Fault> {
+        self.read(addr, data)
+    }
+
+    /// Write using unprivileged permissions. The default uses the same address map.
+    fn write_unprivileged(&mut self, addr: u32, data: &[u8]) -> Result<(), Fault> {
+        self.write(addr, data)
+    }
+}
+
+pub(super) struct DataAccess<'a, B> {
+    pub bus: &'a mut B,
+    pub unprivileged: bool,
+}
+
+impl<B: Bus> Bus for DataAccess<'_, B> {
+    fn read(&mut self, addr: u32, data: &mut [u8]) -> Result<(), Fault> {
+        if self.unprivileged {
+            self.bus.read_unprivileged(addr, data)
+        } else {
+            self.bus.read(addr, data)
+        }
+    }
+
+    fn write(&mut self, addr: u32, data: &[u8]) -> Result<(), Fault> {
+        if self.unprivileged {
+            self.bus.write_unprivileged(addr, data)
+        } else {
+            self.bus.write(addr, data)
+        }
+    }
 }
 
 pub(super) struct Memory<'a> {

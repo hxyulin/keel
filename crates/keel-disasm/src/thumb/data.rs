@@ -60,6 +60,27 @@ pub(super) fn immediate(first: u16, second: u16, pc: u32) -> Option<Alu> {
             let lsb = shift_amount(second);
             let end = (second & 31) as u8;
             match first & 0xfff0 {
+                0xf300 | 0xf320 | 0xf380 | 0xf3a0 => {
+                    let asr = first & 0x20 != 0;
+                    let halfwords = asr && lsb == 0;
+                    if halfwords && end >= 16 {
+                        return None;
+                    }
+                    let signed = first & 0x80 == 0;
+                    Alu::Clamp {
+                        rd,
+                        rn: general_index(n)?,
+                        signed,
+                        bits: end + u8::from(signed),
+                        halfwords,
+                        shift: if asr && !halfwords {
+                            Shift::Asr
+                        } else {
+                            Shift::Lsl
+                        },
+                        amount: lsb,
+                    }
+                }
                 0xf340 | 0xf3c0 if lsb + end < 32 => Alu::Extract {
                     rd,
                     rn: general_index(n)?,
@@ -190,18 +211,65 @@ pub(super) fn register(first: u16, second: u16) -> Option<Alu> {
             flags: FlagWrite::wide(first),
         });
     }
-    if rn == rm && matches!((op, sub), (9, 10) | (11, 8)) {
-        let kind = if op == 9 { Unary::Rbit } else { Unary::Clz };
-        return Some(Alu::Unary { kind, rd, rm });
-    }
-    let kind = match (op, sub) {
-        (8, 5) => Saturating::Uqadd8,
-        (9, 5) => Saturating::Uqadd16,
-        (12, 5) => Saturating::Uqsub8,
-        (13, 5) => Saturating::Uqsub16,
-        _ => return None,
-    };
-    Some(Alu::Saturating { kind, rd, rn, rm })
+    Some(match (op, sub) {
+        (9, 8..=11) if rn == rm => Alu::Unary {
+            kind: [Unary::Rev, Unary::Rev16, Unary::Rbit, Unary::Revsh][usize::from(sub - 8)],
+            rd,
+            rm,
+        },
+        (11, 8) if rn == rm => Alu::Unary {
+            kind: Unary::Clz,
+            rd,
+            rm,
+        },
+        (8, 8..=11) => Alu::ScalarSaturating {
+            kind: [
+                ScalarSaturating::Qadd,
+                ScalarSaturating::Qdadd,
+                ScalarSaturating::Qsub,
+                ScalarSaturating::Qdsub,
+            ][usize::from(sub - 8)],
+            rd,
+            // Scalar QADD/QSUB encode the two sources in the opposite order.
+            rn: rm,
+            rm: rn,
+        },
+        (10, 8) => Alu::SelectBytes { rd, rn, rm },
+        (8 | 9 | 12 | 13, 5) => Alu::Saturating {
+            kind: match op {
+                8 => Saturating::Uqadd8,
+                9 => Saturating::Uqadd16,
+                12 => Saturating::Uqsub8,
+                _ => Saturating::Uqsub16,
+            },
+            rd,
+            rn,
+            rm,
+        },
+        _ => Alu::Parallel {
+            mode: match sub {
+                0 => ParallelMode::Signed,
+                1 => ParallelMode::SignedSaturating,
+                2 => ParallelMode::SignedHalving,
+                4 => ParallelMode::Unsigned,
+                5 => ParallelMode::UnsignedSaturating,
+                6 => ParallelMode::UnsignedHalving,
+                _ => return None,
+            },
+            kind: match op {
+                8 => ParallelOp::Add8,
+                9 => ParallelOp::Add16,
+                10 => ParallelOp::Asx,
+                12 => ParallelOp::Sub8,
+                13 => ParallelOp::Sub16,
+                14 => ParallelOp::Sax,
+                _ => return None,
+            },
+            rd,
+            rn,
+            rm,
+        },
+    })
 }
 
 pub(super) fn multiply(first: u16, second: u16) -> Option<Alu> {
@@ -227,17 +295,50 @@ pub(super) fn multiply(first: u16, second: u16) -> Option<Alu> {
             top_n: sub & 2 != 0,
             top_m: sub & 1 != 0,
         },
+        (2..=4, 0 | 1) => Alu::DspMultiply {
+            kind: if op == 3 {
+                DspMultiply::WordHalf { top: sub == 1 }
+            } else {
+                DspMultiply::Dual {
+                    subtract: op == 4,
+                    exchange: sub == 1,
+                }
+            },
+            rd,
+            rn,
+            rm,
+            ra,
+        },
         (5, 0 | 1) if ra.is_none() => Alu::SignedHigh {
             rd,
             rn,
             rm,
             round: sub == 1,
         },
+        (5 | 6, 0 | 1) if ra.is_some() => Alu::DspMultiply {
+            kind: DspMultiply::High {
+                subtract: op == 6,
+                round: sub == 1,
+            },
+            rd,
+            rn,
+            rm,
+            ra,
+        },
+        (7, 0) => Alu::AbsoluteDifferences { rd, rn, rm, ra },
         _ if ra != Some(rd) => {
             let kind = match (op, sub) {
                 (8, 0) => LongMultiply::Smull,
                 (10, 0) => LongMultiply::Umull,
                 (12, 0) => LongMultiply::Smlal,
+                (12, 8..=11) => LongMultiply::SignedHalf {
+                    top_n: sub & 2 != 0,
+                    top_m: sub & 1 != 0,
+                },
+                (12 | 13, 12 | 13) => LongMultiply::Dual {
+                    subtract: op == 13,
+                    exchange: sub & 1 != 0,
+                },
                 (14, 0) => LongMultiply::Umlal,
                 (14, 6) => LongMultiply::Umaal,
                 _ => return None,

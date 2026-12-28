@@ -1,10 +1,11 @@
-//! Cortex-M7 MSP frames and lazy FP preservation. See ST PM0253 §2.4 and Arm DDI 0403E.e §B1.5.
+//! Cortex-M7 exception frames and lazy FP preservation. See ST PM0253 §2.4 and Arm DDI 0403E.e §B1.5.
 //! The board chooses the next interrupt and obtains its handler from the vector table.
 
 use super::{Bus, Cpu, Fault, Flags, FpContext, ItState, LR, PC, SP, thumb_address};
 
 const RETURN_TO_HANDLER: u32 = 0xffff_fff1;
 const RETURN_TO_THREAD: u32 = 0xffff_fff9;
+const RETURN_TO_PROCESS_STACK: u32 = 0xffff_fffd;
 const IPSR: u32 = 0x1ff;
 const THUMB: u32 = 1 << 24;
 const PADDING: u32 = 1 << 9;
@@ -25,6 +26,7 @@ pub enum SystemException {
 pub(super) struct Handler {
     number: u16,
     extended: bool,
+    process_stack: bool,
 }
 
 impl Handler {
@@ -35,6 +37,8 @@ impl Handler {
     fn return_address(self, parent: Option<u16>) -> u32 {
         let basic = if parent.is_some() {
             RETURN_TO_HANDLER
+        } else if self.process_stack {
+            RETURN_TO_PROCESS_STACK
         } else {
             RETURN_TO_THREAD
         };
@@ -76,7 +80,7 @@ impl Cpu {
         }
     }
 
-    /// Stack an MSP frame and enter an external IRQ from Thread mode.
+    /// Stack an exception frame and enter an external IRQ from Thread mode.
     /// Returns false if masked or in a handler. Keep the interrupt pending in that case.
     /// Use [`Self::preempt_irq`] after checking priority to support nesting.
     ///
@@ -89,10 +93,10 @@ impl Cpu {
         self.preempt_irq(irq, handler, bus)
     }
 
-    /// Enter an external IRQ from Thread or Handler mode on MSP.
+    /// Enter an external IRQ from Thread or Handler mode and run it on MSP.
     /// Active FP contexts reserve an extended frame with a deferred S0–S15 and FPSCR save.
-    /// The caller must check the NVIC enable bit and preemption priority. Keep the
-    /// request pending if PRIMASK or an already active IRQ prevents entry.
+    /// The caller must check the NVIC enable bit, BASEPRI and preemption priority.
+    /// Keep a masked or already active request pending.
     ///
     /// # Errors
     /// An IRQ outside 0..240, invalid vector or inaccessible stack leaves the CPU unchanged.
@@ -123,7 +127,10 @@ impl Cpu {
     }
 
     fn preempt(&mut self, number: u16, handler: u32, bus: &mut impl Bus) -> Result<bool, Fault> {
-        if self.interrupts_masked() || self.handlers.iter().any(|h| h.number == number) {
+        if self.interrupts_masked()
+            || self.faultmask
+            || self.handlers.iter().any(|h| h.number == number)
+        {
             return Ok(false);
         }
         let interrupted = self.handlers.last().map(|h| h.number);
@@ -132,6 +139,7 @@ impl Cpu {
         let active = Handler {
             number,
             extended: self.fp_context_active(),
+            process_stack: self.spsel,
         };
         let frame = sp.wrapping_sub(active.frame_size()) & !7;
         let it = u32::from(self.it.bits());
@@ -148,6 +156,7 @@ impl Cpu {
         bytes[28..].copy_from_slice(&xpsr.to_le_bytes());
         bus.write(frame, &bytes)?;
         self.regs[SP] = frame;
+        self.select_stack(false);
         self.regs[PC] = pc;
         self.regs[LR] = active.return_address(interrupted);
         if active.extended {
@@ -171,7 +180,11 @@ impl Cpu {
         if next != active.return_address(parent) & !1 {
             return Err(Fault::InvalidTarget(next | 1));
         }
-        let frame = self.regs[SP];
+        let frame = if active.process_stack {
+            self.inactive_sp
+        } else {
+            self.regs[SP]
+        };
         let mut bytes = [0; 32];
         bus.read(frame, &mut bytes)?;
         let words = bytes.as_chunks::<4>().0;
@@ -198,12 +211,14 @@ impl Cpu {
             self.regs[index] = u32::from_le_bytes(*word);
         }
         let padding = if xpsr & PADDING != 0 { 4 } else { 0 };
+        self.select_stack(active.process_stack);
         self.regs[SP] = frame.wrapping_add(active.frame_size()) | padding;
         self.flags = Flags::from_apsr(xpsr);
         self.q = xpsr & (1 << 27) != 0;
         self.ge = ((xpsr >> 16) & 15) as u8;
         self.it = it;
         self.handlers.pop();
+        self.faultmask = false;
         self.event = true;
         self.exclusive = None;
         Ok(())

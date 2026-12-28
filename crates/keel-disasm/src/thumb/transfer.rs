@@ -49,6 +49,19 @@ pub enum Access {
         rn: u8,
         index: Index,
     },
+    /// Access memory with unprivileged permissions, without writeback.
+    Unprivileged {
+        kind: Transfer,
+        rt: u8,
+        rn: u8,
+        offset: u8,
+    },
+    /// Cache preload hint. The interpreter does not access memory.
+    Preload {
+        instruction: bool,
+        rn: u8,
+        index: Index,
+    },
     /// The lower address holds Rt regardless of register numbers.
     Pair {
         load: bool,
@@ -82,7 +95,10 @@ impl Access {
         match self {
             Self::Single { rt, .. } => rt == 15,
             Self::Multiple { mask, .. } => mask & 0x8000 != 0,
-            Self::Pair { .. } | Self::Exclusive { .. } => false,
+            Self::Pair { .. }
+            | Self::Exclusive { .. }
+            | Self::Preload { .. }
+            | Self::Unprivileged { .. } => false,
         }
     }
 
@@ -106,6 +122,23 @@ impl Access {
                     register(rt),
                     index.assembly(rn)
                 )
+            }
+            Self::Unprivileged {
+                kind,
+                rt,
+                rn,
+                offset,
+            } => {
+                let address = memory(rn.into(), offset.into());
+                format!("{}t {}, {address}", kind.mnemonic(), register(rt))
+            }
+            Self::Preload {
+                instruction,
+                rn,
+                index,
+            } => {
+                let name = if instruction { "pli" } else { "pld" };
+                format!("{name} {}", index.assembly(rn))
             }
             Self::Pair {
                 load,
@@ -200,7 +233,29 @@ pub(super) fn decode(first: u16, second: Option<u16>) -> Option<Access> {
 fn single(first: u16, second: u16) -> Option<Access> {
     let rn = (first & 15) as u8;
     let rt = (second >> 12) as u8;
-    let kind = match first & 0xff70 {
+    let op = first & 0xff70;
+    let positive = first & 0x80 != 0;
+    if rt == 15 && matches!(op, 0xf810 | 0xf910) {
+        let index = if rn == 15 || positive {
+            let offset = (second & 0xfff) as i16;
+            Index::Offset(if positive { offset } else { -offset })
+        } else if second & 0x0fc0 == 0 {
+            Index::Register {
+                rm: general_index(second & 15)?,
+                shift: ((second >> 4) & 3) as u8,
+            }
+        } else if second & 0x0f00 == 0x0c00 {
+            Index::Offset(-((second & 0xff) as i16))
+        } else {
+            return None;
+        };
+        return Some(Access::Preload {
+            instruction: op == 0xf910,
+            rn,
+            index,
+        });
+    }
+    let kind = match op {
         0xf800 => Transfer::Strb,
         0xf810 => Transfer::Ldrb,
         0xf820 => Transfer::Strh,
@@ -215,7 +270,6 @@ fn single(first: u16, second: u16) -> Option<Access> {
     if !matches!(kind, Transfer::Ldr | Transfer::Str) {
         general_index(rt.into())?;
     }
-    let positive = first & 0x80 != 0;
     let index = if rn == 15 || positive {
         if rn == 15 && first & 0x10 == 0 {
             return None;
@@ -230,7 +284,15 @@ fn single(first: u16, second: u16) -> Option<Access> {
     } else if second & 0x800 != 0 {
         let mode = (second >> 8) & 7;
         // P=1,U=1,W=0 selects the unprivileged forms in this encoding.
-        if mode == 6 || (mode & 1 != 0 && rn == rt) {
+        if mode == 6 {
+            return Some(Access::Unprivileged {
+                kind,
+                rt: general_index(rt.into())?,
+                rn,
+                offset: second as u8,
+            });
+        }
+        if mode & 1 != 0 && rn == rt {
             return None;
         }
         Index::indexed(mode, (second & 0xff) as i16)?

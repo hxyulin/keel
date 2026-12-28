@@ -614,3 +614,161 @@ fn mov_to_pc_does_not_treat_lr_as_an_exception_return_token() {
     assert_eq!(cpu.active_irq(), Some(1));
     assert_eq!(cpu.registers()[13], 96);
 }
+
+fn wide(cpu: &mut Cpu, first: u16, second: u16) {
+    let bytes = [first.to_le_bytes(), second.to_le_bytes()];
+    assert_eq!(cpu.step(bytes.as_flattened()), Ok(None));
+}
+
+fn read_special(cpu: &mut Cpu, sysm: u16) -> u32 {
+    wide(cpu, 0xf3ef, 0x8300 | sysm); // mrs r3, ...
+    cpu.registers()[3]
+}
+
+#[test]
+fn basepri_max_raises_the_mask_using_only_the_low_eight_bits() {
+    let mut cpu = Cpu::new(1).unwrap();
+    for (input, expected) in [(0x190, 0x90), (0x100, 0x90), (0xa0, 0x90), (0x150, 0x50)] {
+        wide(&mut cpu, 0xf240, ((input & 0x700) << 4) | (input & 0xff)); // movw r0, #input
+        wide(&mut cpu, 0xf380, 0x8812); // msr basepri_max, r0
+        assert_eq!(cpu.basepri(), expected);
+        assert_eq!(read_special(&mut cpu, 17), u32::from(expected));
+        assert_eq!(read_special(&mut cpu, 18), u32::from(expected));
+    }
+    step(&mut cpu, 0x2000);
+    wide(&mut cpu, 0xf380, 0x8811); // msr basepri, r0
+    assert_eq!(cpu.basepri(), 0);
+    assert_eq!(read_special(&mut cpu, 18), 0);
+}
+
+#[test]
+fn faultmask_blocks_configurable_exceptions_and_is_cleared_by_return() {
+    let mut cpu = Cpu::new(1).unwrap();
+    let mut ram = Ram([0; 256]);
+    cpu.set_sp(256).unwrap();
+    step(&mut cpu, 0x2001);
+    wide(&mut cpu, 0xf380, 0x8813); // msr faultmask, r0
+    assert!(cpu.faultmask());
+    assert_eq!(read_special(&mut cpu, 19), 1);
+    assert!(!cpu.enter_irq(0, 0x201, &mut ram).unwrap());
+    assert!(
+        !cpu.preempt_system_exception(keel_thumb_interp::SystemException::SysTick, 0x201, &mut ram)
+            .unwrap()
+    );
+    step(&mut cpu, 0x2000);
+    wide(&mut cpu, 0xf380, 0x8813); // ExecutionPriority is already -1.
+    assert!(cpu.faultmask());
+    step(&mut cpu, 0xb661); // cpsie f
+    assert!(!cpu.faultmask());
+    assert!(cpu.enter_irq(0, 0x201, &mut ram).unwrap());
+    step(&mut cpu, 0xb673); // cpsid if
+    assert!(cpu.faultmask());
+    assert!(cpu.interrupts_masked());
+    cpu.step_with_bus(&0x4770_u16.to_le_bytes(), &mut ram)
+        .unwrap();
+    assert!(!cpu.faultmask());
+    assert!(cpu.interrupts_masked());
+}
+
+#[test]
+fn status_aliases_read_apsr_and_ipsr_but_hide_execution_state() {
+    let mut cpu = Cpu::new(1).unwrap();
+    let mut ram = Ram([0; 256]);
+    cpu.set_sp(256).unwrap();
+    step(&mut cpu, 0x2000);
+    wide(&mut cpu, 0xf6cf, 0x00ff); // movt r0, #0xf8ff
+    wide(&mut cpu, 0xf380, 0x8c03); // msr xpsr_nzcvqg, r0
+    let apsr = 0xf80f_0000;
+    assert_eq!(read_special(&mut cpu, 0), apsr);
+    assert!(cpu.enter_irq(5, 0x201, &mut ram).unwrap());
+    wide(&mut cpu, 0xf380, 0x8805); // msr ipsr, r0
+    wide(&mut cpu, 0xf380, 0x8806); // msr epsr, r0
+    assert_eq!(read_special(&mut cpu, 1), apsr | 21);
+    assert_eq!(read_special(&mut cpu, 2), apsr);
+    assert_eq!(read_special(&mut cpu, 3), apsr | 21);
+    assert_eq!(read_special(&mut cpu, 5), 21);
+    assert_eq!(read_special(&mut cpu, 6), 0);
+    assert_eq!(read_special(&mut cpu, 7), 21);
+    wide(&mut cpu, 0xf384, 0x8400); // msr apsr_g, r4
+    assert_eq!(read_special(&mut cpu, 3), 0xf800_0015);
+}
+
+#[test]
+fn psp_frames_use_msp_in_the_handler_and_restore_the_process_stack_on_return() {
+    let mut cpu = Cpu::new(1).unwrap();
+    let mut ram = Ram([0; 512]);
+    cpu.set_sp(512).unwrap();
+    wide(&mut cpu, 0xf240, 0x1006); // movw r0, #0x106
+    wide(&mut cpu, 0xf380, 0x8809); // msr psp, r0, discards low bits
+    assert_eq!(read_special(&mut cpu, 9), 260);
+    assert_eq!(read_special(&mut cpu, 8), 512);
+    step(&mut cpu, 0x2002);
+    wide(&mut cpu, 0xf380, 0x8814); // msr control, r0
+    assert_eq!(cpu.control(), 2);
+    assert_eq!(cpu.registers()[13], 260);
+    let resumed = cpu.pc();
+    assert!(cpu.enter_irq(5, 0x201, &mut ram).unwrap());
+    assert_eq!(cpu.registers()[13..15], [512, 0xffff_fffd]);
+    assert_eq!(read_special(&mut cpu, 9), 224);
+    assert_eq!(read_special(&mut cpu, 20), 0);
+    wide(&mut cpu, 0xf380, 0x8814); // Handler mode ignores SPSEL writes.
+    assert_eq!(cpu.control(), 0);
+    assert_eq!(&ram.0[248..252], &resumed.to_le_bytes());
+    cpu.step_with_bus(&0x4770_u16.to_le_bytes(), &mut ram)
+        .unwrap();
+    assert_eq!(cpu.pc(), resumed);
+    assert_eq!(cpu.registers()[13], 260);
+    assert_eq!(cpu.control(), 2);
+    assert_eq!(read_special(&mut cpu, 8), 512);
+}
+
+#[test]
+fn unprivileged_thread_cannot_change_stack_banks_or_interrupt_masks() {
+    let mut cpu = Cpu::new(1).unwrap();
+    cpu.set_sp(256).unwrap();
+    step(&mut cpu, 0x2080);
+    wide(&mut cpu, 0xf380, 0x8811); // msr basepri, r0
+    step(&mut cpu, 0x2001);
+    wide(&mut cpu, 0xf380, 0x8814); // msr control, r0
+    assert_eq!(read_special(&mut cpu, 20), 1);
+    step(&mut cpu, 0x2000);
+    wide(&mut cpu, 0xf380, 0x8814); // Cannot regain privilege.
+    wide(&mut cpu, 0xf380, 0x8808); // msr msp, r0
+    wide(&mut cpu, 0xf380, 0x8811); // msr basepri, r0
+    step(&mut cpu, 0xb673); // cpsid if
+    assert_eq!(read_special(&mut cpu, 8), 0);
+    assert_eq!(read_special(&mut cpu, 17), 0);
+    assert_eq!(cpu.registers()[13], 256);
+    assert_eq!(cpu.control(), 1);
+    assert_eq!(cpu.basepri(), 0x80);
+    assert!(!cpu.faultmask());
+    assert!(!cpu.interrupts_masked());
+
+    wide(&mut cpu, 0xeeb7, 0x0a00); // vmov.f32 s0, #1
+    assert_eq!(cpu.control(), 5);
+}
+
+#[test]
+fn exception_entry_and_return_each_invalidate_the_local_exclusive_reservation() {
+    let mut cpu = Cpu::new(1).unwrap();
+    let mut ram = Ram([0; 256]);
+    cpu.set_sp(256).unwrap();
+    step(&mut cpu, 0x2000);
+    step(&mut cpu, 0x2108);
+    let ldrex = [0x50, 0xe8, 0x00, 0x2f]; // ldrex r2, [r0]
+    let strex = [0x40, 0xe8, 0x00, 0x14]; // strex r4, r1, [r0]
+    cpu.step_with_bus(&ldrex, &mut ram).unwrap();
+    assert!(cpu.enter_irq(7, 0x201, &mut ram).unwrap());
+    cpu.step_with_bus(&strex, &mut ram).unwrap();
+    assert_eq!(cpu.registers()[4], 1);
+    cpu.step_with_bus(&ldrex, &mut ram).unwrap();
+    cpu.step_with_bus(&0x4770_u16.to_le_bytes(), &mut ram)
+        .unwrap();
+    cpu.step_with_bus(&strex, &mut ram).unwrap();
+    assert_eq!(cpu.registers()[4], 1);
+    assert_eq!(&ram.0[..4], &[0; 4]);
+    cpu.step_with_bus(&ldrex, &mut ram).unwrap();
+    cpu.step_with_bus(&strex, &mut ram).unwrap();
+    assert_eq!(cpu.registers()[4], 0);
+    assert_eq!(&ram.0[..4], &[8, 0, 0, 0]);
+}

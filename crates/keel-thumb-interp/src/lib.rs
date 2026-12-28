@@ -8,13 +8,16 @@ mod alu;
 mod exception;
 mod float;
 mod memory;
+mod system;
 mod transfer;
 
 pub use exception::SystemException;
 pub use memory::Bus;
 
-use keel_disasm::thumb::{Binary, Condition, ItState, Offset, Operation, decode};
-use memory::Memory;
+use keel_disasm::thumb::{
+    Access, Binary, Condition, ItState, Offset, Operation, SpecialRegister, decode,
+};
+use memory::{DataAccess, Memory};
 use std::fmt;
 
 const SP: usize = 13;
@@ -214,6 +217,11 @@ pub struct Cpu {
     q: bool,
     ge: u8,
     primask: bool,
+    basepri: u8,
+    faultmask: bool,
+    npriv: bool,
+    spsel: bool,
+    inactive_sp: u32,
     event: bool,
     sleeping: bool,
     exclusive: Option<(u32, usize)>,
@@ -237,6 +245,11 @@ impl Cpu {
             q: false,
             ge: 0,
             primask: false,
+            basepri: 0,
+            faultmask: false,
+            npriv: false,
+            spsel: false,
+            inactive_sp: 0,
             event: false,
             sleeping: false,
             exclusive: None,
@@ -279,7 +292,7 @@ impl Cpu {
         self.flags
     }
 
-    /// Set the initial full-descending stack pointer.
+    /// Set the current full-descending stack pointer (MSP on reset).
     ///
     /// # Errors
     /// Returns [`Fault::InvalidSp`] if the address is not word aligned.
@@ -342,12 +355,14 @@ impl Cpu {
                 op,
                 Operation::It(_)
                     | Operation::Cps { .. }
+                    | Operation::CpsFault { .. }
                     | Operation::CompareBranch { .. }
                     | Operation::Branch {
                         condition: Some(_),
                         ..
                     }
-            ) || (branch && it != ItState::default())
+            ) || matches!(op, Operation::Float(fp) if !fp.allowed_in_it())
+                || (branch && it != ItState::default())
             {
                 return Err(Fault::InvalidIt(pc));
             }
@@ -359,8 +374,9 @@ impl Cpu {
         }
         // POP can change registers before a bad exception frame is detected.
         let saved = (loads_pc && !self.handlers.is_empty()).then_some(self.regs);
-        let apsr = self.apsr();
-        let ipsr = self.ipsr();
+        let unprivileged =
+            !self.privileged() || matches!(op, Operation::Access(Access::Unprivileged { .. }));
+        let bus = &mut DataAccess { bus, unprivileged };
         let mut flags = self.flags;
         let r = &mut self.regs;
         match op {
@@ -431,9 +447,14 @@ impl Cpu {
                 });
                 transfer::single(kind, addr, &mut r[rt as usize], bus)?;
             }
-            Operation::Alu(op) => {
-                alu::execute(op, r, &mut flags, condition.is_some(), &mut self.q)?
-            }
+            Operation::Alu(op) => alu::execute(
+                op,
+                r,
+                &mut flags,
+                condition.is_some(),
+                &mut self.q,
+                &mut self.ge,
+            )?,
             Operation::Access(op) => transfer::execute(op, r, &mut next, &mut self.exclusive, bus)?,
             Operation::Float(op) => {
                 if let FpContext::Lazy(addr) = self.fp_context {
@@ -487,23 +508,43 @@ impl Cpu {
                 bus.read(addr, &mut entry[..1 + usize::from(halfword)])?;
                 next = next.wrapping_add(2 * u32::from(u16::from_le_bytes(entry)));
             }
-            Operation::Cps { disable } => self.primask = disable,
-            Operation::MrsIpsr { rd } => r[rd as usize] = u32::from(ipsr),
-            Operation::Mrs { rd, primask } => {
-                r[rd as usize] = if primask {
-                    u32::from(self.primask)
-                } else {
-                    apsr
+            Operation::Cps { disable } => {
+                if self.privileged() {
+                    self.primask = disable;
                 }
             }
-            Operation::Msr { rn, primask } => {
-                let value = r[rn as usize];
-                if primask {
-                    self.primask = value & 1 != 0;
-                } else {
-                    flags = Flags::from_apsr(value);
-                    self.q = value & (1 << 27) != 0;
+            Operation::CpsFault { disable, primask } => {
+                if self.privileged() {
+                    self.faultmask = disable;
+                    if primask {
+                        self.primask = disable;
+                    }
                 }
+            }
+            Operation::MrsIpsr { rd } => self.regs[rd as usize] = u32::from(self.ipsr()),
+            Operation::Mrs { rd, primask } => {
+                let reg = if primask {
+                    SpecialRegister::Primask
+                } else {
+                    SpecialRegister::Apsr
+                };
+                self.regs[rd as usize] = self.read_special(reg);
+            }
+            Operation::MrsSpecial { rd, reg } => {
+                self.regs[rd as usize] = self.read_special(reg);
+            }
+            Operation::Msr { rn, primask } => {
+                let reg = if primask {
+                    SpecialRegister::Primask
+                } else {
+                    SpecialRegister::Apsr
+                };
+                let value = r[rn as usize];
+                self.write_special(reg, 2, value, &mut flags);
+            }
+            Operation::MsrSpecial { rn, reg, mask } => {
+                let value = r[rn as usize];
+                self.write_special(reg, mask, value, &mut flags);
             }
             Operation::Clrex => self.exclusive = None,
             Operation::Wfe => self.sleeping = !std::mem::take(&mut self.event),
@@ -531,12 +572,13 @@ impl Cpu {
                     | Operation::Float(_)
                     | Operation::Alu(_)
                     | Operation::Msr { .. }
+                    | Operation::MsrSpecial { .. }
             )
         {
             self.flags = flags;
         }
         self.it = it;
-        r[PC] = next;
+        self.regs[PC] = next;
         Ok(None)
     }
 

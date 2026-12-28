@@ -211,3 +211,294 @@ fn vpush_and_vpop_commit_the_entire_register_list_or_leave_state_unchanged() {
     assert_eq!(cpu.registers()[..4], [0, 0x3fc0_0000, 0x3f80_0000, 0]);
     assert_eq!(cpu.registers()[13], 16);
 }
+
+fn core_pair(cpu: &Cpu, low: usize) -> u64 {
+    let r = cpu.registers();
+    u64::from(r[low]) | (u64::from(r[low + 1]) << 32)
+}
+
+#[test]
+fn double_numeric_min_and_max_handle_nan_payloads_and_both_orders_of_signed_zero() {
+    let one = 1.0_f64.to_bits();
+    let qnan = 0x7ff8_0000_0000_0123;
+    let snan = 0xfff0_0000_0000_0001;
+    let quiet = snan | (1 << 51);
+    let negative_zero = (-0.0_f64).to_bits();
+    for (x, y, max, min) in [
+        (negative_zero, 0, 0, negative_zero),
+        (0, negative_zero, 0, negative_zero),
+        (qnan, one, one, one),
+        (one, qnan, one, one),
+        (qnan, quiet, qnan, qnan),
+        (snan, one, quiet, quiet),
+        (qnan, snan, quiet, quiet),
+    ] {
+        let mut data = [x, y].map(u64::to_le_bytes);
+        let cpu = run(
+            &[
+                0xed91, 0x4b00, // vldr d4, [r1]
+                0xed91, 0x5b02, // vldr d5, [r1,#8]
+                0xfe84, 0x2b05, // vmaxnm.f64 d2, d4, d5
+                0xfe84, 0x3b45, // vminnm.f64 d3, d4, d5
+                0xec51, 0x0b12, // vmov r0, r1, d2
+                0xec53, 0x2b13, // vmov r2, r3, d3
+            ],
+            data.as_flattened_mut(),
+        );
+        assert_eq!(core_pair(&cpu, 0), max);
+        assert_eq!(core_pair(&cpu, 2), min);
+    }
+}
+
+#[test]
+fn rounding_integral_values_obeys_ties_directions_and_the_current_fpscr_mode() {
+    for (first, single, double, expected) in [
+        (0xfeb8, 0x0a42, 0x0b44, -3.0), // vrinta
+        (0xfeb9, 0x0a42, 0x0b44, -2.0), // vrintn
+        (0xfeba, 0x0a42, 0x0b44, -2.0), // vrintp
+        (0xfebb, 0x0a42, 0x0b44, -3.0), // vrintm
+        (0xeeb6, 0x0ac2, 0x0bc4, -2.0), // vrintz
+        (0xeeb6, 0x0a42, 0x0b44, -3.0), // vrintr
+        (0xeeb7, 0x0a42, 0x0b44, -3.0), // vrintx
+    ] {
+        let cpu = run(
+            &[
+                0xf04f, 0x0200, // mov.w r2, #0
+                0xf2c0, 0x0280, // movt r2, #0x80 (FPSCR.RMode = -inf)
+                0xeee1, 0x2a10, // vmsr fpscr, r2
+                0xed91, 0x2a00, // vldr s4, [r1]
+                first, single, 0xee10, 0x3a10, // vmov r3, s0
+                0xed91, 0x4b01, // vldr d4, [r1,#4]
+                first, double, 0xec51, 0x0b10, // vmov r0, r1, d0
+                0xeef1, 0x2a10, // vmrs r2, fpscr
+            ],
+            &mut [
+                (-2.5_f32).to_le_bytes().as_slice(),
+                &(-2.5_f64).to_le_bytes(),
+            ]
+            .concat(),
+        );
+        assert_eq!(cpu.registers()[3], (expected as f32).to_bits());
+        assert_eq!(core_pair(&cpu, 0), f64::to_bits(expected));
+        assert_eq!(cpu.registers()[2], 0x0080_0000);
+    }
+    for (bits, result) in [
+        ((-0.25_f32).to_bits(), (-0.0_f32).to_bits()),
+        (0x7f80_0042, 0x7fc0_0042),
+        (f32::INFINITY.to_bits(), f32::INFINITY.to_bits()),
+    ] {
+        let cpu = run(
+            &[0xed91, 0x2a00, 0xeeb6, 0x0ac2, 0xee10, 0x0a10],
+            &mut bits.to_le_bytes(),
+        );
+        assert_eq!(cpu.registers()[0], result);
+    }
+}
+
+#[test]
+fn directed_conversions_round_before_saturating_to_signed_or_unsigned() {
+    for (op, signed, unsigned) in [
+        (0xfebc, -3, 3), // vcvta
+        (0xfebd, -2, 2), // vcvtn
+        (0xfebe, -2, 3), // vcvtp
+        (0xfebf, -3, 2), // vcvtm
+    ] {
+        let cpu = run(
+            &[
+                0xed91, 0x2a00, // vldr s4, [r1]
+                op, 0x0ac2, // vcvt?.s32.f32 s0,s4
+                0xee10, 0x0a10, // vmov r0, s0
+                0xed91, 0x4b01, // vldr d4, [r1,#4]
+                op, 0x0b44, // vcvt?.u32.f64 s0,d4
+                0xee10, 0x1a10, // vmov r1, s0
+            ],
+            &mut [(-2.5_f32).to_le_bytes().as_slice(), &2.5_f64.to_le_bytes()].concat(),
+        );
+        assert_eq!(cpu.registers()[..2], [signed as u32, unsigned]);
+    }
+    for (value, signed, unsigned) in [
+        (f64::NAN, 0, 0),
+        (f64::NEG_INFINITY, i32::MIN as u32, 0),
+        (4_294_967_295.25, i32::MAX as u32, u32::MAX),
+    ] {
+        let cpu = run(
+            &[
+                0xed91, 0x4b00, // vldr d4, [r1]
+                0xfebe, 0x0bc4, // vcvtp.s32.f64 s0, d4
+                0xfebe, 0x1b44, // vcvtp.u32.f64 s2, d4
+                0xee10, 0x0a10, // vmov r0, s0
+                0xee11, 0x1a10, // vmov r1, s2
+            ],
+            &mut value.to_le_bytes(),
+        );
+        assert_eq!(cpu.registers()[..2], [signed, unsigned]);
+    }
+}
+
+#[test]
+fn fused_products_apply_both_signs_before_rounding_once_at_the_destination_width() {
+    for (first, op, accumulator, negative_result) in [
+        (0xeea1, 0x02, -1.0, true),  // vfma
+        (0xeea1, 0x42, 1.0, false),  // vfms
+        (0xee91, 0x42, -1.0, false), // vfnma
+        (0xee91, 0x02, 1.0, true),   // vfnms
+    ] {
+        let sign = if negative_result { -1.0 } else { 1.0 };
+        let eps = f32::EPSILON;
+        let mut singles = [accumulator as f32, 1.0 + eps, 1.0 - eps].map(f32::to_le_bytes);
+        let cpu = run(
+            &[
+                0xed91,
+                0x0a00, // vldr s0, [r1]
+                0xed91,
+                0x1a01, // vldr s2, [r1,#4]
+                0xed91,
+                0x2a02, // vldr s4, [r1,#8]
+                first,
+                0x0a00 | op,
+                0xee10,
+                0x0a10, // vmov r0, s0
+            ],
+            singles.as_flattened_mut(),
+        );
+        assert_eq!(cpu.registers()[0], (sign as f32 * eps * eps).to_bits());
+        let eps = f64::EPSILON;
+        let mut doubles = [accumulator, 1.0 + eps, 1.0 - eps].map(f64::to_le_bytes);
+        let cpu = run(
+            &[
+                0xed91,
+                0x0b00, // vldr d0, [r1]
+                0xed91,
+                0x1b02, // vldr d1, [r1,#8]
+                0xed91,
+                0x2b04, // vldr d2, [r1,#16]
+                first,
+                0x0b00 | op,
+                0xec51,
+                0x0b10, // vmov r0, r1, d0
+            ],
+            doubles.as_flattened_mut(),
+        );
+        assert_eq!(core_pair(&cpu, 0), (sign * eps * eps).to_bits());
+    }
+}
+
+#[test]
+fn vsel_uses_apsr_conditions_and_copies_the_source_bits_at_both_widths() {
+    for (first, flags, take_first) in [
+        (0xfe01, 0x4000_0000, true), // EQ
+        (0xfe01, 0x8000_0000, false),
+        (0xfe11, 0x1000_0000, true), // VS
+        (0xfe11, 0x4000_0000, false),
+        (0xfe21, 0x9000_0000, true), // GE
+        (0xfe21, 0x8000_0000, false),
+        (0xfe31, 0x9000_0000, true), // GT
+        (0xfe31, 0xd000_0000, false),
+    ] {
+        let mut data = [0x7ff0_0000_0000_0123, (-0.0_f64).to_bits()]
+            .map(u64::to_le_bytes)
+            .concat();
+        data.extend_from_slice(
+            [0x7f80_0123_u32, (-0.0_f32).to_bits(), flags]
+                .map(u32::to_le_bytes)
+                .as_flattened(),
+        );
+        let cpu = run(
+            &[
+                0x698a, // ldr r2,[r1,#24]
+                0xf382, 0x8800, // msr apsr_nzcvq,r2
+                0xed91, 0x1a04, // vldr s2,[r1,#16]
+                0xed91, 0x2a05, // vldr s4,[r1,#20]
+                first, 0x0a02, // vsel*.f32 s0,s2,s4
+                0xee10, 0x3a10, // vmov r3,s0
+                0xed91, 0x1b00, // vldr d1,[r1]
+                0xed91, 0x2b02, // vldr d2,[r1,#8]
+                first, 0x0b02, // vsel*.f64 d0,d1,d2
+                0xec51, 0x0b10, // vmov r0,r1,d0
+            ],
+            &mut data,
+        );
+        assert_eq!(
+            core_pair(&cpu, 0),
+            if take_first {
+                0x7ff0_0000_0000_0123
+            } else {
+                1 << 63
+            }
+        );
+        assert_eq!(
+            cpu.registers()[3],
+            if take_first { 0x7f80_0123 } else { 1 << 31 }
+        );
+    }
+}
+
+#[test]
+fn unconditional_fp_encodings_are_rejected_in_an_it_slot_even_when_skipped() {
+    let mut cpu = Cpu::new(1).unwrap();
+    cpu.step(&0xbf08_u16.to_le_bytes()).unwrap(); // it eq (Z=0)
+    let before = cpu.clone();
+    for words in [
+        [0xfeb8_u16, 0x0a42],
+        [0xfebc, 0x0ac2],
+        [0xfe01, 0x0a02],
+        [0xfe84, 0x2b05],
+    ] {
+        assert_eq!(
+            cpu.step(words.map(u16::to_le_bytes).as_flattened()),
+            Err(Fault::InvalidIt(2))
+        );
+        assert_eq!(cpu, before);
+    }
+}
+
+#[test]
+fn double_arithmetic_transfers_and_conversions_share_the_d_register_bank() {
+    let mut data = [0; 16];
+    let cpu = run(
+        &[
+            0xec41, 0x0b10, // vmov d0, r0, r1 (both zero)
+            0x2204, // movs r2, #4
+            0xee02, 0x2a10, // vmov s4, r2
+            0xeeb8, 0x1bc2, // vcvt.f64.s32 d1, s4
+            0xee30, 0x2b01, // vadd.f64 d2, d0, d1
+            0xee32, 0x3b40, // vsub.f64 d3, d2, d0
+            0xee23, 0x4b01, // vmul.f64 d4, d3, d1
+            0xee84, 0x5b03, // vdiv.f64 d5, d4, d3
+            0xeeb1, 0x5bc5, // vsqrt.f64 d5, d5
+            0xeeb1, 0x5b45, // vneg.f64 d5, d5
+            0xeeb0, 0x5bc5, // vabs.f64 d5, d5
+            0xeeb4, 0x5bc0, // vcmpe.f64 d5, d0
+            0xeef1, 0xfa10, // vmrs apsr_nzcv, fpscr
+            0xed86, 0x5b02, // vstr d5, [r6,#8]
+            0xed96, 0x6b02, // vldr d6, [r6,#8]
+            0xeeb7, 0x0bc6, // vcvt.f32.f64 s0, d6
+            0xeeb7, 0x7ac0, // vcvt.f64.f32 d7, s0
+            0xec51, 0x0b17, // vmov r0, r1, d7
+        ],
+        &mut data,
+    );
+    assert_eq!(&data[8..], &2.0_f64.to_le_bytes());
+    assert_eq!(core_pair(&cpu, 0), 2.0_f64.to_bits());
+    assert_eq!(
+        cpu.flags(),
+        Flags {
+            c: true,
+            ..Flags::default()
+        }
+    );
+}
+
+#[test]
+fn core_pairs_round_trip_two_adjacent_s_registers_across_a_double_register_boundary() {
+    let cpu = run(
+        &[
+            0x2012, 0x2134, // movs r0,#18; movs r1,#52
+            0xec41, 0x0a30, // vmov s1, s2, r0, r1
+            0xec53, 0x2a30, // vmov r2, r3, s1, s2
+            0xec55, 0x4b10, // vmov r4, r5, d0
+        ],
+        &mut [],
+    );
+    assert_eq!(cpu.registers()[2..6], [18, 52, 0, 18]);
+}

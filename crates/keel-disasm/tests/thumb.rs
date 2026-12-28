@@ -207,7 +207,7 @@ fn wide_transfers_distinguish_literal_indexed_stack_and_exclusive_forms() {
         (0xe92d, 0x4000, ".inst.w 0xe92d4000"),
         (0xe8bd, 0xc000, ".inst.w 0xe8bdc000"),
         (0xf853, 0x3b04, ".inst.w 0xf8533b04"),
-        (0xf89d, 0xf000, ".inst.w 0xf89df000"),
+        (0xf89d, 0xf000, "pld [sp]"),
         (0xe842, 0x1207, ".inst.w 0xe8421207"),
     ]);
 }
@@ -442,7 +442,7 @@ fn unsupported_execution_encodings_stay_untyped_even_when_formatted() {
         (0xf000, 0xc000),
         (0xf3af, 0x8001),
         (0xf3bf, 0x8f5b),
-        (0xf3ef, 0x8511),
+        (0xf3ef, 0x8515),
         (0xffff, 0xffff),
     ] {
         let inst = decode_pair(first, second);
@@ -502,4 +502,153 @@ fn it_keeps_the_condition_base_and_inverts_only_the_else_slots() {
         };
         assert!(state.eq(slots.iter().copied()));
     }
+}
+
+#[test]
+fn dsp_encodings_distinguish_lane_width_crossing_and_saturation_modes() {
+    for (op, suffix) in [
+        (0xfa80, "add8"),
+        (0xfa90, "add16"),
+        (0xfaa0, "asx"),
+        (0xfae0, "sax"),
+        (0xfad0, "sub16"),
+        (0xfac0, "sub8"),
+    ] {
+        for (mode, prefix) in [
+            (0, "s"),
+            (1, "q"),
+            (2, "sh"),
+            (4, "u"),
+            (5, "uq"),
+            (6, "uh"),
+        ] {
+            let inst = decode_pair(op, 0xf201 | (mode << 4));
+            assert!(matches!(inst.operation(), Some(Operation::Alu(_))));
+            assert_eq!(inst.assembly(), format!("{prefix}{suffix} r2, r0, r1"));
+        }
+        assert_eq!(decode_pair(op, 0xf231).operation(), None);
+        assert_eq!(decode_pair(op, 0xf271).operation(), None);
+    }
+    check_wide(&[
+        (0xfa80, 0xf282, "qadd r2, r2, r0"),
+        (0xfa80, 0xf291, "qdadd r2, r1, r0"),
+        (0xfa80, 0xf2a1, "qsub r2, r1, r0"),
+        (0xfa80, 0xf2b1, "qdsub r2, r1, r0"),
+        (0xf321, 0x020b, "ssat16 r2, #12, r1"),
+        (0xf3a1, 0x0200, "usat16 r2, #0, r1"),
+        (0xf321, 0x02dd, "ssat r2, #30, r1, asr #3"),
+        (0xf381, 0x0203, "usat r2, #3, r1"),
+        (0xfaa0, 0xf281, "sel r2, r0, r1"),
+        (0xfb70, 0xf201, "usad8 r2, r0, r1"),
+        (0xfb70, 0x3201, "usada8 r2, r0, r1, r3"),
+        (0xfb30, 0xf211, "smulwt r2, r0, r1"),
+        (0xfb30, 0x3201, "smlawb r2, r0, r1, r3"),
+        (0xfb20, 0xf211, "smuadx r2, r0, r1"),
+        (0xfb40, 0xf211, "smusdx r2, r0, r1"),
+        (0xfb20, 0x3211, "smladx r2, r0, r1, r3"),
+        (0xfb40, 0x3201, "smlsd r2, r0, r1, r3"),
+        (0xfbc0, 0x23d1, "smlaldx r2, r3, r0, r1"),
+        (0xfbd0, 0x23d1, "smlsldx r2, r3, r0, r1"),
+        (0xfbc0, 0x23b1, "smlaltt r2, r3, r0, r1"),
+        (0xfb50, 0x3211, "smmlar r2, r0, r1, r3"),
+        (0xfb60, 0x3211, "smmlsr r2, r0, r1, r3"),
+    ]);
+    for (first, second) in [(0xfb60, 0xf201), (0xfbc0, 0x22c1), (0xf321, 0x0210)] {
+        assert_eq!(decode_pair(first, second).operation(), None);
+    }
+}
+
+#[test]
+fn fpv5_rounding_preserves_the_kind_and_integer_destination_bank() {
+    check_wide(&[
+        (0xfef8, 0x1a62, "vrinta.f32 s3, s5"),
+        (0xfeb9, 0x3b45, "vrintn.f64 d3, d5"),
+        (0xfefa, 0x1a62, "vrintp.f32 s3, s5"),
+        (0xfebb, 0x3b45, "vrintm.f64 d3, d5"),
+        (0xeef6, 0x1ae2, "vrintz.f32 s3, s5"),
+        (0xeeb6, 0x3b45, "vrintr.f64 d3, d5"),
+        (0xeeb7, 0x3b45, "vrintx.f64 d3, d5"),
+        (0xfefc, 0x1a62, "vcvta.u32.f32 s3, s5"),
+        (0xfefd, 0x1bc5, "vcvtn.s32.f64 s3, d5"),
+        (0xfefe, 0x1a62, "vcvtp.u32.f32 s3, s5"),
+        (0xfeff, 0x1bc5, "vcvtm.s32.f64 s3, d5"),
+        (0xeed2, 0x1a62, "vfnma.f32 s3, s4, s5"),
+        (0xee94, 0x3b05, "vfnms.f64 d3, d4, d5"),
+        (0xeee1, 0x1a10, "vmsr fpscr, r1"),
+        (0xeef1, 0x1a10, "vmrs r1, fpscr"),
+        (0xec41, 0x0a30, "vmov s1, s2, r0, r1"),
+        (0xec53, 0x2a30, "vmov r2, r3, s1, s2"),
+    ]);
+    for (first, second) in [
+        (0xfef8, 0x1b42),
+        (0xfeb8, 0x1bc2),
+        (0xfebc, 0x1b62),
+        (0xec41, 0x0a3f),
+    ] {
+        assert_eq!(decode_pair(first, second).operation(), None);
+    }
+}
+
+#[test]
+fn program_status_aliases_and_non_default_masks_have_typed_operations() {
+    use keel_disasm::thumb::SpecialRegister;
+
+    for (sysm, reg, name) in [
+        (1, SpecialRegister::Iapsr, "iapsr"),
+        (2, SpecialRegister::Eapsr, "eapsr"),
+        (3, SpecialRegister::Xpsr, "xpsr"),
+        (6, SpecialRegister::Epsr, "epsr"),
+        (7, SpecialRegister::Iepsr, "iepsr"),
+        (8, SpecialRegister::Msp, "msp"),
+        (9, SpecialRegister::Psp, "psp"),
+        (17, SpecialRegister::Basepri, "basepri"),
+        (18, SpecialRegister::BasepriMax, "basepri_max"),
+        (19, SpecialRegister::Faultmask, "faultmask"),
+        (20, SpecialRegister::Control, "control"),
+    ] {
+        let mrs = decode_pair(0xf3ef, 0x8500 | sysm);
+        assert_eq!(mrs.operation(), Some(Operation::MrsSpecial { rd: 5, reg }));
+        assert_eq!(mrs.assembly(), format!("mrs r5, {name}"));
+        let msr = decode_pair(0xf385, 0x8800 | sysm);
+        assert_eq!(
+            msr.operation(),
+            Some(Operation::MsrSpecial {
+                rn: 5,
+                reg,
+                mask: 2
+            })
+        );
+    }
+    check_wide(&[
+        (0xf380, 0x8400, "msr apsr_g, r0"),
+        (0xf380, 0x8c03, "msr xpsr_nzcvqg, r0"),
+        (0xf380, 0x8812, "msr basepri_max, r0"),
+        (0xf380, 0x8813, "msr faultmask, r0"),
+        (0xf380, 0x8000, ".inst.w 0xf3808000"),
+        (0xf380, 0x8c14, ".inst.w 0xf3808c14"),
+    ]);
+}
+
+#[test]
+fn cache_hints_and_unprivileged_accesses_select_their_own_addressing_modes() {
+    check_wide(&[
+        (0xf890, 0xf01c, "pld [r0, #28]"),
+        (0xf810, 0xfc1c, "pld [r0, #-28]"),
+        (0xf810, 0xf021, "pld [r0, r1, lsl #2]"),
+        (0xf81f, 0xf01c, "pld [pc, #-28]"),
+        (0xf990, 0xf01c, "pli [r0, #28]"),
+        (0xf910, 0xfc1c, "pli [r0, #-28]"),
+        (0xf910, 0xf021, "pli [r0, r1, lsl #2]"),
+        (0xf99f, 0xf01c, "pli [pc, #28]"),
+        (0xf850, 0x2e08, "ldrt r2, [r0, #8]"),
+        (0xf840, 0x2e08, "strt r2, [r0, #8]"),
+        (0xf810, 0x2e08, "ldrbt r2, [r0, #8]"),
+        (0xf800, 0x2e08, "strbt r2, [r0, #8]"),
+        (0xf830, 0x2e08, "ldrht r2, [r0, #8]"),
+        (0xf820, 0x2e08, "strht r2, [r0, #8]"),
+        (0xf910, 0x2e08, "ldrsbt r2, [r0, #8]"),
+        (0xf930, 0x2e08, "ldrsht r2, [r0, #8]"),
+        (0xf850, 0xde08, ".inst.w 0xf850de08"),
+        (0xf840, 0xfe08, ".inst.w 0xf840fe08"),
+    ]);
 }
