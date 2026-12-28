@@ -10,6 +10,14 @@ impl Cpu {
         self.basepri
     }
 
+    /// Configure the number of implemented NVIC/BASEPRI priority MSBs (1..=8; ARMv7-M DDI 0403E.e §B1.4.3).
+    /// Unimplemented lower bits are RAZ/WI (e.g. 4 bits -> mask `0xf0` on STM32H7).
+    pub fn set_priority_bits(&mut self, bits: u8) {
+        let bits = bits.clamp(1, 8);
+        self.priority_mask = (!0u8).wrapping_shl(u32::from(8 - bits));
+        self.basepri &= self.priority_mask;
+    }
+
     /// Whether FAULTMASK is set.
     pub fn faultmask(&self) -> bool {
         self.faultmask
@@ -78,11 +86,14 @@ impl Cpu {
             Ipsr | Epsr | Iepsr => {}
             Msp | Psp => *self.stack_bank(reg == Psp) = value & !3,
             Primask => self.primask = value & 1 != 0,
-            Basepri => self.basepri = value as u8,
+            Basepri => self.basepri = (value as u8) & self.priority_mask,
             BasepriMax => {
-                let new = value as u8;
-                if new != 0 && (self.basepri == 0 || new < self.basepri) {
-                    self.basepri = new;
+                // ARMv7-M DDI 0403E.e §B5.2.3 & verified on Cortex-M7 r1p2 silicon:
+                // compare the raw low byte R[n]<7:0> before RAZ/WI masking unimplemented
+                // low priority bits on store (so e.g. 0x01 < 0x40 stores 0x00).
+                let raw = value as u8;
+                if raw != 0 && (self.basepri == 0 || raw < self.basepri) {
+                    self.basepri = raw & self.priority_mask;
                 }
             }
             // All modeled exceptions have configurable priority. FAULTMASK itself

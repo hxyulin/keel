@@ -772,3 +772,25 @@ fn exception_entry_and_return_each_invalidate_the_local_exclusive_reservation() 
     assert_eq!(cpu.registers()[4], 0);
     assert_eq!(&ram.0[..4], &[8, 0, 0, 0]);
 }
+
+#[test]
+fn basepri_and_basepri_max_mask_unimplemented_low_priority_bits() {
+    let mut cpu = Cpu::new(1).unwrap();
+    cpu.set_priority_bits(4);
+    for (written, expected) in [
+        (0x00u8, 0x00u8), // raw 0 -> ignored
+        (0x72, 0x70),     // masks low nibble to 0x70
+        (0x91, 0x70),     // weaker -> ignored
+        (0x13, 0x10),     // stricter -> masks low nibble to 0x10
+        (0x05, 0x00), // raw 0x05 != 0 and < 0x10 -> stores 0x05 & 0xf0 = 0x00 (Cortex-M7 silicon)
+    ] {
+        step(&mut cpu, 0x2000 | u16::from(written));
+        wide(&mut cpu, 0xf380, 0x8812); // msr basepri_max, r0
+        assert_eq!(cpu.basepri(), expected);
+        assert_eq!(read_special(&mut cpu, 17), u32::from(expected));
+    }
+    step(&mut cpu, 0x203b);
+    wide(&mut cpu, 0xf380, 0x8811); // msr basepri, r0
+    assert_eq!(cpu.basepri(), 0x30);
+    assert_eq!(read_special(&mut cpu, 17), 0x30);
+}
