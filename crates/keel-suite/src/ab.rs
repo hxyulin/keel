@@ -6,6 +6,8 @@
 //! further placement reassembles both builds with never-executed padding in
 //! front of every function, chosen per function name and placement, so each
 //! function's offset in its cache line and its distance to the others change.
+//! On x86-64 they also pad after some unconditional jumps, which moves the code
+//! inside large functions.
 //! Placement `k` also links `k` skipped pages in front of the code, so the
 //! pages the code and the data after it occupy change too.
 //! `suite/c/ab_timing.py` then runs the baseline, the candidate and an
@@ -32,6 +34,8 @@ const ACCEPT_GEOMEAN: f64 = 0.995;
 const WORKLOAD_LIMIT: f64 = 1.015;
 /// Padding before a function stays below a cache line.
 const PAD_LIMIT: usize = 64;
+/// Padding after an unconditional jump is less than this many bytes.
+const JUMP_PAD_LIMIT: usize = 32;
 /// Each further placement starts the code this much later.
 const PAGE_SHIFT: usize = 4096;
 /// The placeholders `ab_timing.py` replaces with the image and counter file.
@@ -93,9 +97,6 @@ pub struct Options {
     /// CPU for the timing controller (Linux).
     #[arg(long)]
     controller_cpu: Option<usize>,
-    /// Do not lock the executables' pages in memory (Linux).
-    #[arg(long)]
-    no_lock: bool,
     /// Skip the suites' test commands; benchmark outputs are still checked.
     #[arg(long)]
     no_tests: bool,
@@ -142,8 +143,8 @@ struct Keel {
 struct Plan {
     schema: u32,
     platform: &'static str,
-    slots: &'static str,
-    lock: bool,
+    /// Whether every `run` or every `placement` has its own copy of an image.
+    copies: &'static str,
     cpu: Option<usize>,
     controller_cpu: Option<usize>,
     counter: Vec<String>,
@@ -335,17 +336,16 @@ pub fn run(root: &Path, options: Options, jobs: usize, input_mode: InputMode) ->
     events.extend(options.counters.iter().cloned());
     let events: Vec<&str> = events.iter().map(String::as_str).collect();
     let plan = Plan {
-        schema: 1,
+        schema: 2,
         platform: if linux { "linux" } else { "macos" },
-        slots: if linux { "fixed-inode" } else { "copies" },
-        lock: linux && !options.no_lock,
+        copies: if linux { "run" } else { "placement" },
         cpu: options.cpu,
         controller_cpu: options.controller_cpu,
         counter: counters::command(&events, COUNTERS),
         rounds: options.rounds,
         warmup: options.warmup,
         seed: options.seed,
-        work: out.join("slots").display().to_string(),
+        work: out.join("copies").display().to_string(),
         arms: ARMS,
         candidate_flags: options.candidate_flags(),
         apps,
@@ -742,6 +742,13 @@ fn relink(
                 })?;
                 let text = pad_functions(&text, placement, fill, step)
                     .with_context(|| asm.display().to_string())?;
+                // AArch64 has conditional branches with a short range, which
+                // padding inside a large function could exceed.
+                let text = if cfg!(target_arch = "x86_64") {
+                    pad_jumps(&text, placement, fill)
+                } else {
+                    text
+                };
                 let stem = format!(
                     "{}.place{placement}",
                     asm.file_stem().unwrap().to_string_lossy()
@@ -831,6 +838,34 @@ fn pad_functions(asm: &str, placement: usize, fill: &str, step: usize) -> Result
         out.push('\n');
     }
     Ok(out)
+}
+
+/// Puts `fill` after about a quarter of the unconditional jumps in keel's
+/// x86-64 assembly, where it never executes. The speed of a large function can
+/// depend on the distances between its blocks, which `pad_functions` keeps.
+/// The choice depends on the function's name, the jump's number in it and
+/// `placement`.
+fn pad_jumps(asm: &str, placement: usize, fill: &str) -> String {
+    let mut out = String::with_capacity(asm.len() + asm.len() / 16);
+    let mut function = "";
+    let mut jumps = 0;
+    for line in asm.lines() {
+        out.push_str(line);
+        out.push('\n');
+        let line = line.trim();
+        if let Some(name) = line.strip_suffix("_begin:") {
+            function = name;
+            jumps = 0;
+        } else if line.split_whitespace().next() == Some("jmp") {
+            let digest = Sha256::digest(format!("{placement}:{function}:{jumps}"));
+            jumps += 1;
+            let bytes = usize::from(digest[1]) % JUMP_PAD_LIMIT;
+            if digest[0] < 64 && bytes > 0 {
+                out.push_str(&format!("\t.skip {bytes}, {fill}\n"));
+            }
+        }
+    }
+    out
 }
 
 /// Runs a benchmark once with each build, checks the candidate prints what
@@ -1103,12 +1138,22 @@ fn trailer(
     } else {
         format!("{} {flags}", keels[1].label)
     };
+    let padded = if cfg!(target_arch = "x86_64") {
+        "function- and jump-padded"
+    } else {
+        "function-padded"
+    };
+    let copies = if cfg!(target_os = "linux") {
+        "a new copy of the image per run, "
+    } else {
+        ""
+    };
     [
         format!("AB-Baseline: {}", keels[0].label),
         format!("AB-Candidate: {candidate}"),
         format!("AB-Host: {host}"),
         format!(
-            "AB-Protocol: {config}, {} workloads, {} function-padded and page-shifted placements x {} rounds, ABBA with an identical-image control, stack shifted per block, {metric}",
+            "AB-Protocol: {config}, {} workloads, {} {padded} and page-shifted placements x {} rounds, ABBA with an identical-image control, stack shifted per block, {copies}{metric}",
             workloads.len(),
             options.placements,
             options.rounds
@@ -1366,6 +1411,34 @@ mod tests {
         }
         // Placements pad the functions differently.
         assert!(seen.len() > 16, "{seen:?}");
+    }
+
+    #[test]
+    fn some_unconditional_jumps_are_padded_by_function_and_number() {
+        let function = |name: &str| {
+            format!(
+                ".L{name}_begin:\n{}\tret\n",
+                "\tje\t.La\n\tjmp\t.Lb\n".repeat(400)
+            )
+        };
+        let (f, g) = (function("f"), function("g"));
+        let padded = pad_jumps(&f, 1, "0xcc");
+        let mut previous = "";
+        let mut pads = 0;
+        for line in padded.lines() {
+            if line.starts_with("\t.skip ") {
+                assert_eq!(previous, "\tjmp\t.Lb");
+                pads += 1;
+            }
+            previous = line;
+        }
+        assert!((50..150).contains(&pads), "{pads}");
+        assert_ne!(padded, pad_jumps(&f, 2, "0xcc"));
+        // A function's padding does not depend on the rest of the unit.
+        assert_eq!(
+            pad_jumps(&(g.clone() + &f), 1, "0xcc"),
+            pad_jumps(&g, 1, "0xcc") + &padded
+        );
     }
 
     #[test]

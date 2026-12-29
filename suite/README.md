@@ -505,13 +505,17 @@ builds' assembly with never-executed fill in front of each function's
 alignment: 0 to 48 bytes in 16-byte steps on x86-64, 0 to 60 bytes in 4-byte
 steps on AArch64. The fill depends only on the function's name and the
 placement, so both builds pad a function the same way. Placement `k` also
-links `k` skipped 4 KiB pages in front of the code of both builds. Each
-placement changes every function's offset in its cache line, its distance to
-the other functions, and the pages the code and the data behind it occupy, so
-a slowdown that comes from where the linker happened to put an unchanged hot
-function does not repeat at every placement. Placements catch
-layout effects that an identical-image control cannot. They need a
-configuration that emits assembly, not `--emit-object`.
+links `k` skipped 4 KiB pages in front of the code of both builds. On x86-64,
+about a quarter of the unconditional jumps are also followed by up to 31 bytes
+that never execute. This moves the blocks of a large function against each
+other, which padding between functions cannot do. An interpreter loop can run
+several percent faster or slower for that reason alone. Each placement changes
+every function's offset in its cache line, its distance to the other
+functions, and the pages the code and the data behind it occupy, so a slowdown
+that comes from where the linker happened to put an unchanged hot function
+does not repeat at every placement. Placements catch layout effects that an
+identical-image control cannot. They need a configuration that emits assembly,
+not `--emit-object`.
 `suite/c/ab_timing.py` then runs each benchmark in blocks. A block runs the
 baseline, the candidate and the control (a copy of the baseline image) twice
 each, in a shuffled order followed by its mirror, so linear drift cancels.
@@ -528,15 +532,17 @@ images had the same slow band 176 bytes apart. Over four placements and five
 rounds a 128-byte band meets at most one block, which the median over rounds
 discards. Each run's `stack_shift` is in the raw runs.
 
-On Linux, each placement is one executable path and inode. The timing loop
-overwrites that file in place between runs and keeps a read-only mapping of
-its file-backed `PT_LOAD` pages locked, so every image in a placement runs
-from the same page-cache pages. Children run with ASLR disabled and, with
-`--cpu`, pinned to one CPU. `perf stat` counts `cycles:u` and
-`instructions:u`, plus any `--counters` events. Locking needs enough
-`ulimit -l`; `--no-lock` prefaults the pages without locking them. On macOS,
-each image runs from its own copy with an equal-length path, and
-`/usr/bin/time -l` counts cycles and instructions of the whole process.
+On Linux, every run executes its own copy of its image. The physical pages
+that hold an executable can change its speed, and one file per placement would
+time an image in a single such state. All copies of a suite exist at the same
+time, so no two share pages. The control also runs from its own copies, so it
+shows how much the pages alone move a workload. File systems that cache files
+in large contiguous blocks, such as Btrfs, give the copies similar page
+layouts. Children run with ASLR disabled and, with `--cpu`, pinned to one CPU.
+`perf stat` counts `cycles:u` and `instructions:u`, plus any `--counters`
+events. On macOS, each image keeps one copy per placement at an equal-length
+path, and `/usr/bin/time -l` counts cycles and instructions of the whole
+process.
 
 A placement's ratio is the median over rounds of the candidate's block sum over
 the baseline's. A workload's change is the geometric mean over placements. The
@@ -568,7 +574,6 @@ original verdict, and emits the current verdict and trailer without retiming.
 | `-n N`, `-w N` | Measured and warmup rounds per placement (default 5 and 1) |
 | `--counters EVENTS` | More perf events on Linux, comma-separated |
 | `--cpu N`, `--controller-cpu N` | Benchmark and controller CPUs on Linux |
-| `--no-lock` | Do not lock executable pages on Linux |
 | `--seed N` | Seed of the run order |
 | `--candidate-isel LIST` | Also pass `--isel LIST` to the candidate, so one binary can time one cover; the trailer records it |
 | `--candidate-regalloc TIER` | Override the candidate allocator; Local/Split need a compiler built with `experimental-regalloc` |

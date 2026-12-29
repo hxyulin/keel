@@ -6,13 +6,19 @@ runs every benchmark in palindromic blocks (each arm twice, in mirrored order)
 and writes the raw runs. keel-suite parses the counters and computes the
 statistics; this script computes none.
 
-On Linux each placement slot is one executable path and inode. The controller
-keeps a read-only shared mapping of every file-backed PT_LOAD page of the slot
-locked, and overwrites the file in place between runs, so every arm in a slot
-runs from the same page-cache pages. Children run with ASLR disabled
-(`setarch -R`) and, with a CPU in the plan, pinned (`taskset`). On macOS a
-signed executable cannot be rewritten in place, so each arm gets its own copy
-with an equal-length path, and ASLR and affinity stay as the system sets them.
+On Linux every run has its own copy of its image, so each run executes from
+different physical pages. The speed of some programs depends on which pages
+hold the executable. One file per placement would keep an image in whichever
+state its pages happened to give. With separate copies an unlucky one affects
+a single run, and the control shows how much the pages alone move a workload.
+A file system that caches files in large contiguous blocks gives every copy
+nearly the same page layout, so copies vary less there than on tmpfs. All copies of an application
+exist from before its first run until after its last: a file deleted earlier
+would hand its pages to the next one. Children run with ASLR disabled
+(`setarch -R`) and, with a CPU in the plan, pinned (`taskset`). On macOS each
+image keeps one copy per placement, because the system checks a new
+executable's signature when it first runs, and ASLR and affinity stay as the
+system sets them. All paths have equal length.
 
 Every block runs with a different amount of padding in one environment
 variable, which moves the initial stack by that many bytes for all arms of the
@@ -23,15 +29,12 @@ single stack position, so one unlucky position could decide the result.
 
 Usage: ab_timing.py PLAN OUTPUT
 """
-import ctypes
 import hashlib
 import json
-import mmap
 import os
 from pathlib import Path
 import platform
 import random
-import struct
 import subprocess
 import sys
 import time
@@ -46,108 +49,13 @@ BIN = '@BIN@'
 COUNTERS = '@COUNTERS@'
 
 
-def round_up(value, unit=PAGE):
-    return (value + unit - 1) // unit * unit
-
-
-def load_extent(data):
-    """The end of the last file-backed PT_LOAD segment of an ELF64 image."""
-    if data[:6] != b'\x7fELF\x02\x01':
-        raise ValueError('not a little-endian ELF64 image')
-    offset = struct.unpack_from('<Q', data, 32)[0]
-    width, count = struct.unpack_from('<HH', data, 54)
-    ends = []
-    for i in range(count):
-        header = offset + i * width
-        if struct.unpack_from('<I', data, header)[0] == 1:
-            file_offset = struct.unpack_from('<Q', data, header + 8)[0]
-            file_size = struct.unpack_from('<Q', data, header + 32)[0]
-            ends.append(file_offset + file_size)
-    if not ends:
-        raise ValueError('ELF image has no PT_LOAD segment')
-    return max(ends)
-
-
-class _Buffer(ctypes.Structure):
-    _fields_ = [('buf', ctypes.c_void_p), ('obj', ctypes.c_void_p), ('len', ctypes.c_ssize_t),
-                ('itemsize', ctypes.c_ssize_t), ('readonly', ctypes.c_int), ('ndim', ctypes.c_int),
-                ('format', ctypes.c_void_p), ('shape', ctypes.c_void_p), ('strides', ctypes.c_void_p),
-                ('suboffsets', ctypes.c_void_p), ('internal', ctypes.c_void_p)]
-
-
-def _mlock(mapping, length):
-    view = _Buffer()
-    if ctypes.pythonapi.PyObject_GetBuffer(ctypes.py_object(mapping), ctypes.byref(view), 0):
-        raise OSError('cannot address the slot mapping')
-    try:
-        libc = ctypes.CDLL(None, use_errno=True)
-        if libc.mlock(ctypes.c_void_p(view.buf), ctypes.c_size_t(length)):
-            error = ctypes.get_errno()
-            raise OSError(error, 'mlock of %d bytes failed (%s); raise RLIMIT_MEMLOCK (ulimit -l)'
-                          % (length, os.strerror(error)))
-    finally:
-        ctypes.pythonapi.PyBuffer_Release(ctypes.byref(view))
-
-
-def slot_extent(images):
-    """The file size a slot needs for `images`, and how much of it to map."""
-    size = round_up(max(len(image) for image in images))
-    return size, min(size, round_up(max(load_extent(image) for image in images)))
-
-
-def check_lock_limit(plan):
-    """Fails before any timing if one application's slots cannot all be locked."""
-    if plan['slots'] != 'fixed-inode' or not plan['lock']:
-        return
-    import resource
-    limit = resource.getrlimit(resource.RLIMIT_MEMLOCK)[0]
-    if limit == resource.RLIM_INFINITY:
-        return
-    for app in plan['apps']:
-        need = sum(slot_extent([Path(p).read_bytes() for p in placement.values()])[1]
-                   for placement in app['placements'])
-        if need > limit:
-            sys.exit('%s needs %d KiB of locked memory for %d placements, but ulimit -l is %d KiB;'
-                     ' raise the limit or pass --no-lock'
-                     % (app['suite'], need // 1024, len(app['placements']), limit // 1024))
-
-
-class FixedSlot:
-    """One executable path and inode that every image is written into in place."""
-
-    def __init__(self, path, images, lock):
-        self.path = Path(path)
-        self.size, self.extent = slot_extent(images)
-        self.install(images[0], create=True)
-        self.inode = self.path.stat().st_ino
-        fd = os.open(self.path, os.O_RDONLY)
-        try:
-            self.mapping = mmap.mmap(fd, self.extent, flags=mmap.MAP_SHARED, prot=mmap.PROT_READ)
-        finally:
-            os.close(fd)
-        for offset in range(0, self.extent, PAGE):
-            self.mapping[offset]
-        self.locked = False
-        if lock:
-            _mlock(self.mapping, self.extent)
-            self.locked = True
-
-    def install(self, image, create=False):
-        """Overwrites the slot without renaming or truncating it."""
-        padded = image + bytes(self.size - len(image))
-        if create:
-            self.path.write_bytes(padded)
-            self.path.chmod(0o755)
-            return
-        # The descriptor is closed before any child runs, so execve cannot see ETXTBSY.
-        with self.path.open('r+b', buffering=0) as f:
-            if f.write(padded) != self.size:
-                raise OSError('short write to ' + str(self.path))
-        if self.path.stat().st_ino != self.inode:
-            raise OSError(str(self.path) + ' changed inode')
-
-    def close(self):
-        self.mapping.close()
+def write_copy(path, image):
+    """Writes an executable and flushes it, so no write-back runs during timing."""
+    with path.open('wb') as f:
+        f.write(image)
+        f.flush()
+        os.fsync(f.fileno())
+    path.chmod(0o755)
 
 
 def block_order(rng, arms):
@@ -218,29 +126,24 @@ def run_app(plan, app, rng, out):
     sources = {Path(p[arm]) for p in app['placements'] for arm in arms}
     originals = {path: path.read_bytes() for path in sorted(sources)}
     images = [{arm: originals[Path(p[arm])] for arm in arms} for p in app['placements']]
-    slots = []
-    paths = []
+    rounds = range(-plan['warmup'], plan['rounds'])
+    per_run = plan['copies'] == 'run'
+
+    def copy_path(placement, arm, round_index, visit):
+        """The copy an arm runs from on its first or second visit in a block."""
+        copy = 2 * rounds.index(round_index) + visit if per_run else 0
+        return work / ('%s-%02d-arm%d-%04d' % (app['suite'], placement, arms.index(arm), copy))
+
+    written = {copy_path(placement, arm, round_index, visit): images[placement][arm]
+               for round_index in rounds for visit in range(2)
+               for placement in range(len(images)) for arm in arms}
     try:
-        for index, placement in enumerate(images):
-            if plan['slots'] == 'fixed-inode':
-                path = work / ('%s-slot-%d' % (app['suite'], index))
-                slot = FixedSlot(path, list(placement.values()), plan['lock'])
-                slots.append(slot)
-                paths.append({arm: str(path) for arm in arms})
-                out['slots'].append({'suite': app['suite'], 'placement': index, 'path': str(path),
-                                     'inode': slot.inode, 'locked_bytes': slot.extent if slot.locked else 0})
-            else:
-                copies = {}
-                for number, arm in enumerate(arms):
-                    path = work / ('%s-%d-arm%d' % (app['suite'], index, number))
-                    path.write_bytes(placement[arm])
-                    path.chmod(0o755)
-                    copies[arm] = str(path)
-                paths.append(copies)
+        for path, image in written.items():
+            write_copy(path, image)
         counter_file = str(work / 'counters.txt')
         for bench in app['benches']:
             block = 0
-            for round_index in range(-plan['warmup'], plan['rounds']):
+            for round_index in rounds:
                 placements = list(range(len(images)))
                 rng.shuffle(placements)
                 for placement in placements:
@@ -250,41 +153,35 @@ def run_app(plan, app, rng, out):
                     env = child_env(shift)
                     block += 1
                     for position, arm in enumerate(order):
-                        if slots:
-                            slots[placement].install(images[placement][arm])
-                        wall, counters = run_once(plan, bench, paths[placement][arm], counter_file,
-                                                  env)
+                        path = copy_path(placement, arm, round_index, position // len(arms))
+                        wall, counters = run_once(plan, bench, str(path), counter_file, env)
                         if round_index >= 0:
                             out['runs'].append({
                                 'suite': app['suite'], 'bench': bench['name'], 'round': round_index,
                                 'placement': placement, 'arm': arm, 'position': position,
-                                'stack_shift': shift, 'wall_ns': wall, 'counters': counters,
-                                'load': load})
+                                'executable': path.name, 'stack_shift': shift, 'wall_ns': wall,
+                                'counters': counters, 'load': load})
             print('timed %s/%s' % (app['suite'], bench['name']), flush=True)
-        # Leave each slot holding its baseline image.
-        for slot, placement in zip(slots, images):
-            slot.install(placement[arms[0]])
         for path, original in originals.items():
             if path.read_bytes() != original:
                 raise RuntimeError(f'{path} changed during timing')
     finally:
-        for slot in slots:
-            slot.close()
+        for path in written:
+            path.unlink(missing_ok=True)
 
 
 def main(argv):
     if len(argv) != 3:
         sys.exit(__doc__)
     plan = json.loads(Path(argv[1]).read_text())
-    if plan.get('schema') != 1:
+    if plan.get('schema') != 2:
         sys.exit('unsupported plan schema')
     if plan['platform'] == 'linux' and plan.get('controller_cpu') is not None:
         os.sched_setaffinity(0, {plan['controller_cpu']})
-    check_lock_limit(plan)
     Path(plan['work']).mkdir(parents=True, exist_ok=True)
     rng = random.Random(plan['seed'])
-    out = {'schema': 1, 'started_ns': time.time_ns(), 'load_before': load_average(),
-           'slots': [], 'runs': []}
+    out = {'schema': 2, 'started_ns': time.time_ns(), 'load_before': load_average(),
+           'runs': []}
     for app in plan['apps']:
         run_app(plan, app, rng, out)
     out['load_after'] = load_average()
