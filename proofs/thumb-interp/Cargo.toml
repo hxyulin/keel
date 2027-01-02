@@ -1,0 +1,16 @@
+[package]
+name = "keel-thumb-interp-proofs"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[workspace]
+
+[dependencies]
+keel-disasm = { path = "../../crates/keel-disasm" }
+keel-thumb-interp = { path = "../../crates/keel-thumb-interp" }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
+

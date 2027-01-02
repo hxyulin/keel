@@ -526,3 +526,45 @@ fn vmls_and_vnmla_flip_the_sign_bit_of_a_nan_product() {
     assert_eq!(cpu.registers()[2], 0xffc0_0000);
     assert_eq!(cpu.registers()[3], 0xffc0_0000);
 }
+
+#[test]
+fn fp_mul_and_vnmul_prioritize_snan_preserve_payload_and_sign_default_nan() {
+    // Arm DDI 0403E.e §A2.2.1 (FPProcessNaNs, FPDefaultNaN) and §A7.7.245 (VNMUL):
+    // 1. When rn is qNaN and rm is sNaN, FPMul quiets and propagates rm (sNaN beats qNaN),
+    //    and VNMUL flips bit 31 of that quieted payload.
+    // 2. When 0.0 * +Inf generates a default NaN (+qNaN = 0x7fc0_0000), VNMUL flips bit 31
+    //    to -qNaN (0xffc0_0000), independent of host architecture.
+    let qnan = 0x7fc0_0001_u32;
+    let snan = 0x7f80_0002_u32;
+    let mut data = [
+        qnan,
+        snan,
+        0.0_f32.to_bits(),
+        f32::INFINITY.to_bits(),
+        0xffc0_0123_u32,
+        1.5_f32.to_bits(),
+    ]
+    .map(u32::to_le_bytes)
+    .concat();
+    let cpu = run(
+        &[
+            0xed91, 0x1a00, // vldr s2, [r1, #0] (+qNaN payload 1)
+            0xed91, 0x2a01, // vldr s4, [r1, #4] (+sNaN payload 2)
+            0xee21, 0x0a42, // vnmul.f32 s0, s2, s4 -> -(quiet(sNaN)) = 0xffc0_0002
+            0xee10, 0x0a10, // vmov r0, s0
+            0xed91, 0x1a02, // vldr s2, [r1, #8] (+0.0)
+            0xed91, 0x2a03, // vldr s4, [r1, #12] (+Inf)
+            0xee21, 0x0a42, // vnmul.f32 s0, s2, s4 -> -(FPDefaultNaN) = 0xffc0_0000
+            0xee10, 0x2a10, // vmov r2, s0
+            0xed91, 0x0a02, // vldr s0, [r1, #8] (+0.0)
+            0xed91, 0x1a05, // vldr s2, [r1, #20] (1.5)
+            0xed91, 0x2a04, // vldr s4, [r1, #16] (-qNaN payload 0x123)
+            0xee01, 0x0a42, // vmls.f32 s0, s2, s4 -> +qNaN payload 0x123 = 0x7fc0_0123
+            0xee10, 0x3a10, // vmov r3, s0
+        ],
+        &mut data,
+    );
+    assert_eq!(cpu.registers()[0], 0xffc0_0002);
+    assert_eq!(cpu.registers()[2], 0xffc0_0000);
+    assert_eq!(cpu.registers()[3], 0x7fc0_0123);
+}

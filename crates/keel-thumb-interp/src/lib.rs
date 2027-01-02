@@ -334,8 +334,18 @@ impl Cpu {
         }
         let pc = self.pc();
         let inst = decode(bytes, pc.into()).ok_or(Fault::Truncated(pc))?;
-        let mut next = pc.wrapping_add(inst.len() as u32);
         let op = inst.operation().ok_or(Fault::Unsupported(pc))?;
+        self.step_operation(op, inst.len() as u32, bus)
+    }
+
+    fn step_operation(
+        &mut self,
+        op: Operation,
+        len: u32,
+        bus: &mut impl Bus,
+    ) -> Result<Option<u8>, Fault> {
+        let pc = self.pc();
+        let mut next = pc.wrapping_add(len);
         let loads_pc = matches!(op, Operation::Bx { .. })
             || matches!(op, Operation::Access(access) if access.writes_pc())
             || matches!(op, Operation::Pop { mask } if mask & (1 << PC) != 0);
@@ -630,6 +640,122 @@ impl Cpu {
             }
         }
         Err(Fault::Limit(self.pc()))
+    }
+}
+
+#[cfg(kani)]
+#[doc(hidden)]
+pub mod kani_bridge {
+    use super::*;
+    use keel_disasm::thumb::{Alu, Binary, Condition, Float, ItState};
+
+    /// Empty bus for non-memory instruction proofs.
+    #[derive(Debug, Default)]
+    pub struct NoBus;
+
+    impl Bus for NoBus {
+        fn read(&mut self, addr: u32, _data: &mut [u8]) -> Result<(), Fault> {
+            Err(Fault::Read(addr))
+        }
+
+        fn write(&mut self, addr: u32, _data: &[u8]) -> Result<(), Fault> {
+            Err(Fault::Write(addr))
+        }
+    }
+
+    impl Cpu {
+        pub fn kani_set_reg(&mut self, idx: usize, val: u32) {
+            self.regs[idx] = val;
+        }
+
+        pub fn kani_set_flags(&mut self, flags: Flags) {
+            self.flags = flags;
+        }
+
+        pub fn kani_set_apsr(&mut self, flags: Flags, q: bool, ge: u8) {
+            self.flags = flags;
+            self.q = q;
+            self.ge = ge & 0x0f;
+        }
+
+        pub fn kani_apsr(&self) -> u32 {
+            self.apsr()
+        }
+
+        pub fn kani_q(&self) -> bool {
+            self.q
+        }
+
+        pub fn kani_ge(&self) -> u8 {
+            self.ge
+        }
+
+        pub fn kani_it(&self) -> ItState {
+            self.it
+        }
+
+        pub fn kani_set_it(&mut self, it: ItState) {
+            self.it = it;
+        }
+
+        pub fn kani_exec_alu(&mut self, op: Alu, in_it: bool) -> Result<(), Fault> {
+            alu::execute(
+                op,
+                &mut self.regs,
+                &mut self.flags,
+                in_it,
+                &mut self.q,
+                &mut self.ge,
+            )
+        }
+
+        pub fn kani_exec_binary(&mut self, kind: Binary, x: u32, y: u32) -> u32 {
+            self.flags.binary(kind, x, y)
+        }
+
+        pub fn kani_flags_passes(&self, cond: Condition) -> bool {
+            self.flags.passes(cond)
+        }
+
+        pub fn kani_set_s(&mut self, s: u8, bits: u32) {
+            self.fpu.kani_set_word(usize::from(s), bits);
+        }
+
+        pub fn kani_s(&self, s: u8) -> u32 {
+            self.fpu.kani_word(usize::from(s))
+        }
+
+        pub fn kani_set_d(&mut self, d: u8, bits: u64) {
+            let base = 2 * usize::from(d);
+            self.fpu.kani_set_word(base, bits as u32);
+            self.fpu.kani_set_word(base + 1, (bits >> 32) as u32);
+        }
+
+        pub fn kani_d(&self, d: u8) -> u64 {
+            let base = 2 * usize::from(d);
+            u64::from(self.fpu.kani_word(base)) | (u64::from(self.fpu.kani_word(base + 1)) << 32)
+        }
+
+        pub fn kani_set_fpscr_rmode(&mut self, rmode: u8) {
+            self.fpu.kani_set_rmode(rmode & 3);
+        }
+
+        pub fn kani_exec_float(&mut self, op: Float) -> Result<(), Fault> {
+            let mut bus = NoBus;
+            self.fpu
+                .execute(op, &mut self.regs, &mut self.flags, &mut bus)
+        }
+
+        /// Step one decoded `Operation` through the production `Cpu::step_operation`
+        /// path (IT checks, condition evaluation, execution, and flag suppression).
+        pub fn kani_step_operation(
+            &mut self,
+            op: Operation,
+            len: u32,
+        ) -> Result<Option<u8>, Fault> {
+            let mut bus = NoBus;
+            self.step_operation(op, len, &mut bus)
+        }
     }
 }
 
